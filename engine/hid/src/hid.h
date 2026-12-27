@@ -198,6 +198,7 @@ namespace dmHID
         GAMEPAD_LAYOUT_SHARED_Z             = 8,
         GAMEPAD_LAYOUT_DEVICE               = 9,
         GAMEPAD_LAYOUT_DEVICE_FALLBACK      = 10,
+        GAMEPAD_LAYOUT_XINPUT_HID_EXACT     = 11,
     };
 
     // Split an SDL mapping field in place and trim both the name and the source.

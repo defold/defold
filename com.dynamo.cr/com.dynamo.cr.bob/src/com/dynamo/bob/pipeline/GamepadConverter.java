@@ -465,7 +465,7 @@ public final class GamepadConverter {
     // notation in the source file is independent of that packet's button order.
     private enum WindowsLayout {
         DEVICE_FALLBACK(null), DEVICE(null), DIRECTINPUT(null), SHARED_Z(null),
-        XINPUT("4"), XINPUT_HID("4"), SDL("2"), SDL_HID("2");
+        XINPUT("4"), XINPUT_HID("4"), XINPUT_HID_EXACT("4"), SDL("2"), SDL_HID("2");
 
         final String leftTrigger;
 
@@ -492,7 +492,7 @@ public final class GamepadConverter {
             }
             // A profile can define +a2 and -a2 as aliases for LT and RT.
             // Adding a whole-axis binding does not remove either alias.
-            if (profile.signedZAliases) {
+            if (profile.sharedZ()) {
                 return SDL_SHARED_Z;
             }
             // Other unmarked recordings support both SDL formats. A whole
@@ -525,7 +525,11 @@ public final class GamepadConverter {
         }
     }
 
-    private record WindowsProfile(WindowsLayout layout, boolean signedZAliases, boolean guideButton, XboxButtons buttons) {
+    private record WindowsProfile(WindowsLayout layout, String sharedTriggerAxis, boolean guideButton, XboxButtons buttons) {
+        boolean sharedZ() {
+            return "2".equals(sharedTriggerAxis);
+        }
+
         // This is the original device description, before project assignments.
         // Match physical source ranges even when the database reverses LT/RT.
         static WindowsProfile fromReference(String guid, SdlMapping row) {
@@ -534,14 +538,16 @@ public final class GamepadConverter {
             Binding right = sources.get("righttrigger");
             boolean sticks = axis(sources.get("leftx"), "0") && axis(sources.get("lefty"), "1")
                     && axis(sources.get("rightx"), "3") && axis(sources.get("righty"), "4");
-            boolean shared = axis(left, "2") && axis(right, "2") && left.signedDirection && right.signedDirection;
+            // Some profiles omit the positive sign on one half of a shared axis.
+            String shared = left != null && SDL_TYPE_AXIS.equals(left.type) && axis(right, left.index)
+                    && left.negative != right.negative && (left.signedDirection || right.signedDirection) ? left.index : null;
             if (sticks && (guid.startsWith("5e04", 8) || guid.equals("03000000381000003014000000000000")
                     || guid.equals("03000000381000003114000000000000"))) {
                 boolean guide = row.controls.stream().anyMatch(GamepadConverter::isGuidePlaceholder);
                 return new WindowsProfile(WindowsLayout.XINPUT, shared, guide, XboxButtons.fromReference(sources));
             }
             WindowsLayout layout;
-            if (shared) {
+            if ("2".equals(shared)) {
                 layout = WindowsLayout.SHARED_Z;
             } else if (sources.values().stream().anyMatch(WindowsDatabase::extraButton)) {
                 layout = WindowsLayout.DIRECTINPUT;
@@ -553,7 +559,7 @@ public final class GamepadConverter {
             } else {
                 layout = physicalLayout(sources);
             }
-            return new WindowsProfile(layout, false, false, XboxButtons.NONE);
+            return new WindowsProfile(layout, shared, false, XboxButtons.NONE);
         }
 
         private static boolean hidAxes(Map<String, Binding> sources) {
@@ -614,7 +620,7 @@ public final class GamepadConverter {
             for (var entry : sources.entrySet()) {
                 Binding source = entry.getValue();
                 if ((!recording && isTrigger(entry.getKey())) || WindowsDatabase.extraButton(source)
-                        || (isBidirectionalAxis(entry.getKey()) && (axis(source, "4") || axis(source, "5")))) {
+                        || physicalStickOnTrigger(sources, entry.getKey(), source)) {
                     return WindowsLayout.DIRECTINPUT;
                 }
                 if (SDL_TYPE_BUTTON.equals(source.type)) {
@@ -637,7 +643,7 @@ public final class GamepadConverter {
     // Only the original database describes the packet before a player moves
     // or removes controls. Use the same reference for project and built-in rows.
     private static final class WindowsDatabase {
-        private static final WindowsProfile GDC_XINPUT = new WindowsProfile(WindowsLayout.XINPUT_HID, false, false, XboxButtons.NONE);
+        private static final WindowsProfile GDC_XINPUT = new WindowsProfile(WindowsLayout.XINPUT_HID, null, false, XboxButtons.NONE);
         static final WindowsDatabase INSTANCE = new WindowsDatabase();
 
         final Map<String, WindowsProfile> profiles;
@@ -667,7 +673,7 @@ public final class GamepadConverter {
             } catch (NoSuchAlgorithmException e) {
                 throw new IllegalStateException(e);
             }
-            result.put(SDL_GUID_ALIASES.get("xinput"), new WindowsProfile(WindowsLayout.XINPUT, false, false, XboxButtons.NONE));
+            result.put(SDL_GUID_ALIASES.get("xinput"), new WindowsProfile(WindowsLayout.XINPUT, null, false, XboxButtons.NONE));
             profiles = Map.copyOf(result);
         }
 
@@ -728,6 +734,34 @@ public final class GamepadConverter {
         return source != null && SDL_TYPE_AXIS.equals(source.type) && index.equals(source.index);
     }
 
+    // A pair and its signed halves describe the same physical stick.
+    // An unsigned source on one direction can instead be an endpoint trigger.
+    private static String stickName(String logical, Binding source) {
+        if (source.signedDirection && (logical.startsWith("+") || logical.startsWith("-"))) {
+            logical = logical.substring(1);
+        }
+        return isBidirectionalAxis(logical) ? logical : null;
+    }
+
+    // XInput triggers rest at -1. A whole stick or its negative half on
+    // either endpoint would fire at rest, even if a button replaced the
+    // opposite direction. Older GDC could record LT as a positive half.
+    private static boolean physicalStickOnTrigger(Map<String, Binding> sources, String logical, Binding source) {
+        if (!axis(source, "4") && !axis(source, "5")) {
+            return false;
+        }
+        String name = stickName(logical, source);
+        if (name == null) {
+            return false;
+        }
+        return !source.signedDirection || source.negative
+                || ("righty".equals(name) && axis(source, "4") && stickAxis(sources, "rightx", "3"));
+    }
+
+    private static boolean triggerAxis(Map<String, Binding> sources, String index) {
+        return axis(sources.get("lefttrigger"), index) || axis(sources.get("righttrigger"), index);
+    }
+
     // GDC may skip one direction. Every direction still bound must agree on the axis.
     private static boolean stickAxis(Map<String, Binding> sources, String name, String index) {
         Binding full = sources.get(name);
@@ -741,7 +775,6 @@ public final class GamepadConverter {
     private static final class WindowsMapping {
         final WindowsLayout layout;
         final boolean directRecording;
-        final boolean rightTriggerOnAxis5;
         final WindowsAxes axes;
         final Map<String, String> legacyButtons;
         final List<Integer> directInputButtons;
@@ -755,15 +788,11 @@ public final class GamepadConverter {
             layout = switch (mapping.marker == null ? "" : mapping.marker) {
                 case "xinput", "rawinput" -> WindowsLayout.XINPUT;
                 case "xinput-hid" -> WindowsLayout.XINPUT_HID;
-                case "directinput" -> directLayout(sources);
+                case "directinput" -> directLayout(profile, sources);
                 case "hid" -> recordedLayout(profile, sources);
                 default -> legacyLayout(profile, sources);
             };
             axes = WindowsAxes.decode(mapping, layout, profile);
-            // A partial recording can preserve physical stick indices while
-            // still using the profile's full-range RT for another action.
-            rightTriggerOnAxis5 = layout.leftTrigger != null
-                    || (layout == WindowsLayout.DEVICE && profile != null && profile.layout.leftTrigger != null);
             XboxButtons buttons = profile == null ? XboxButtons.NONE : profile.buttons;
             directInputButtons = buttons.directInputOrder(layout);
             legacyButtons = mapping.marker == null && profile != null && profile.layout == WindowsLayout.XINPUT && !profile.guideButton
@@ -775,11 +804,8 @@ public final class GamepadConverter {
             if (source.signedDirection || !SDL_TYPE_AXIS.equals(source.type)) {
                 return false;
             }
-            if (rightTriggerOnAxis5 && axis(source, "5")) {
-                return true;
-            }
             if (layout.leftTrigger != null) {
-                return axis(source, layout.leftTrigger);
+                return axis(source, layout.leftTrigger) || axis(source, "5");
             }
             // New gdc recordings sign every half axis. Unmarked physical
             // mappings only specify full travel implicitly on trigger actions.
@@ -789,30 +815,47 @@ public final class GamepadConverter {
         // A DirectInput recording already describes the physical stick axes.
         // Only a centered Z between X/Y and Rx/Ry needs the XUSB convention.
         // The driver separately verifies the available axis usages.
-        private static WindowsLayout directLayout(Map<String, Binding> sources) {
+        private static WindowsLayout directLayout(WindowsProfile profile, Map<String, Binding> sources) {
+            // Moving a trigger to a stick can put both Z and Rx or Ry on
+            // trigger actions. The original shared axis survives the swap.
+            if (profile != null && profile.sharedTriggerAxis != null && !profile.sharedZ()) {
+                return WindowsLayout.DIRECTINPUT;
+            }
+            boolean zTrigger = triggerAxis(sources, "2");
             boolean zHalf = false;
             boolean rx = false;
             boolean ry = false;
             for (var entry : sources.entrySet()) {
                 Binding source = entry.getValue();
                 zHalf |= axis(source, "2") && source.signedDirection;
-                if (isBidirectionalAxis(entry.getKey())) {
-                    rx |= axis(source, "3");
-                    ry |= axis(source, "4");
+                if (!axis(source, "3") && !axis(source, "4")) {
+                    continue;
                 }
+                String name = stickName(entry.getKey(), source);
+                if (name == null) {
+                    continue;
+                }
+                // Some sticks pair Z with Rx and put both triggers on Ry.
+                // A moved trigger half does not make Ry part of the stick.
+                if (!zTrigger && source.signedDirection
+                        && (triggerAxis(sources, source.index) || !stickAxis(sources, name, source.index))) {
+                    continue;
+                }
+                rx |= axis(source, "3");
+                ry |= axis(source, "4");
             }
             return zHalf && rx && ry ? WindowsLayout.SHARED_Z : WindowsLayout.DIRECTINPUT;
         }
 
         // Compatibility for recordings that predate driver-specific markers.
-        // A stick on a4 or signed trigger on Z requires the physical packet.
+        // A stick on a trigger endpoint or a signed trigger on Z requires the physical packet.
         private static WindowsLayout recordedLayout(WindowsProfile profile, Map<String, Binding> sources) {
             boolean endpoint = false;
             boolean shared = false;
             for (var entry : sources.entrySet()) {
                 Binding source = entry.getValue();
-                if (isBidirectionalAxis(entry.getKey()) && axis(source, "4")) {
-                    return directLayout(sources);
+                if (physicalStickOnTrigger(sources, entry.getKey(), source)) {
+                    return directLayout(profile, sources);
                 }
                 shared |= isTrigger(entry.getKey()) && axis(source, "2") && source.signedDirection;
                 endpoint |= axis(source, "5") || (axis(source, "4") && !source.signedDirection);
@@ -822,7 +865,8 @@ public final class GamepadConverter {
             if (endpoint && profile != null && profile.layout.leftTrigger != null) {
                 return WindowsLayout.XINPUT_HID;
             }
-            return shared ? directLayout(sources) : WindowsLayout.DEVICE;
+            WindowsLayout physical = directLayout(profile, sources);
+            return shared || physical == WindowsLayout.SHARED_Z ? physical : WindowsLayout.DEVICE;
         }
 
         private static WindowsLayout legacyLayout(WindowsProfile profile, Map<String, Binding> sources) {
@@ -836,12 +880,12 @@ public final class GamepadConverter {
             // over stick indices that happen to match a GDC recording.
             boolean extraButton = sources.values().stream().anyMatch(WindowsDatabase::extraButton);
             if (profile.layout == WindowsLayout.SDL && extraButton) {
-                return directLayout(sources);
+                return directLayout(profile, sources);
             }
             boolean recordedX = !extraButton && (axis(sources.get("+rightx"), "2") || axis(sources.get("-rightx"), "2"));
             boolean recordedY = stickAxis(sources, "righty", "3");
             boolean partialY = recordedY && !extraButton;
-            boolean sharedZ = profile.signedZAliases;
+            boolean sharedZ = profile.sharedZ();
             for (var entry : sources.entrySet()) {
                 String logical = entry.getKey();
                 Binding source = entry.getValue();
@@ -873,7 +917,9 @@ public final class GamepadConverter {
             if (!WindowsProfile.recordedButtons(sources, partialY)) {
                 return profile.layout;
             }
-            return partialY ? WindowsLayout.DEVICE : WindowsLayout.SDL_HID;
+            // The surviving axes need the HID packet on both drivers. This
+            // partial recording is too ambiguous for a hardware fallback.
+            return partialY ? WindowsLayout.XINPUT_HID_EXACT : WindowsLayout.SDL_HID;
         }
 
         Binding resolve(Control control) {
@@ -895,8 +941,8 @@ public final class GamepadConverter {
             }
             // The emulated XInput packet has ten buttons. The next bits on
             // DirectInput can be synthesized from hats and are not buttons.
-            if ((layout == WindowsLayout.XINPUT || layout == WindowsLayout.XINPUT_HID || layout == WindowsLayout.SDL_HID)
-                    && WindowsDatabase.extraButton(source)) {
+            if (WindowsDatabase.extraButton(source) && (layout == WindowsLayout.XINPUT || layout == WindowsLayout.XINPUT_HID
+                    || layout == WindowsLayout.XINPUT_HID_EXACT || layout == WindowsLayout.SDL_HID)) {
                 return null;
             }
             return source;
@@ -927,7 +973,7 @@ public final class GamepadConverter {
             }
             List<String> order = switch (layout) {
                 case XINPUT, SDL -> SDL_ORDER;
-                case XINPUT_HID, SDL_HID -> HID_ORDER;
+                case XINPUT_HID, XINPUT_HID_EXACT, SDL_HID -> HID_ORDER;
                 default -> List.of();
             };
             return order.stream().map(control -> Integer.parseInt(stock.get(control).substring(1))).toList();

@@ -446,7 +446,8 @@ namespace dmHID
     static bool ResolveXInputMapping(const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, bool fallback, GamepadMapping* result)
     {
         const GamepadMappingLayout packet = GetPacketLayout(guid, layout, mapping, true);
-        if (packet == GAMEPAD_LAYOUT_DIRECTINPUT || packet == GAMEPAD_LAYOUT_SHARED_Z || (fallback && packet == GAMEPAD_LAYOUT_DEVICE))
+        if (packet == GAMEPAD_LAYOUT_DIRECTINPUT || packet == GAMEPAD_LAYOUT_SHARED_Z ||
+            (fallback && (packet == GAMEPAD_LAYOUT_DEVICE || packet == GAMEPAD_LAYOUT_XINPUT_HID_EXACT)))
         {
             return false;
         }
@@ -513,6 +514,13 @@ namespace dmHID
     template <bool five_axes, bool physical_buttons>
     static bool ResolveDirectInputMapping(const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, bool, GamepadMapping* result)
     {
+        // DirectInput only uses the hardware GUID. Both HID recordings
+        // need the same stick, trigger and button conversion on this driver.
+        if (layout == GAMEPAD_LAYOUT_XINPUT_HID_EXACT)
+        {
+            layout = GAMEPAD_LAYOUT_XINPUT_HID;
+        }
+
         const GamepadMappingLayout packet = GetPacketLayout(guid, layout, mapping, false);
         result->m_UsePhysicalButtons = physical_buttons && (packet == GAMEPAD_LAYOUT_XINPUT || layout == GAMEPAD_LAYOUT_XINPUT_HID || layout == GAMEPAD_LAYOUT_SDL_HID);
         if (packet == GAMEPAD_LAYOUT_DIRECTINPUT || packet == GAMEPAD_LAYOUT_SHARED_Z)

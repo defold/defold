@@ -390,7 +390,8 @@ namespace dmInput
             {
                 mapping->m_StickLayout = dmHID::GAMEPAD_STICKS_SDL;
             }
-            else if (config->m_Layout == dmInputDDF::GAMEPAD_LAYOUT_XINPUT || config->m_Layout == dmInputDDF::GAMEPAD_LAYOUT_XINPUT_HID)
+            else if (config->m_Layout == dmInputDDF::GAMEPAD_LAYOUT_XINPUT || config->m_Layout == dmInputDDF::GAMEPAD_LAYOUT_XINPUT_HID ||
+                     config->m_Layout == dmInputDDF::GAMEPAD_LAYOUT_XINPUT_HID_EXACT)
             {
                 mapping->m_StickLayout = dmHID::GAMEPAD_STICKS_MAPPED;
             }

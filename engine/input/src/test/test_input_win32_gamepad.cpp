@@ -590,6 +590,7 @@ struct Win32Mapping : public Win32GamepadInput
     void CheckDirectXboxButtons(uint32_t button_count);
     void OpenPreviousRecording();
     void CheckPartialRecordedAxes(WORD product);
+    void CheckPartialDirectInputRecording(WORD product, bool buttons);
     void CheckRecordedButtons(const char* name, WORD vendor, WORD product);
     void CheckDirectInputRecordedButtons();
     void CheckPhysicalAxes(WORD vendor, WORD product, bool split);
@@ -991,6 +992,41 @@ TEST_F(Win32Mapping, DirectInputRyHalves)
     CheckPhysicalAxes(0x1a34, 0x0802, true);
 }
 
+// Swapping one Ry trigger with Down and skipping half of Z must keep the original pair of stick axes.
+TEST_F(Win32Mapping, DirectInputRySwappedDirection)
+{
+    CheckPhysicalAxes(0x1234, 0x567e, true);
+}
+
+// The Cyborg pairs Z with Ry. Assigning half of Rx to Right must leave that trigger outside the stick dead zone.
+TEST_F(Win32Mapping, DirectInputRxSwappedDirection)
+{
+    OpenInput(TEST_REMAPS);
+    BindXboxAxes();
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectProducts[0] = MAKELONG(0x06a3, 0xf622);
+    g_Mock.m_DirectDeviceCount = 1;
+    DIJOYSTATE2& state = g_Mock.m_DirectStates[0];
+    state = DIJOYSTATE2();
+    state.lZ = state.lRy = 3000;
+    state.lRx = 4096;
+    DeviceChanged();
+    ASSERT_GT(m_Binding->m_GamepadBindings.Size(), 0U);
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    CheckSlotMapping(pad, 0x06a3, 0xf622);
+    const float travel = 4096.5f / 32767.5f;
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("left")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("ry")));
+    EXPECT_EQ(travel, dmInput::GetValue(pad, dmHashString64("rx")));
+    state.lRx = -4097;
+    Update();
+    EXPECT_EQ(travel, dmInput::GetValue(pad, dmHashString64("right")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("rx")));
+    state.lZ = 32767;
+    Update();
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("left")));
+}
+
 // A single unmarked a4 trigger must not be reconstructed from Z.
 TEST_F(Win32Mapping, UnmarkedFifthAxis)
 {
@@ -1386,6 +1422,82 @@ TEST_F(Win32Mapping, PreviousBobPartialRecordedAxes)
     CheckPartialRecordedAxes(0x02dd);
 }
 
+void Win32Mapping::CheckPartialDirectInputRecording(WORD product, bool buttons)
+{
+    OpenInput(TEST_REMAPS);
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_RTRIGGER, "rt" },
+        { dmInputDDF::GAMEPAD_RSTICK_DOWN, "ry" },
+        { dmInputDDF::GAMEPAD_BACK, "back" },
+        { dmInputDDF::GAMEPAD_LSTICK_CLICK, "click" },
+        { dmInputDDF::GAMEPAD_LSHOULDER, "lb" },
+        { dmInputDDF::GAMEPAD_RAW, "raw" },
+    };
+    Bind(triggers, DM_ARRAY_SIZE(triggers));
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectProducts[0] = MAKELONG(0x045e, product);
+    g_Mock.m_DirectDeviceCount = 1;
+    g_Mock.m_DirectButtonCount = 10;
+    DIJOYSTATE2& state = g_Mock.m_DirectStates[0];
+    state = DIJOYSTATE2();
+    state.rgdwPOV[0] = 0xffffffff;
+    DeviceChanged();
+    ASSERT_GT(m_Binding->m_GamepadBindings.Size(), 0U);
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    CheckSlotMapping(pad, 0x045e, product);
+    const dmhash_t rt = dmHashString64("rt");
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, rt));
+
+    state.lZ = -16384;
+    state.lRx = 32767;
+    state.rgbButtons[6] = 0x80;
+    Update();
+    EXPECT_NEAR(0.5f, dmInput::GetValue(pad, rt), 0.0001f);
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("ry")));
+    EXPECT_EQ(buttons ? 1.0f : 0.0f, dmInput::GetValue(pad, dmHashString64("back")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("click")));
+
+    state.lZ = -32768;
+    state.lRx = 0;
+    state.lRy = 32767;
+    state.rgbButtons[6] = 0;
+    state.rgbButtons[4] = 0x80;
+    Update();
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, rt));
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("ry")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("back")));
+    EXPECT_EQ(buttons ? 1.0f : 0.0f, dmInput::GetValue(pad, dmHashString64("lb")));
+    const dmInput::Action* raw = pad->m_Actions.Get(dmHashString64("raw"));
+    ASSERT_TRUE(raw && raw->m_HasGamepadPacket);
+    EXPECT_EQ(-1.0f, raw->m_GamepadPacket.m_Axis[2]);
+    EXPECT_EQ(0.0f, raw->m_GamepadPacket.m_Axis[5]);
+    EXPECT_EQ(1U << 4, raw->m_GamepadPacket.m_Buttons[0]);
+
+    state.lZ = 0;
+    Update();
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, rt));
+    EXPECT_TRUE(dmInput::Released(pad, rt));
+}
+
+// A recording without RX and LT still needs HID button order and split triggers on five-axis DirectInput.
+TEST_F(Win32Mapping, DirectInputPartialRecordedAxes)
+{
+    CheckPartialDirectInputRecording(0x02dd, true);
+}
+
+// A single Y direction and RT must also work when GDC skipped every button.
+TEST_F(Win32Mapping, DirectInputRecordedAxesWithoutButtons)
+{
+    CheckPartialDirectInputRecording(0x02e0, false);
+}
+
+// Adapting a partial recording to DirectInput must not make it a fallback for a Raw Input identity.
+TEST_F(Win32Mapping, PartialRecordingRequiresExactGuid)
+{
+    OpenInput(TEST_REMAPS);
+    CheckSparseButtonFallback("Partial Xbox axes", 0x045e, 0x02dd);
+}
+
 // Skipping the other stick directions must not make LT drive the remaining right X action.
 TEST_F(Win32Mapping, RecordedRightXWithoutY)
 {
@@ -1438,6 +1550,38 @@ TEST_F(Win32Mapping, RecordedStickHalfAsButton)
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("rx")));
 }
 
+// A signed LT on Up in a six-axis GDC recording must not send XInput to the automatic mapping.
+TEST_F(Win32Mapping, RecordedSignedTriggerOnStick)
+{
+    OpenInput(TEST_REMAPS);
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_RPAD_DOWN, "a" },
+        { dmInputDDF::GAMEPAD_LSTICK_UP, "up" },
+        { dmInputDDF::GAMEPAD_LTRIGGER, "lt" },
+        { dmInputDDF::GAMEPAD_RTRIGGER, "rt" },
+    };
+    Bind(triggers, DM_ARRAY_SIZE(triggers));
+    g_Mock.m_XInputProduct[0] = 0x0b0a;
+    g_Mock.m_Connected[0] = true;
+    XINPUT_GAMEPAD& state = g_Mock.m_State[0].Gamepad;
+    state.wButtons = XINPUT_GAMEPAD_B;
+    state.bLeftTrigger = 255;
+    DeviceChanged();
+    ASSERT_GT(m_Binding->m_GamepadBindings.Size(), 0U);
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    EXPECT_EQ(dmHashString64("Trigger on Up"), pad->m_DeviceNameHash);
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("a")));
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("up")));
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("lt")));
+    state.bLeftTrigger = 0;
+    state.sThumbLY = 32767;
+    state.bRightTrigger = 255;
+    Update();
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("up")));
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("lt")));
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("rt")));
+}
+
 // A shared Z half moved to right X must keep the explicit XInput mapping and its face button swap.
 TEST_F(Win32Mapping, SharedTriggerOnStickDirection)
 {
@@ -1468,6 +1612,28 @@ TEST_F(Win32Mapping, SharedTriggerOnStickDirection)
     Update();
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("rx")));
     EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("rt")));
+}
+
+// A retained negative half of physical Ry must not read the released XInput LT as a held Up action.
+TEST_F(Win32Mapping, PhysicalStickDirectionOverride)
+{
+    OpenInput(TEST_REMAPS);
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_RSTICK_UP, "up" },
+        { dmInputDDF::GAMEPAD_LTRIGGER, "lt" },
+    };
+    Bind(triggers, DM_ARRAY_SIZE(triggers));
+    g_Mock.m_XInputVendor = 0x1234;
+    g_Mock.m_XInputProduct[0] = 0x567f;
+    g_Mock.m_Connected[0] = true;
+    DeviceChanged();
+    ASSERT_GT(m_Binding->m_GamepadBindings.Size(), 0U);
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    EXPECT_NE(dmHashString64("Overridden Y"), pad->m_DeviceNameHash);
+    EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("up")));
+    g_Mock.m_State[0].Gamepad.bLeftTrigger = 255;
+    Update();
+    EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("lt")));
 }
 
 // A simulated 12-button DirectInput packet must keep button 11 when a stick direction is skipped.
@@ -1704,6 +1870,18 @@ TEST_F(Win32Mapping, DirectInputSharedZSkippedDirection)
 TEST_F(Win32Mapping, DirectInputSharedZSwappedDirection)
 {
     CheckSharedZDeadZone(0x071a, dmInputDDF::GAMEPAD_LSTICK_UP);
+}
+
+// Binding both RX directions separately must preserve the same stick pairs and trigger travel.
+TEST_F(Win32Mapping, DirectInputSharedZSplitStick)
+{
+    CheckSharedZDeadZone(0x071b, dmInputDDF::GAMEPAD_LSTICK_UP);
+}
+
+// Skipping the left half of RX must leave the right half paired with RY for drift filtering.
+TEST_F(Win32Mapping, DirectInputSharedZPartialStick)
+{
+    CheckSharedZDeadZone(0x071c, dmInputDDF::GAMEPAD_LSTICK_UP);
 }
 
 void Win32Mapping::CheckAlternateButtons(WORD product, unsigned left_shoulder)

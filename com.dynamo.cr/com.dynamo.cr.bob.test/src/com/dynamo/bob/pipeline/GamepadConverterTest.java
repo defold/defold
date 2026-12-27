@@ -418,6 +418,17 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
         checkSourcePermutations(row.replace("lefttrigger:a2,righttrigger:a5,", "lefttrigger:+a2,righttrigger:-a2,defold:directinput,"));
     }
 
+    // Remapping a stick and a trigger cannot move a device's shared physical axis to Z.
+    @Test
+    public void testDirectInputPhysicalTriggerPermutations() throws Exception {
+        String left = "a:b0,b:b1,-leftx:-a0,+leftx:+a0,-lefty:-a1,+lefty:+a1,";
+        String suffix = "defold:directinput,platform:Windows,";
+        checkSourcePermutations("03000000341a00000208000000000000,Speedlink 6555," + left
+                + "-rightx:-a3,+rightx:+a3,-righty:-a2,+righty:+a2,lefttrigger:-a4,righttrigger:+a4," + suffix);
+        checkSourcePermutations("03000000a306000022f6000000000000,Cyborg V.3 Rumble," + left
+                + "-rightx:-a2,+rightx:+a2,-righty:-a4,+righty:+a4,lefttrigger:+a3,righttrigger:-a3," + suffix);
+    }
+
     private static void checkSourcePermutations(String row) throws Exception {
         GamepadMapRuntime original = windowsMapping(row);
         String[] fields = row.split(",(?:defold|platform):")[0].split(",");
@@ -564,17 +575,31 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
         String row = "030000005e0400008e02000000000000,Xbox,back:b4,start:b5,leftstick:b6,rightstick:b7,"
                 + "leftshoulder:b8,rightshoulder:b9,leftx:a0,lefty:a1,righty:a3,righttrigger:a5,platform:Windows,";
         GamepadMapRuntime map = windowsMapping(row);
-        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DEVICE, map.getLayout());
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT_HID_EXACT, map.getLayout());
         assertEquals(3, find(map, Gamepad.GAMEPAD_RSTICK_DOWN).getIndex());
         assertXInputTriggerAxis(map, Gamepad.GAMEPAD_RTRIGGER, 5);
         String axes = "030000005e0400008e02000000000000,Xbox,righty:a3,righttrigger:a5,platform:Windows,";
         for (String stick : List.of("righty:a3", "+righty:+a3", "-righty:-a3", "righty:+a3", "righty:-a3")) {
             GamepadMapRuntime partial = windowsMapping(axes.replace("righty:a3", stick));
-            assertEquals(stick, GamepadMapLayout.GAMEPAD_LAYOUT_DEVICE, partial.getLayout());
+            assertEquals(stick, GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT_HID_EXACT, partial.getLayout());
             assertEquals(stick, 3, find(partial, stick.contains("-") ? Gamepad.GAMEPAD_RSTICK_UP : Gamepad.GAMEPAD_RSTICK_DOWN).getIndex());
         }
         assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_SDL_HID,
                 windowsMapping(row.replace("righty:a3", "rightx:a3,righty:a4,lefttrigger:a2")).getLayout());
+    }
+
+    // A partial recording still addresses the HID packet, including the alternate twelve-button order.
+    @Test
+    public void testPartialRecordingButtonOrder() throws Exception {
+        for (String product : List.of("0202", "8702", "8902")) {
+            String row = "030000005e040000" + product + "000000000000,Xbox,back:b5,start:b4,"
+                    + "leftshoulder:b8,+righty:+a3,y:a5,righttrigger:b3,platform:Windows,";
+            GamepadMapRuntime recorded = windowsMapping(row + "defold:xinput-hid,");
+            GamepadMapRuntime inferred = windowsMapping(row);
+            assertEquals(row, recorded.getMapList(), inferred.getMapList());
+            assertEquals(row, recorded.getDirectInputButtonsList(), inferred.getDirectInputButtonsList());
+            assertNotEquals(row, recorded.getLayout(), inferred.getLayout());
+        }
     }
 
     // A stick direction uses the same axis whether recorded separately or as part of a pair.
@@ -1091,6 +1116,116 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
                 "rightx:a2,righty:a3,lefttrigger:a4,", "rightx:a3,righty:a4,lefttrigger:a2,")) {
             assertEquals(axes, GamepadMapLayout.GAMEPAD_LAYOUT_DIRECTINPUT, windowsMapping(prefix + axes + suffix).getLayout());
         }
+    }
+
+    // Splitting a physical stick or skipping one side must leave Z outside both stick dead zones.
+    @Test
+    public void testSharedZStickDirections() throws Exception {
+        for (String driver : List.of("directinput", "hid")) {
+            String row = "030000005e0400001a07000000000000,Up swap,leftx:a0,-lefty:+a2,+lefty:+a1,"
+                    + "lefttrigger:-a1,righttrigger:-a2,rightx:a3,righty:a4,defold:" + driver + ",platform:Windows,";
+            GamepadMapRuntime full = windowsMapping(row);
+            assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_SHARED_Z, full.getLayout());
+            for (String axis : List.of("rightx:a3", "righty:a4")) {
+                String[] parts = axis.split(":");
+                String negative = "-" + parts[0] + ":-" + parts[1];
+                String positive = "+" + parts[0] + ":+" + parts[1];
+                Gamepad negativeInput = Gamepad.valueOf(GamepadConverter.getDefoldInput("-" + parts[0]));
+                Gamepad positiveInput = Gamepad.valueOf(GamepadConverter.getDefoldInput("+" + parts[0]));
+                assertOnlyInputsRemoved(full, windowsMapping(row.replace(axis, negative + "," + positive)));
+                assertOnlyInputsRemoved(full, windowsMapping(row.replace(axis, negative)), positiveInput);
+                assertOnlyInputsRemoved(full, windowsMapping(row.replace(axis, positive)), negativeInput);
+                assertOnlyInputsRemoved(full, windowsMapping(row.replace(axis, positive.substring(1))), negativeInput);
+                assertOnlyInputsRemoved(full, windowsMapping(row.replace(axis, parts[0] + ":a5," + negative + "," + positive)));
+            }
+        }
+    }
+
+    // A fifth-axis stick on an unlisted device must stay physical even if only one direction was recorded.
+    @Test
+    public void testUnlistedPhysicalStickDirections() throws Exception {
+        String row = "03000000341200007856000000000000,Physical,rightx:a3,righty:a4,platform:Windows,";
+        GamepadMapRuntime full = windowsMapping(row);
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DIRECTINPUT, full.getLayout());
+        assertOnlyInputsRemoved(full, windowsMapping(row.replace("righty:a4", "+righty:+a4")), Gamepad.GAMEPAD_RSTICK_UP);
+        assertOnlyInputsRemoved(full, windowsMapping(row.replace("righty:a4", "-righty:-a4,+righty:+a4")));
+    }
+
+    // Older GDC could record a light press of LT as a signed half when it was assigned to a stick direction.
+    @Test
+    public void testRecordedSignedTriggerOnStick() throws Exception {
+        String prefix = "030000005e040000dd02000000000000,Xbox,a:b1,b:b0,leftx:a0,";
+        String suffix = "rightx:a2,righty:a3,lefttrigger:-a1,righttrigger:a5,platform:Windows,";
+        for (String up : List.of("-lefty:+a4,+lefty:+a1,", "+lefty:+a1,-lefty:+a4,", "-lefty:+a4,")) {
+            String row = prefix + up + suffix;
+            GamepadMapRuntime recorded = windowsMapping(row + "defold:xinput-hid,");
+            assertOnlyInputsRemoved(recorded, windowsMapping(row));
+            assertOnlyInputsRemoved(recorded, windowsMapping(row + "defold:hid,"));
+            for (String skipped : List.of("rightx:a2,", "righty:a3,", "rightx:a2,righty:a3,")) {
+                String partial = row.replace(skipped, "");
+                assertOnlyInputsRemoved(windowsMapping(partial + "defold:xinput-hid,"), windowsMapping(partial + "defold:hid,"));
+            }
+        }
+    }
+
+    // Signed endpoint triggers can also move to other actions on an unlisted six-axis recording.
+    @Test
+    public void testUnlistedSignedTriggerOnStick() throws Exception {
+        String row = "03000000341200007d56000000000000,Xbox,y:+a5,back:b6,start:b5,leftstick:b4,rightstick:b7,"
+                + "leftx:a0,-lefty:+a4,+lefty:+a1,rightx:a2,righty:a3,platform:Windows,";
+        for (String edit : List.of(row, row.replace("+lefty:+a1,", ""), row.replace("rightx:a2,", ""),
+                row.replace("y:+a5,", "y:+a4,").replace("-lefty:+a4", "-lefty:+a5"))) {
+            GamepadMapRuntime map = windowsMapping(edit);
+            assertEquals(edit, GamepadMapLayout.GAMEPAD_LAYOUT_DEVICE, map.getLayout());
+            assertEquals(6, find(map, Gamepad.GAMEPAD_BACK).getIndex());
+            assertEquals(4, find(map, Gamepad.GAMEPAD_LSTICK_CLICK).getIndex());
+        }
+    }
+
+    // On Speedlink the right stick uses Z and Rx. Swapping one half of Ry with Down must not move its triggers onto Z.
+    @Test
+    public void testDirectInputTriggerSwapOnRy() throws Exception {
+        for (String id : List.of("03000000341a00000208000000000000", "03000000341200007e56000000000000")) {
+            String prefix = id + ",Ry swap,leftx:a0,-lefty:-a1,+lefty:-a4,rightx:a3,";
+            String suffix = "lefttrigger:+a1,righttrigger:+a4,defold:directinput,platform:Windows,";
+            for (String y : List.of("righty:a2,", "+righty:+a2,", "-righty:-a2,+righty:+a2,")) {
+                String row = prefix + y + suffix;
+                GamepadMapRuntime map = windowsMapping(row);
+                assertEquals(row, GamepadMapLayout.GAMEPAD_LAYOUT_DIRECTINPUT, map.getLayout());
+                assertEquals(4, find(map, Gamepad.GAMEPAD_RTRIGGER).getIndex());
+                assertEquals(2, find(map, Gamepad.GAMEPAD_RSTICK_DOWN).getIndex());
+                assertOnlyInputsRemoved(map, windowsMapping(row.replace("-lefty:-a1,", "")), Gamepad.GAMEPAD_LSTICK_UP);
+            }
+        }
+    }
+
+    // A surviving negative half on a4 or a5 would be held at rest on XInput, even when a button replaces its opposite.
+    @Test
+    public void testPhysicalStickDirectionOverride() throws Exception {
+        String prefix = "03000000341200007f56000000000000,Physical,rightx:a3,";
+        for (String axis : List.of("a4", "a5")) {
+            for (String marker : List.of("", "defold:hid,")) {
+                String suffix = ",+righty:b0," + marker + "platform:Windows,";
+                GamepadMapRuntime full = windowsMapping(prefix + "righty:" + axis + suffix);
+                assertEquals(full.getRawMapping(), GamepadMapLayout.GAMEPAD_LAYOUT_DIRECTINPUT, full.getLayout());
+                assertOnlyInputsRemoved(full, windowsMapping(prefix + "-righty:-" + axis + suffix));
+                assertOnlyInputsRemoved(full, windowsMapping(prefix + "-righty:+" + axis + "~" + suffix));
+            }
+        }
+    }
+
+    // Only the effective stick directions count. An endpoint bound to one direction can be an XInput trigger.
+    @Test
+    public void testSharedZStickOverrides() throws Exception {
+        String row = "030000005e040000dd02000000000000,Xbox,rightx:a3,-righty:-a4,+righty:+a4,"
+                + "lefttrigger:+a2,righttrigger:-a2,defold:directinput,platform:Windows,";
+        String replaced = row.replace("lefttrigger:", "-righty:b0,+righty:b1,lefttrigger:");
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DIRECTINPUT, windowsMapping(replaced).getLayout());
+        String recording = "030000005e040000dd02000000000000,Xbox,rightx:a2,righty:a3,-lefty:a4,"
+                + "lefttrigger:-a1,righttrigger:a5,defold:hid,platform:Windows,";
+        GamepadMapRuntime map = windowsMapping(recording);
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT_HID, map.getLayout());
+        assertXInputTriggerAxis(map, Gamepad.GAMEPAD_LSTICK_UP, 4);
     }
 
     // The trigger source convention must survive alias expansion, button order changes and action swaps.
