@@ -105,6 +105,7 @@ TEST(FontVector, ColorBoundsWithoutBaseOutline)
         }
         HFont font = FontLoadFromMemory("clipless.ttf", data, size, false);
         ASSERT_NE((HFont)0, font);
+        ASSERT_EQ(FONT_EXPECTED_LAYOUT, FontGetLayoutType(font));
         HFontCollection collection = FontCollectionCreate();
         ASSERT_EQ(FONT_RESULT_OK, FontCollectionAddFont(collection, font));
         TextLayoutSettings settings = {};
@@ -117,7 +118,7 @@ TEST(FontVector, ColorBoundsWithoutBaseOutline)
         const TextGlyph& glyph = TextLayoutGetGlyphs(layout)[0];
         // Legacy layout includes its default three font-unit padding per side.
         float width = version == 2 ? 500.0f : 1000.0f;
-        float padding = FontGetLayoutType(font) == TEXT_LAYOUT_TYPE_LEGACY ? 6.0f : 0.0f;
+        float padding = FONT_EXPECTED_LAYOUT == TEXT_LAYOUT_TYPE_LEGACY ? 6.0f : 0.0f;
         ASSERT_NEAR((width + padding) * .032f, glyph.m_Width, .0001f);
         ASSERT_NEAR((1000.0f + padding) * .032f, glyph.m_Height, .0001f);
         FontVectorSlugData   slug;

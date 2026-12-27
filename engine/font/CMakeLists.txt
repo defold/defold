@@ -130,7 +130,8 @@ defold_add_library(font_gen STATIC
   "${FONT_SRC_DIR}/fontgen_res_ttf.cpp")
 target_include_directories(font_gen PUBLIC "${FONT_SRC_DIR}" "${FONT_RENDER_SRC_DIR}" "${FONT_ROOT}/../gamesys/src")
 target_compile_definitions(font_gen PRIVATE "DLIB_LOG_DOMAIN=\"FONT\"")
-defold_target_link_libraries(font_gen "${TARGET_PLATFORM}" SCOPE PUBLIC dlib extension font resource)
+# The consumer selects either font or font_skribidi for the face operations.
+defold_target_link_libraries(font_gen "${TARGET_PLATFORM}" SCOPE PUBLIC dlib extension resource)
 set_target_properties(font_gen PROPERTIES DEFOLD_SDK_HEADERS_TARGET font_sdk_headers)
 
 defold_add_library(font_gen_null STATIC "${FONT_SRC_DIR}/fontgen_null.cpp")

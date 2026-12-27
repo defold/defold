@@ -79,18 +79,14 @@ HFont FontLoadFromMemory(const char* path, void* data, uint32_t data_size, bool 
 HFont FontLoadFromPath(const char* path)
 {
     uint32_t data_size;
-    void* data = FontReadFile(path, &data_size); // we pass the ownership to the font implementation
+    void* data = FontReadFile(path, &data_size);
     if (!data)
     {
         return 0;
     }
 
+    // The font keeps its own copy so we can release the file buffer here.
     Font* font = FontLoadFromMemory(path, data, data_size, true);
     free(data);
-    if (!font)
-    {
-        return 0;
-    }
-
     return font;
 }
