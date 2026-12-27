@@ -53,10 +53,6 @@ namespace dmArrayUtil
      * @param end pointer to a pointer containing the end array element
      */
     void SetCapacity(uint32_t capacity, uint32_t type_size, uintptr_t* first, uintptr_t* last, uintptr_t* end);
-    /** Resize storage for elements with the given alignment. Use the same
-     * type_alignment for each resize and when freeing the backing storage.
-     */
-    void SetCapacity(uint32_t capacity, uint32_t type_size, uint32_t type_alignment, uintptr_t* first, uintptr_t* last, uintptr_t* end);
 };
 
 
@@ -109,7 +105,7 @@ public:
 
     /*# array destructor
      *
-     * Only frees memory when auto-allocated.
+     * Frees owned storage, including arrays transferred with Set().
      *
      * @name ~dmArray
      */
@@ -306,7 +302,7 @@ public:
      * @param user_array [type:T*] User-allocated array to be used as storage.
      * @param size [type:uint32_t] Initial size
      * @param capacity [type:uint32_t] Initial capacity
-     * @param user_allocated [type:bool] If false, the ownership is transferred to the dmArray
+     * @param user_allocated [type:bool] If false, transfer ownership of a buffer allocated with new T[] to the dmArray.
      */
     void Set(T* user_array, uint32_t size, uint32_t capacity, bool user_allocated);
 
@@ -383,9 +379,18 @@ public:
     void Map(void (*fn)(T* value, void* ctx), void* ctx);
 
 private:
+    enum Storage
+    {
+        STORAGE_ALIGNED,
+        STORAGE_BORROWED,
+        STORAGE_NEW_ARRAY
+    };
+
+    void Release();
+
     T *m_Front, *m_End;
     T *m_Back;
-    uint16_t m_UserAllocated : 1;
+    uint16_t m_Storage : 2;
 
     // Restrict copy-construction etc.
     dmArray(const dmArray<T>&) {}
@@ -409,9 +414,19 @@ dmArray<T>::dmArray(T *user_array, uint32_t size, uint32_t capacity)
 template <typename T>
 dmArray<T>::~dmArray()
 {
-    if (!m_UserAllocated && m_Front)
+    Release();
+}
+
+template <typename T>
+void dmArray<T>::Release()
+{
+    if (m_Storage == STORAGE_ALIGNED && m_Front)
     {
-        dmMemory::detail::FreeStorage(m_Front, alignof(T));
+        dmMemory::AlignedFree(m_Front);
+    }
+    else if (m_Storage == STORAGE_NEW_ARRAY)
+    {
+        delete[] m_Front;
     }
 }
 
@@ -514,8 +529,29 @@ const T& dmArray<T>::operator[](uint32_t i) const
 template <typename T>
 void dmArray<T>::SetCapacity(uint32_t capacity)
 {
-    assert(!m_UserAllocated && "SetCapacity is not allowed for user-allocated arrays");
-    dmArrayUtil::SetCapacity(capacity, sizeof(T), alignof(T), (uintptr_t*)&m_Front, (uintptr_t*)&m_Back, (uintptr_t*)&m_End);
+    assert(m_Storage != STORAGE_BORROWED && "SetCapacity is not allowed for user-allocated arrays");
+    if (capacity == Capacity())
+    {
+        return;
+    }
+
+    void* storage = 0;
+    if (capacity)
+    {
+        dmMemory::AlignedMalloc(&storage, alignof(T), sizeof(T) * capacity);
+    }
+
+    uint32_t size = Size() < capacity ? Size() : capacity;
+    if (size)
+    {
+        memcpy(storage, m_Front, sizeof(T) * size);
+    }
+
+    Release();
+    m_Front = (T*)storage;
+    m_End = m_Front + size;
+    m_Back = m_Front + capacity;
+    m_Storage = STORAGE_ALIGNED;
 }
 
 template <typename T>
@@ -545,17 +581,13 @@ template <typename T>
 void dmArray<T>::Set(T* user_array, uint32_t size, uint32_t capacity, bool user_allocated)
 {
     assert(user_array != 0);
-    assert((uintptr_t)user_array % alignof(T) == 0);
     assert(size  <= capacity);
 
-    if (!m_UserAllocated && m_Front)
-    {
-        dmMemory::detail::FreeStorage(m_Front, alignof(T));
-    }
+    Release();
     m_Front = user_array;
     m_End = user_array + size;
     m_Back = user_array + capacity;
-    m_UserAllocated = user_allocated;
+    m_Storage = user_allocated ? STORAGE_BORROWED : STORAGE_NEW_ARRAY;
 }
 
 template <typename T>
@@ -617,7 +649,7 @@ void dmArray<T>::Swap(dmArray<T>& rhs)
     SWAP(T*, m_Front, rhs.m_Front);
     SWAP(T*, m_End, rhs.m_End);
     SWAP(T*, m_Back, rhs.m_Back);
-    SWAP(uint16_t, m_UserAllocated, rhs.m_UserAllocated);
+    SWAP(uint16_t, m_Storage, rhs.m_Storage);
 }
 
 #undef SWAP

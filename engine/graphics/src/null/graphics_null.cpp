@@ -549,16 +549,6 @@ namespace dmGraphics
         ((NullContext*) _context)->m_StorageBuffers[set][binding] = (NullStorageBuffer*) storage_buffer;
     }
 
-    // Tests and mapped vertex buffers can access the data as typed SIMD vertices.
-    static char* AllocateVertexData(uint32_t size)
-    {
-        void* data = 0;
-        dmMemory::Result result = dmMemory::AlignedMalloc(&data, 16, size);
-        assert(result == dmMemory::RESULT_OK);
-        (void)result;
-        return (char*)data;
-    }
-
     static HVertexBuffer NullNewVertexBuffer(HContext context, uint32_t size, const void* data, BufferUsage buffer_usage)
     {
         if (((NullContext*)context)->m_FailVertexBufferCreation)
@@ -566,7 +556,7 @@ namespace dmGraphics
             return 0;
         }
         VertexBuffer* vb = new VertexBuffer();
-        vb->m_Buffer = AllocateVertexData(size);
+        dmMemory::AlignedMalloc((void**)&vb->m_Buffer, alignof(Vector4), size);
         vb->m_Copy = 0x0;
         vb->m_Base.m_Size = size;
         vb->m_DataSetCount = 0;
@@ -595,7 +585,7 @@ namespace dmGraphics
         ++vb->m_DataSetCount;
         vb->m_DataSetBytes += size;
         dmMemory::AlignedFree(vb->m_Buffer);
-        vb->m_Buffer = AllocateVertexData(size);
+        dmMemory::AlignedMalloc((void**)&vb->m_Buffer, alignof(Vector4), size);
         vb->m_Base.m_Size = size;
         if (data != 0x0)
             memcpy(vb->m_Buffer, data, size);
@@ -2166,7 +2156,7 @@ namespace dmGraphics
     void* MapVertexBuffer(HContext context, HVertexBuffer buffer, BufferAccess access)
     {
         VertexBuffer* vb = (VertexBuffer*)buffer;
-        vb->m_Copy = AllocateVertexData(vb->m_Base.m_Size);
+        dmMemory::AlignedMalloc((void**)&vb->m_Copy, alignof(Vector4), vb->m_Base.m_Size);
         memcpy(vb->m_Copy, vb->m_Buffer, vb->m_Base.m_Size);
         return vb->m_Copy;
     }

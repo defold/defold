@@ -41,6 +41,23 @@ TEST(dmArray, MatrixAlignment)
     }
 }
 
+// Swapping and resizing must preserve ownership of borrowed and transferred new[] buffers.
+TEST(dmArray, TransferredStorage)
+{
+    uint8_t bytes[] = { 7 };
+    dmArray<uint8_t> borrowed(bytes, 1, 1);
+    dmArray<uint8_t> owned;
+    uint8_t* data = new uint8_t[2];
+    data[0] = 42;
+    owned.Set(data, 1, 2, false);
+    owned.Swap(borrowed);
+    ASSERT_EQ(data, borrowed.Begin());
+    borrowed.SetCapacity(3);
+    ASSERT_EQ(42, borrowed[0]);
+    ASSERT_EQ(7, owned[0]);
+    borrowed.Set(new uint8_t[1], 0, 1, false);
+}
+
 // Empty appends and releasing all storage must not pass null pointers to memcpy.
 TEST(dmArray, EmptyStorageOperations)
 {
