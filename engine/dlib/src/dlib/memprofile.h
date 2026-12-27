@@ -91,12 +91,33 @@ namespace dmMemProfile
     void RecordHeapResize(Heap* heap, uint64_t old_size, uint64_t new_size);
     void ReleaseHeap(Heap* heap);
 
-    // A private heap backed by libc already reports each resize itself.
 #if defined(__ANDROID__)
-    bool IsRecording();
-    void SetRecording(bool recording);
+    HScope GetCurrentScope();
+    void   SetCurrentScope(HScope scope);
+    bool   IsRecording();
+    void   SetRecording(bool recording);
 #else
+    #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+        #define DM_MEMORY_THREAD_LOCAL
+    #elif defined(_MSC_VER)
+        #define DM_MEMORY_THREAD_LOCAL __declspec(thread)
+    #else
+        #define DM_MEMORY_THREAD_LOCAL __thread
+    #endif
+
+    // Keep scope writes visible even when the compiler treats malloc as a builtin.
+    extern DM_MEMORY_THREAD_LOCAL volatile HScope g_CurrentScope;
     extern DM_MEMORY_THREAD_LOCAL bool g_Recording;
+
+    DM_FORCE_INLINE HScope GetCurrentScope()
+    {
+        return g_CurrentScope;
+    }
+
+    DM_FORCE_INLINE void SetCurrentScope(HScope scope)
+    {
+        g_CurrentScope = scope;
+    }
 
     inline bool IsRecording()
     {
@@ -109,6 +130,7 @@ namespace dmMemProfile
     }
 
 #endif
+    // A private heap backed by libc already reports each resize itself.
     struct IgnoreAllocations
     {
         bool m_Previous;

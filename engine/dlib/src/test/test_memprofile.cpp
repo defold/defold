@@ -374,6 +374,17 @@ TEST(dmMemProfile, MixedScopeAPIs)
     EXPECT_EQ(caller, previous);
     EXPECT_EQ(child, NestedTextureScope());
     EXPECT_EQ(root, MemoryScopeGetCurrent());
+    {
+        DM_MEMORY_SCOPE_DYN("Textures");
+        EXPECT_EQ(child, MemoryScopeGetCurrent());
+        {
+            DM_MEMORY_SCOPE_DYN(root);
+            EXPECT_EQ(child, NestedTextureScope());
+            EXPECT_EQ(root, MemoryScopeGetCurrent());
+        }
+        EXPECT_EQ(child, MemoryScopeGetCurrent());
+    }
+    EXPECT_EQ(root, MemoryScopeGetCurrent());
     HMemoryScope parent = MemoryScopeBegin("Textures");
     EXPECT_EQ(root, parent);
     EXPECT_EQ(child, MemoryScopeGetCurrent());

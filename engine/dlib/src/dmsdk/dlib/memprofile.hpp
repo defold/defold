@@ -29,13 +29,6 @@
 #if defined(DM_MEMORY_SCOPES)
     #include <dmsdk/dlib/atomic.h>
     #include <dmsdk/dlib/inline.h>
-    #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-        #define DM_MEMORY_THREAD_LOCAL
-    #elif defined(_MSC_VER)
-        #define DM_MEMORY_THREAD_LOCAL __declspec(thread)
-    #else
-        #define DM_MEMORY_THREAD_LOCAL __thread
-    #endif
 #endif
 
 namespace dmMemProfile
@@ -44,24 +37,6 @@ namespace dmMemProfile
 
 #if defined(DM_MEMORY_SCOPES)
     extern int32_atomic_t g_ScopesEnabled;
-#if defined(__ANDROID__)
-    HScope GetCurrentScope();
-    void   SetCurrentScope(HScope scope);
-#else
-    // Keep scope writes visible even when the compiler treats malloc as a builtin.
-    extern DM_MEMORY_THREAD_LOCAL volatile HScope g_CurrentScope;
-
-    DM_FORCE_INLINE HScope GetCurrentScope()
-    {
-        return g_CurrentScope;
-    }
-
-    DM_FORCE_INLINE void SetCurrentScope(HScope scope)
-    {
-        g_CurrentScope = scope;
-    }
-
-#endif
 
     DM_FORCE_INLINE bool AreScopesEnabled()
     {
@@ -74,20 +49,12 @@ namespace dmMemProfile
         HScope m_Previous;
         bool   m_Active;
 
-        // A caller-supplied handle must be valid before it indexes the counters.
-        static HScope ValidateHandle(HScope scope);
-
-        // The high half of a cache entry is the parent plus one, or FIXED_PATH for any caller.
-        static const uint32_t FIXED_PATH = UINT16_MAX;
-        static HScope CacheLiteral(HScope parent, const char* name, int32_atomic_t* cache, bool first);
-
         DM_FORCE_INLINE ScopedTag(HScope scope)
         : m_Active(AreScopesEnabled())
         {
             if (m_Active)
             {
-                m_Previous = GetCurrentScope();
-                SetCurrentScope(ValidateHandle(scope));
+                m_Previous = MemoryScopeBeginHandle(scope);
             }
         }
 
@@ -96,40 +63,29 @@ namespace dmMemProfile
         {
             if (m_Active)
             {
-                m_Previous = GetCurrentScope();
-                SetCurrentScope(MemoryScopeRegister(m_Previous, name));
+                m_Previous = MemoryScopeBegin(name);
             }
         }
 
         DM_FORCE_INLINE ScopedTag(const char* name, int32_atomic_t* cache)
         : m_Active(AreScopesEnabled())
         {
-            if (!m_Active)
+            if (m_Active)
             {
-                return;
+                m_Previous = BeginLiteral(name, cache);
             }
-
-            m_Previous = GetCurrentScope();
-
-            uint32_t pair = dmAtomicLoadAcquire32(cache);
-            uint32_t parent = pair >> 16;
-            if (parent == (uint32_t)m_Previous + 1 || parent == FIXED_PATH)
-            {
-                SetCurrentScope((HScope)pair);
-                return;
-            }
-
-            SetCurrentScope(CacheLiteral(m_Previous, name, cache, pair == 0));
         }
 
         DM_FORCE_INLINE ~ScopedTag()
         {
             if (m_Active)
             {
-                SetCurrentScope(m_Previous);
+                MemoryScopeEnd(m_Previous);
             }
         }
 
+        private:
+        static HScope BeginLiteral(const char* name, int32_atomic_t* cache);
     };
 
     #define DM_MEMORY_SCOPE_IMPL(name, line) \

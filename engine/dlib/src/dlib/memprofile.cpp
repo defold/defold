@@ -243,7 +243,8 @@ namespace dmMemProfile
 
 #endif
 
-    HScope ScopedTag::ValidateHandle(HScope scope)
+    // A caller-supplied handle must be valid before it indexes the counters.
+    static HScope ValidateHandle(HScope scope)
     {
         return scope < dmAtomicLoadAcquire32(&g_NameCount) ? scope : 0;
     }
@@ -369,14 +370,25 @@ namespace dmMemProfile
         return RegisterScope(parent, name);
     }
 
-    HScope ScopedTag::CacheLiteral(HScope parent, const char* name, int32_atomic_t* cache, bool first)
+    HScope ScopedTag::BeginLiteral(const char* name, int32_atomic_t* cache)
     {
-        // After the first lookup only a relative name can miss its cached parent.
-        bool fixed = first && strchr(name, '/');
-        uint32_t key = fixed ? FIXED_PATH : (uint32_t)parent + 1;
-        HScope scope = fixed ? RegisterScopePath(name) : RegisterScope(parent, name);
-        dmAtomicStoreRelease32(cache, (key << 16) | scope);
-        return scope;
+        // The high half of a cache entry is the parent plus one, or FIXED_PATH for any caller.
+        const uint32_t FIXED_PATH = UINT16_MAX;
+        HScope previous = GetCurrentScope();
+        uint32_t pair = dmAtomicLoadAcquire32(cache);
+        uint32_t parent = pair >> 16;
+        if (parent != (uint32_t)previous + 1 && parent != FIXED_PATH)
+        {
+            // After the first lookup only a relative name can miss its cached parent.
+            bool fixed = pair == 0 && strchr(name, '/');
+            uint32_t key = fixed ? FIXED_PATH : (uint32_t)previous + 1;
+            HScope scope = fixed ? RegisterScopePath(name) : RegisterScope(previous, name);
+            pair = (key << 16) | scope;
+            dmAtomicStoreRelease32(cache, pair);
+        }
+
+        SetCurrentScope((HScope)pair);
+        return previous;
     }
 
     void RecordHeapResize(Heap* heap, uint64_t old_size, uint64_t new_size)
@@ -553,7 +565,7 @@ HMemoryScope MemoryScopeBeginHandle(HMemoryScope scope)
     if (dmMemProfile::AreScopesEnabled())
     {
         HMemoryScope previous = dmMemProfile::GetCurrentScope();
-        dmMemProfile::SetCurrentScope(dmMemProfile::ScopedTag::ValidateHandle(scope));
+        dmMemProfile::SetCurrentScope(dmMemProfile::ValidateHandle(scope));
         return previous;
     }
 
@@ -567,7 +579,7 @@ void MemoryScopeEnd(HMemoryScope previous)
 {
 #if defined(DM_MEMORY_SCOPES)
     // Tracking can stop between begin and end on a thread that survives a reboot.
-    dmMemProfile::SetCurrentScope(dmMemProfile::ScopedTag::ValidateHandle(previous));
+    dmMemProfile::SetCurrentScope(dmMemProfile::ValidateHandle(previous));
 #else
     (void)previous;
 #endif
