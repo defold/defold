@@ -16,23 +16,11 @@
 #define DM_MEMPROFILE_H
 
 #include "atomic.h"
-#include <dmsdk/dlib/memprofile.h>
+#include <dmsdk/dlib/memprofile.hpp>
 #include <stddef.h>
-
-#if defined(DM_MEMORY_SCOPES)
-    #include "inline.h"
-    #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-        #define DM_MEMORY_THREAD_LOCAL
-    #elif defined(_MSC_VER)
-        #define DM_MEMORY_THREAD_LOCAL __declspec(thread)
-    #else
-        #define DM_MEMORY_THREAD_LOCAL __thread
-    #endif
-#endif
 
 namespace dmMemProfile
 {
-    typedef HMemoryScope HScope;
     typedef void* (*ReallocFn)(void* context, void* ptr, size_t size);
 
     // Explicit reporting is needed only when the allocator cannot be intercepted.
@@ -46,118 +34,8 @@ namespace dmMemProfile
 #if defined(DM_MEMORY_SCOPES)
     const uint32_t MAX_SCOPES = 512;
     extern const AllocationHooks* g_AllocationHooks;
-    extern int32_atomic_t g_ScopesEnabled;
-#if defined(__ANDROID__)
-    HScope GetCurrentScope();
-    void   SetCurrentScope(HScope scope);
-#else
-    // Keep scope writes visible even when the compiler treats malloc as a builtin.
-    extern DM_MEMORY_THREAD_LOCAL volatile HScope g_CurrentScope;
-
-    DM_FORCE_INLINE HScope GetCurrentScope()
-    {
-        return g_CurrentScope;
-    }
-
-    DM_FORCE_INLINE void SetCurrentScope(HScope scope)
-    {
-        g_CurrentScope = scope;
-    }
-
-#endif
-
-    DM_FORCE_INLINE bool AreScopesEnabled()
-    {
-        return dmAtomicLoadAcquire32(&g_ScopesEnabled) != 0;
-    }
-
-    // Internal guard used by the scope macros. The disabled path skips TLS entirely.
-    struct ScopedTag
-    {
-        HScope m_Previous;
-        bool   m_Active;
-
-        // A caller-supplied handle must be valid before it indexes the counters.
-        static HScope ValidateHandle(HScope scope);
-
-        // The high half of a cache entry is the parent plus one, or FIXED_PATH for any caller.
-        static const uint32_t FIXED_PATH = UINT16_MAX;
-        static HScope CacheLiteral(HScope parent, const char* name, int32_atomic_t* cache, bool first);
-
-        DM_FORCE_INLINE ScopedTag(HScope scope)
-        : m_Active(AreScopesEnabled())
-        {
-            if (m_Active)
-            {
-                m_Previous = GetCurrentScope();
-                SetCurrentScope(ValidateHandle(scope));
-            }
-        }
-
-        DM_FORCE_INLINE ScopedTag(const char* name)
-        : m_Active(AreScopesEnabled())
-        {
-            if (m_Active)
-            {
-                m_Previous = GetCurrentScope();
-                SetCurrentScope(MemoryScopeRegister(m_Previous, name));
-            }
-        }
-
-        DM_FORCE_INLINE ScopedTag(const char* name, int32_atomic_t* cache)
-        : m_Active(AreScopesEnabled())
-        {
-            if (!m_Active)
-            {
-                return;
-            }
-
-            m_Previous = GetCurrentScope();
-
-            uint32_t pair = dmAtomicLoadAcquire32(cache);
-            uint32_t parent = pair >> 16;
-            if (parent == (uint32_t)m_Previous + 1 || parent == FIXED_PATH)
-            {
-                SetCurrentScope((HScope)pair);
-                return;
-            }
-
-            SetCurrentScope(CacheLiteral(m_Previous, name, cache, pair == 0));
-        }
-
-        DM_FORCE_INLINE ~ScopedTag()
-        {
-            if (m_Active)
-            {
-                SetCurrentScope(m_Previous);
-            }
-        }
-
-    };
-
-    #define DM_MEMORY_SCOPE_IMPL(name, line) \
-        static int32_atomic_t memory_scope_cache_##line = 0; \
-        dmMemProfile::ScopedTag memory_scope_##line("" name, &memory_scope_cache_##line)
-    #define DM_MEMORY_SCOPE_LINE(name, line) DM_MEMORY_SCOPE_IMPL(name, line)
-
-    // A literal name is relative to the caller. A slash-separated path always starts at the root.
-    #define DM_MEMORY_SCOPE(name) DM_MEMORY_SCOPE_LINE(name, __LINE__)
-
-    #define DM_MEMORY_SCOPE_DYN_IMPL(scope, line) dmMemProfile::ScopedTag memory_scope_##line(scope)
-    #define DM_MEMORY_SCOPE_DYN_LINE(scope, line) DM_MEMORY_SCOPE_DYN_IMPL(scope, line)
-
-    // A runtime name selects a child of the current scope. A handle selects its registered path.
-    #define DM_MEMORY_SCOPE_DYN(scope) DM_MEMORY_SCOPE_DYN_LINE(scope, __LINE__)
 #else
     const uint32_t MAX_SCOPES = 1;
-
-    inline bool AreScopesEnabled()
-    {
-        return false;
-    }
-
-    #define DM_MEMORY_SCOPE(name)
-    #define DM_MEMORY_SCOPE_DYN(scope)
 #endif
 
     inline const AllocationHooks* GetAllocationHooks()

@@ -29,7 +29,7 @@
 #include <dmsdk/dlib/buffer.h>
 #include <dmsdk/dlib/log.h>
 #include <dmsdk/dlib/memory.hpp>
-#include <dmsdk/dlib/memprofile.h>
+#include <dmsdk/dlib/memprofile.hpp>
 #include <dmsdk/dlib/array.h>
 #include <dmsdk/dlib/mutex.h>
 // Until we can safely forward declare some Windows.h types, we'll leave this out of the sdk.h

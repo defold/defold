@@ -37,9 +37,8 @@ The older C++ functions `dmMemory::AlignedMalloc` and `dmMemory::AlignedFree`
 are deprecated. Use `AlignedAlloc` in both languages and check its return
 value for null. Use `::AlignedFree` in C++ if you import the `dmMemory` namespace.
 
-C and C++ extensions use `<dmsdk/dlib/memprofile.h>`. The C++ umbrella header
-`<dmsdk/sdk.h>` also includes it. Pair each begin with `MemoryScopeEnd` on
-the same thread, including on early returns.
+C extensions use `<dmsdk/dlib/memprofile.h>`. Pair each begin with
+`MemoryScopeEnd` on the same thread, including on early returns.
 
 ```c
 HMemoryScope previous = MemoryScopeBegin("Decoder");
@@ -56,10 +55,11 @@ To reuse a registered scope, pass its handle to `MemoryScopeBeginHandle`.
 Use `MemoryScopeRegister(parent, name)` to create a handle. Pass zero for
 the parent to register a root. Each name is a single component without `/`.
 
-### Engine scopes
+### C++ memory scopes
 
-Engine code includes `<dlib/memprofile.h>` for the internal C++ macros.
-They restore the previous scope automatically at block exit.
+C++ extensions can include `<dmsdk/dlib/memprofile.hpp>` or `<dmsdk/sdk.h>`.
+Both `DM_MEMORY_SCOPE` and `DM_MEMORY_SCOPE_DYN` restore the previous scope
+at block exit, including on early returns.
 
 Use a slash-separated literal for a fixed owner, for example
 `DM_MEMORY_SCOPE("Font/Effects")`. The call site resolves this path once and
