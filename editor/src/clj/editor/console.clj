@@ -143,14 +143,13 @@
     (when (= @console-stream log-stream)
       (append-console-line! line))))
 
-(defn set-log-service-stream [log-stream]
-  (reset-console-stream! log-stream)
-  (reset-remote-log-pump-thread! (when log-stream
-                                   (start-log-pump! log-stream (make-remote-log-sink log-stream)))))
-
 (defn pipe-log-stream-to-console! [input-stream stream-id]
   (reset-console-stream! stream-id)
-  (reset-remote-log-pump-thread! (start-log-pump! input-stream (make-remote-log-sink stream-id))))
+  (reset-remote-log-pump-thread! (when input-stream
+                                   (start-log-pump! input-stream (make-remote-log-sink stream-id)))))
+
+(defn set-log-service-stream [log-stream]
+  (pipe-log-stream-to-console! log-stream log-stream))
 
 (defn- consume-entries-in-state [state ^long n]
   (let [{:keys [^long index entries]} state]

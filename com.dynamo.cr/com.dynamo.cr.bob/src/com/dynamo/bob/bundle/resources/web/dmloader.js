@@ -741,6 +741,10 @@ var GameStartup = {
     },
     start: function(descriptionUrl, exeName) {
         const session = this.begin();
+        {{#DEFOLD_EDITOR_LOG_TOKEN}}
+        // Custom HTML templates can replace Module.print and printErr before starting the game.
+        forwardEditorLogs(session.scope);
+        {{/DEFOLD_EDITOR_LOG_TOKEN}}
         session.engine = EngineLoader.selectEngine(exeName || CUSTOM_PARAMETERS['exe_name']);
         session.ready = this.track(session, this.run(session, descriptionUrl));
         return session.ready;
@@ -1622,7 +1626,7 @@ var Module = {
 
 {{#DEFOLD_EDITOR_LOG_TOKEN}}
 // Mirror engine output to the launching editor, keeping the browser console intact.
-(function forwardEditorLogs() {
+function forwardEditorLogs(scope) {
     // Another device can open the same build using the editor's LAN address.
     if (window.location.protocol !== "http:" && window.location.protocol !== "https:") return;
     const url = window.location.origin + "/console/html5";
@@ -1664,25 +1668,31 @@ var Module = {
         else if (pending || dropped) scheduleFlush();
     }
 
-    function mirror(print) {
-        return function(text) {
-            print(text);
-            if (!enabled || typeof text !== "string") return;
-            let line = text;
-            if (!line.endsWith("\n")) line += "\n";
-            // Bound the queue if the editor cannot keep up.
-            if (pending.length + line.length > 64 * 1024) {
-                ++dropped;
-            } else {
-                pending += line;
-            }
-            scheduleFlush();
-        };
+    function enqueue(text) {
+        if (!enabled || typeof text !== "string") return;
+        const line = text.endsWith("\n") ? text : text + "\n";
+        // Bound the queue if the editor cannot keep up.
+        if (pending.length + line.length > 64 * 1024) {
+            ++dropped;
+        } else {
+            pending += line;
+        }
+        scheduleFlush();
     }
 
-    Module.print = mirror(Module.print);
-    Module.printErr = mirror(Module.printErr);
-})();
+    for (const name of ["print", "printErr"]) {
+        const print = Module[name];
+        function mirror(text) {
+            const result = print.apply(this, arguments);
+            enqueue(text);
+            return result;
+        }
+        Module[name] = mirror;
+        scope.own(function() {
+            if (Module[name] === mirror) Module[name] = print;
+        });
+    }
+}
 {{/DEFOLD_EDITOR_LOG_TOKEN}}
 
 // common engine setup
