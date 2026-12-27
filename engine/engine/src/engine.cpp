@@ -2883,7 +2883,10 @@ void dmEngineFinalize()
 
     dmEngine::PlatformFinalize();
 
-    ProfileFinalize();
+    if (ProfileIsInitialized())
+    {
+        ProfileFinalize();
+    }
 }
 
 const char* ParseArgOneOperand(const char* arg_str, int argc, char *argv[])
