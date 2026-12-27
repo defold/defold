@@ -80,6 +80,7 @@ namespace dmScript
         lua_State*                   m_LuaState;
         int                          m_ContextTableRef;
         int                          m_ContextWeakTableRef;
+        uint32_t                     m_RandomSeed;
         // lua_rawgeti and lua_rawseti take int keys. m_HashInstances keeps the full 64-bit hash
         // and maps it to a slot so weak-table access avoids interning an eight-byte string.
         // This saved about 4 microseconds per new weak-table entry in the Roku 500-spawn benchmark.
