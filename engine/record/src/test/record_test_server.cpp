@@ -224,7 +224,7 @@ static bool InitializeService()
 static void FinalizeExtensions()
 {
     dmExtension::Finalize(&g_Params);
-    dmExtension::AppFinalize(&g_AppParams);
+    dmExtension::AppFinalize(&g_AppParams, dmExtension::APP_FINALIZE_ENGINE);
 }
 
 static void SendLifecycle(dmWebServer::Request* request)

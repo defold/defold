@@ -147,7 +147,7 @@ class LiveUpdateMountTest : public jc_test_base_class
         if (g_Factory)
         {
             dmExtension::Finalize(&g_Params);
-            dmExtension::AppFinalize(&g_AppParams);
+            dmExtension::AppFinalize(&g_AppParams, dmExtension::APP_FINALIZE_ENGINE);
             ExtensionParamsFinalize(&g_Params);
             ExtensionAppParamsFinalize(&g_AppParams);
             dmResource::DeleteFactory(g_Factory);

@@ -289,7 +289,7 @@ protected:
 #endif
         // Late extension cleanup must be safe after Lua and capture resources are gone.
         ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Finalize(&m_Params));
-        ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_AppParams));
+        ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_AppParams, dmExtension::APP_FINALIZE_ENGINE));
         ExtensionParamsFinalize(&m_Params);
         ExtensionAppParamsFinalize(&m_AppParams);
     }
@@ -664,7 +664,7 @@ TEST_F(RecordScriptTest, ShutdownAndReboot)
         ASSERT_FALSE(g_NativeStatus.m_Active);
         ASSERT_EQ(m_Refs, dmScript::GetLuaRefCount());
         ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Finalize(&m_Params));
-        ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_AppParams));
+        ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_AppParams, dmExtension::APP_FINALIZE_ENGINE));
         if (run == 1)
         {
             ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppInitialize(&m_AppParams));
@@ -694,7 +694,7 @@ TEST(RecordScriptExtension, ShutdownBeforeLuaInitialization)
     dmEngine::StateEvent event = { dmEngine::STATE_DELETE_BEGIN };
     dmExtension::BroadcastEvent(dmExtension::ParamsGetContextRegistry(&params), dmEngine::EVENT_STATE, &event, sizeof(event));
     ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Finalize(&params));
-    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&app_params));
+    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&app_params, dmExtension::APP_FINALIZE_ENGINE));
     ExtensionParamsFinalize(&params);
     ExtensionAppParamsFinalize(&app_params);
 }

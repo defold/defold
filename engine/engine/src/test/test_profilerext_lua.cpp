@@ -83,7 +83,7 @@ namespace
             }
             if (m_AppInitialized)
             {
-                ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_AppParams));
+                ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_AppParams, dmExtension::APP_FINALIZE_ENGINE));
                 m_AppInitialized = false;
             }
 
@@ -230,7 +230,7 @@ void ProfilerExtLuaTest::ReinitializeWhileProfiling()
     {
         FinalizeExtension();
         m_AppParams.m_ExitStatus = EXTENSION_APP_EXIT_CODE_REBOOT;
-        ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_AppParams));
+        ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_AppParams, dmExtension::APP_FINALIZE_ENGINE));
         m_AppInitialized = false;
         ASSERT_TRUE(ProfileIsInitialized());
 

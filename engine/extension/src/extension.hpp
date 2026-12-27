@@ -91,7 +91,7 @@ namespace dmExtension
 
     // At session end there is no engine. Pass null to unregister only the
     // extensions still retained from a reboot, without repeating AppFinalize.
-    Result AppFinalize(AppParams* params, AppFinalizeMode mode = APP_FINALIZE_ENGINE);
+    Result AppFinalize(AppParams* params, AppFinalizeMode mode);
 
 }
 

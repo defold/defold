@@ -696,7 +696,7 @@ namespace dmEngine
 
         {
             ScopedExtensionAppParams app_params(engine);
-            dmExtension::AppFinalize(app_params);
+            dmExtension::AppFinalize(app_params, dmExtension::APP_FINALIZE_ENGINE);
         }
 
 #if !defined(DM_NO_HTTP_CACHE)

@@ -225,7 +225,7 @@ int main(int argc, char** argv)
     for (int i = 1; i < argc; ++i)
         Destroy(contexts[i - 1]);
     Check(dmLogGetLevel() == minimum_log_level, "Debugger changed the minimum log level");
-    dmExtension::AppFinalize(&app_params);
+    dmExtension::AppFinalize(&app_params, dmExtension::APP_FINALIZE_ENGINE);
     ExtensionAppParamsFinalize(&app_params);
     dmConfigFile::Delete(config);
     ExtensionParamsFinalize(&g_Params);

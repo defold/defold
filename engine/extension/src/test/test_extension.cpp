@@ -516,7 +516,7 @@ TEST(dmExtension, Basic)
     ExtensionAppParamsInitialize(&appfinalizeparams);
     ExtensionAppParamsSetContextRegistry(&appfinalizeparams, context_registry);
 
-    dmExtension::AppFinalize(&appfinalizeparams);
+    dmExtension::AppFinalize(&appfinalizeparams, dmExtension::APP_FINALIZE_ENGINE);
     ASSERT_EQ(0, g_TestAppInitCount);
     ASSERT_EQ(1, g_TestUnregisterCount);
 
@@ -532,7 +532,7 @@ TEST(dmExtension, Basic)
     ASSERT_EQ(2, g_SecondEventCalls);
 }
 
-static dmExtension::Result RunTypeLifecycle(ExtensionAppExitCode exit_code = EXTENSION_APP_EXIT_CODE_NONE)
+static dmExtension::Result RunTypeLifecycle(ExtensionAppExitCode exit_code)
 {
     HContextRegistry registry = ContextRegistryCreate();
     int engine_context = 1337;
@@ -561,8 +561,8 @@ static dmExtension::Result RunTypeLifecycle(ExtensionAppExitCode exit_code = EXT
     }
 
     app_params.m_ExitStatus = exit_code;
-    dmExtension::AppFinalize(&app_params);
-    dmExtension::AppFinalize(&app_params);
+    dmExtension::AppFinalize(&app_params, dmExtension::APP_FINALIZE_ENGINE);
+    dmExtension::AppFinalize(&app_params, dmExtension::APP_FINALIZE_ENGINE);
     dmExtension::PreRender(&params);
     dmExtension::PostRender(&params);
     dmExtension::ParamsFinalize(&params);
@@ -579,9 +579,9 @@ TEST(dmExtension, TypeRegistrationLifecycle)
     memset(&g_TypeTest, 0, sizeof(g_TypeTest));
     g_TypeTest.m_OrderValid = true;
     g_TypeCRegisterCount = g_TypeCUnregisterCount = g_TypeCUpdateCount = 0;
-    ASSERT_EQ(dmExtension::RESULT_OK, RunTypeLifecycle());
+    ASSERT_EQ(dmExtension::RESULT_OK, RunTypeLifecycle(EXTENSION_APP_EXIT_CODE_NONE));
     g_TypeTest.m_SkipUpdate = true;
-    ASSERT_EQ(dmExtension::RESULT_OK, RunTypeLifecycle());
+    ASSERT_EQ(dmExtension::RESULT_OK, RunTypeLifecycle(EXTENSION_APP_EXIT_CODE_NONE));
     ASSERT_TRUE(g_TypeTest.m_OrderValid);
     ASSERT_EQ(2, g_TypeTest.m_Register);
     ASSERT_EQ(2, g_TypeTest.m_Unregister);
@@ -603,7 +603,7 @@ TEST(dmExtension, TypeRegistrationLifecycle)
         memset(&g_TypeTest, 0, sizeof(g_TypeTest));
         g_TypeTest.m_Mode = mode;
         g_TypeTest.m_OrderValid = true;
-        dmExtension::Result result = RunTypeLifecycle();
+        dmExtension::Result result = RunTypeLifecycle(EXTENSION_APP_EXIT_CODE_NONE);
         ASSERT_EQ(mode == TYPE_TEST_INITIALIZE_FAIL ? dmExtension::RESULT_OK : dmExtension::RESULT_INIT_ERROR, result);
         ASSERT_TRUE(g_TypeTest.m_OrderValid);
         ASSERT_EQ(1, g_TypeTest.m_Register);
@@ -622,9 +622,9 @@ TEST(dmExtension, FatalInitializationFailure)
     memset(&g_TypeTest, 0, sizeof(g_TypeTest));
     g_TypeTest.m_OrderValid = true;
     g_TypeTest.m_Mode = TYPE_TEST_INITIALIZE_FATAL;
-    ASSERT_EQ(dmExtension::RESULT_INIT_FATAL_ERROR, RunTypeLifecycle());
+    ASSERT_EQ(dmExtension::RESULT_INIT_FATAL_ERROR, RunTypeLifecycle(EXTENSION_APP_EXIT_CODE_NONE));
     g_TypeTest.m_Mode = TYPE_TEST_INITIALIZE_FAIL;
-    ASSERT_EQ(dmExtension::RESULT_OK, RunTypeLifecycle());
+    ASSERT_EQ(dmExtension::RESULT_OK, RunTypeLifecycle(EXTENSION_APP_EXIT_CODE_NONE));
     ASSERT_EQ(2, g_TypeTest.m_Initialize);
     ASSERT_EQ(0, g_TypeTest.m_Update);
     ASSERT_EQ(0, g_TypeTest.m_Finalize);
@@ -643,7 +643,7 @@ TEST(dmExtension, SessionFinalizeAfterFailedReboot)
     EXPECT_EQ(0, g_TypeTest.m_Unregister);
 
     g_FailObserverRegistration = true;
-    EXPECT_EQ(dmExtension::RESULT_INIT_ERROR, RunTypeLifecycle());
+    EXPECT_EQ(dmExtension::RESULT_INIT_ERROR, RunTypeLifecycle(EXTENSION_APP_EXIT_CODE_NONE));
     g_FailObserverRegistration = false;
     EXPECT_EQ(1, g_TypeTest.m_Register);
     EXPECT_EQ(1, g_TypeTest.m_AppInitialize);
@@ -672,12 +672,12 @@ TEST(dmExtension, RetainedRegistrationRetry)
     int* data = g_TypeTest.m_UserData;
     EXPECT_NE((int*)0, data);
     g_TypeTest.m_Mode = TYPE_TEST_APP_FAIL;
-    EXPECT_EQ(dmExtension::RESULT_INIT_ERROR, RunTypeLifecycle());
+    EXPECT_EQ(dmExtension::RESULT_INIT_ERROR, RunTypeLifecycle(EXTENSION_APP_EXIT_CODE_NONE));
     EXPECT_EQ(data, g_TypeTest.m_UserData);
     EXPECT_EQ(0, g_TypeTest.m_Unregister);
 
     g_TypeTest.m_Mode = TYPE_TEST_OK;
-    EXPECT_EQ(dmExtension::RESULT_OK, RunTypeLifecycle());
+    EXPECT_EQ(dmExtension::RESULT_OK, RunTypeLifecycle(EXTENSION_APP_EXIT_CODE_NONE));
     ASSERT_EQ(1, g_TypeTest.m_Register);
     ASSERT_EQ(3, g_TypeTest.m_AppInitialize);
     ASSERT_EQ(2, g_TypeTest.m_Initialize);
@@ -698,7 +698,7 @@ TEST(dmExtension, RetainedRegistrationWithoutAppInitialize)
     EXPECT_EQ(dmExtension::RESULT_OK, RunTypeLifecycle(EXTENSION_APP_EXIT_CODE_REBOOT));
     EXPECT_EQ(0, g_TypeCUnregisterCount);
     EXPECT_EQ(1, g_TypeTest.m_Unregister);
-    EXPECT_EQ(dmExtension::RESULT_OK, RunTypeLifecycle());
+    EXPECT_EQ(dmExtension::RESULT_OK, RunTypeLifecycle(EXTENSION_APP_EXIT_CODE_NONE));
     ASSERT_EQ(1, g_TypeCRegisterCount);
     ASSERT_EQ(2, g_TypeCUpdateCount);
     ASSERT_EQ(1, g_TypeCUnregisterCount);
@@ -748,7 +748,7 @@ static void InitializeEventTest(EventTestContext* context)
 static void FinalizeEventTest(EventTestContext* context)
 {
     dmExtension::Finalize(&context->m_Params);
-    dmExtension::AppFinalize(&context->m_AppParams);
+    dmExtension::AppFinalize(&context->m_AppParams, dmExtension::APP_FINALIZE_ENGINE);
     dmExtension::ParamsFinalize(&context->m_Params);
     dmExtension::AppParamsFinalize(&context->m_AppParams);
     ContextRegistryDestroy(context->m_Registry);
@@ -979,7 +979,7 @@ TEST(dmExtension, PublicCustomEventBroadcast)
     EXPECT_EQ(value, g_EventTest.m_CustomValue);
     EXPECT_EQ(fixture_count, g_TestEventCount);
     EXPECT_EQ(new_fixture_count + 2, g_TestNewEventCount);
-    dmExtension::AppFinalize(&context.m_AppParams);
+    dmExtension::AppFinalize(&context.m_AppParams, dmExtension::APP_FINALIZE_ENGINE);
     dmExtension::BroadcastEvent(context.m_Registry, event_id, &value, sizeof(value));
     EXPECT_EQ(2u, g_EventTest.m_Count);
     EXPECT_EQ(2, g_TypeCEventCount);
@@ -1049,7 +1049,7 @@ TEST(dmExtension, UserDataLifecycle)
         EXPECT_EQ((void*)0, dmExtension::AppParamsGetUserData(&context.m_AppParams));
         EXPECT_EQ((void*)0, dmExtension::ParamsGetUserData(&context.m_Params));
         dmExtension::Finalize(&context.m_Params);
-        dmExtension::AppFinalize(&context.m_AppParams);
+        dmExtension::AppFinalize(&context.m_AppParams, dmExtension::APP_FINALIZE_ENGINE);
         EXPECT_EQ((void*)0, dmExtension::AppParamsGetUserData(&context.m_AppParams));
         EXPECT_EQ((void*)0, dmExtension::ParamsGetUserData(&context.m_Params));
         EXPECT_EQ((int*)0, g_TypeTest.m_UserData);
@@ -1168,7 +1168,7 @@ TEST(dmExtension, GenericEventLifecycle)
     dmExtension::Finalize(&context.m_Params);
     dmExtension::BroadcastEvent(context.m_Registry, dmEngine::EVENT_WINDOW, &window, sizeof(window));
     EXPECT_EQ(2u, g_EventTest.m_WindowCount);
-    dmExtension::AppFinalize(&context.m_AppParams);
+    dmExtension::AppFinalize(&context.m_AppParams, dmExtension::APP_FINALIZE_ENGINE);
     uint32_t count = g_EventTest.m_Count;
     BroadcastStateEvent(context.m_Registry, dmEngine::STATE_DELETE_BEGIN);
     EXPECT_EQ(count, g_EventTest.m_Count);

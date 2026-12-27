@@ -417,7 +417,7 @@ int main(int argc, char** argv)
     }
 
     dmExtension::Finalize(&g_Params);
-    dmExtension::AppFinalize(&app_params);
+    dmExtension::AppFinalize(&app_params, dmExtension::APP_FINALIZE_ENGINE);
     ExtensionParamsFinalize(&g_Params);
     ExtensionAppParamsFinalize(&app_params);
     ContextRegistryDestroy(registry);

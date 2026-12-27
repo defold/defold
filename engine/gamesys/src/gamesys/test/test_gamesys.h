@@ -907,7 +907,7 @@ void GamesysTest<T>::TearDown()
         dmPhysics::DeleteContext2D(m_PhysicsContextBox2D.m_Context);
     }
 
-    dmExtension::AppFinalize(&m_AppParams);
+    dmExtension::AppFinalize(&m_AppParams, dmExtension::APP_FINALIZE_ENGINE);
     ExtensionAppParamsFinalize(&m_AppParams);
     ContextRegistryDestroy(m_ContextRegistry);
 
