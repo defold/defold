@@ -17,7 +17,7 @@
 
 #include <dmsdk/dlib/align.h>
 #include <dmsdk/dlib/trig_lookup.h>
-#include <dmsdk/dlib/simd.h>
+#include <dmsdk/dlib/simd_float.h>
 
 // Storage, constructors and operators for the types documented in vmath.h.
 // Columns and component indices are zero-based. Default construction leaves
@@ -512,16 +512,14 @@ namespace dmVMath
     {
         typedef dmSimd::dsimd_float4_t Float4;
 
-        // Parentheses bypass the C API's immediate shuffle macros when both
-        // headers are in scope, including in SIMD-enabled Wasm translation units.
         inline Float4 Shuffle(Float4 v, int x, int y, int z, int w)
         {
-            return (dmSimd::SimdShuffle)(v, x, y, z, w);
+            return dmSimd::SimdShuffle(v, x, y, z, w);
         }
 
         inline Float4 Shuffle(Float4 a, Float4 b, int x, int y, int z, int w)
         {
-            return (dmSimd::SimdShuffle2)(a, b, x, y, z, w);
+            return dmSimd::SimdShuffle2(a, b, x, y, z, w);
         }
 
         inline Float4 YZX(Float4 v)

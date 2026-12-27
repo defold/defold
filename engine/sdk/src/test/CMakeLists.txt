@@ -240,7 +240,8 @@ if(TARGET_PLATFORM MATCHES "arm64-linux|x86_64-linux")
 endif()
 defold_register_test_target(test_sdk ON "${SDK_ROOT}")
 
-set(_sdk_exclude_dirs external lua)
+# SIMD backends require register types selected by the public entry headers.
+set(_sdk_exclude_dirs external lua dlib/simd)
 set(_sdk_exclude_files sdk.h)
 set(_sdk_exclude_endings
   _gen.hpp
@@ -257,7 +258,12 @@ set(_sdk_c_includes
   extension.h
   configfile.h
   deprecated.h
-  resource.h)
+  resource.h
+  simd.h
+  simd_128.h
+  simd_256.h
+  simd_512.h
+  simd_float.h)
 
 file(READ "${SDK_TEST_ROOT}/test_include.cpp" _sdk_include_cpp_template)
 file(READ "${SDK_TEST_ROOT}/test_include.c" _sdk_include_c_template)

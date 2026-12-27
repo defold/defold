@@ -465,10 +465,9 @@ defold_add_sdk_headers_target(dlib_profile_sdk_headers
 
 set(DLIB_SIMD_SDK_HEADERS
   "${DLIB_CORE_DIR}/simd/simd.h"
-  "${DLIB_CORE_DIR}/simd/simd_neon.h"
-  "${DLIB_CORE_DIR}/simd/simd_scalar.h"
-  "${DLIB_CORE_DIR}/simd/simd_sse3.h"
-  "${DLIB_CORE_DIR}/simd/simd_wasm.h")
+  "${DLIB_CORE_DIR}/simd/simd_128.h"
+  "${DLIB_CORE_DIR}/simd/simd_256.h"
+  "${DLIB_CORE_DIR}/simd/simd_512.h")
 defold_add_sdk_headers_target(dlib_simd_sdk_headers
   DESTINATION include/dlib/simd
   FILES ${DLIB_SIMD_SDK_HEADERS}
