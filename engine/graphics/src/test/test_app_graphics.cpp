@@ -2282,6 +2282,9 @@ struct PipelineStateRestoreTest : ITest
 // An RGB array with mips is stored as RGBA: verifies that a level restored page by page gets the storage format
 // of the other levels, also when the other level was restored with a whole upload. Guards against an incomplete
 // mip chain that samples black after a restore.
+// An RGBA array restored with RGB pages only, starting with the last page: verifies that the first page is accepted
+// like any RGB page and allocates the level as RGBA. Guards against arrays that a game can only restore if it
+// uploads a page in the format of the array first.
 struct TextureSubUpdateRestoreTest : ITest
 {
     dmGraphics::HTexture m_Texture;
@@ -2290,7 +2293,7 @@ struct TextureSubUpdateRestoreTest : ITest
     {
     }
 
-    static dmGraphics::TextureParams MakeParams(const uint8_t* data, uint32_t size, bool sub_update, uint8_t mip = 0)
+    static dmGraphics::TextureParams MakeParams(const uint8_t* data, uint32_t size, bool sub_update, uint8_t mip)
     {
         uint32_t level_size = 4 >> mip;
         dmGraphics::TextureParams params;
@@ -2337,8 +2340,8 @@ struct TextureSubUpdateRestoreTest : ITest
 
         uint8_t full[4 * 4 * 4] = {};
         uint8_t part[2 * 2 * 4] = {};
-        dmGraphics::TextureParams full_params = MakeParams(full, sizeof(full), false);
-        dmGraphics::TextureParams part_params = MakeParams(part, sizeof(part), true);
+        dmGraphics::TextureParams full_params = MakeParams(full, sizeof(full), false, 0);
+        dmGraphics::TextureParams part_params = MakeParams(part, sizeof(part), true, 0);
         dmGraphics::TextureParams mip1_full_params = MakeParams(full, 2 * 2 * 4, false, 1);
         dmGraphics::TextureParams mip1_part_params = MakeParams(part, 1 * 1 * 4, true, 1);
         dmGraphics::SetTexture(context, m_Texture, full_params);
@@ -2374,6 +2377,51 @@ struct TextureSubUpdateRestoreTest : ITest
             CheckArray(engine, dmGraphics::TEXTURE_FORMAT_RGBA_BC3);
         }
         CheckRgbArray(engine);
+        CheckRgbPagesOfRgbaArray(engine);
+    }
+
+    void CheckRgbPagesOfRgbaArray(EngineCtx* engine)
+    {
+        dmGraphics::HContext context = engine->m_GraphicsContext;
+        dmGraphics::TextureCreationParams creation_params;
+        creation_params.m_Type           = dmGraphics::TEXTURE_TYPE_2D_ARRAY;
+        creation_params.m_Width          = ARRAY_SIZE;
+        creation_params.m_Height         = ARRAY_SIZE;
+        creation_params.m_OriginalWidth  = ARRAY_SIZE;
+        creation_params.m_OriginalHeight = ARRAY_SIZE;
+        creation_params.m_LayerCount     = ARRAY_PAGES;
+        creation_params.m_MipMapCount    = 1;
+        dmGraphics::HTexture texture = dmGraphics::NewTexture(context, creation_params);
+
+        uint8_t data[ARRAY_SIZE * ARRAY_SIZE * 4 * ARRAY_PAGES];
+        memset(data, 0x11, sizeof(data));
+        dmGraphics::TextureParams params = MakePageParams(dmGraphics::TEXTURE_FORMAT_RGBA, data, 0, 0);
+        params.m_DataSize   = ARRAY_SIZE * ARRAY_SIZE * 4;
+        params.m_LayerCount = ARRAY_PAGES;
+        params.m_SubUpdate  = false;
+        dmGraphics::SetTexture(context, texture, params);
+        const GLint format = GetArrayLevelFormat(context, texture, 0);
+
+        dmGraphics::InvalidateGraphicsHandles(context);
+        dmGraphics::RecreateGraphicsHandles(context);
+        DrainGLErrors();
+
+        for (int32_t page = ARRAY_PAGES - 1; page >= 0; --page)
+        {
+            memset(data, 0x31 + 8 * page, sizeof(data));
+            dmGraphics::TextureParams page_params = MakePageParams(dmGraphics::TEXTURE_FORMAT_RGB, data, 0, (uint8_t) page);
+            page_params.m_DataSize = ARRAY_SIZE * ARRAY_SIZE * 3;
+            dmGraphics::SetTexture(context, texture, page_params);
+        }
+        Check(engine, glGetError() == GL_NO_ERROR, "RGB pages of an RGBA array after a loss raised a GL error");
+        Check(engine, GetArrayLevelFormat(context, texture, 0) == format, "an RGBA array restored with RGB pages has another storage format");
+        for (uint8_t page = 0; page < ARRAY_PAGES; ++page)
+        {
+            uint8_t pixel[4];
+            ReadTextureLevel(context, texture, GL_TEXTURE_2D_ARRAY, 0, page, pixel);
+            Check(engine, pixel[0] == 0x31 + 8 * page && pixel[3] == 255, "wrong content of an RGBA array page restored from RGB");
+        }
+        dmGraphics::DeleteTexture(context, texture);
     }
 
     static GLint GetArrayLevelFormat(dmGraphics::HContext context, dmGraphics::HTexture texture, GLint level)
@@ -2460,7 +2508,7 @@ struct TextureSubUpdateRestoreTest : ITest
     static dmGraphics::TextureParams MakePageParams(dmGraphics::TextureFormat format, const uint8_t* data, uint8_t mip, uint8_t page)
     {
         uint32_t level_size = ARRAY_SIZE >> mip;
-        dmGraphics::TextureParams params = MakeParams(data, 0, false);
+        dmGraphics::TextureParams params = MakeParams(data, 0, false, 0);
         params.m_Format     = format;
         params.m_DataSize   = level_size * level_size * (format == dmGraphics::TEXTURE_FORMAT_RGBA ? 4 : 1);
         params.m_MipMap     = mip;
@@ -2540,7 +2588,8 @@ struct TextureSubUpdateRestoreTest : ITest
             dmGraphics::TextureParams moved = part;
             moved.m_X = part.m_Width;
             dmGraphics::TextureParams other_format = MakePageParams(format, data, 0, 1);
-            other_format.m_Format = dmGraphics::TEXTURE_FORMAT_LUMINANCE;
+            // An integer format, which no backend converts into this storage
+            other_format.m_Format = dmGraphics::TEXTURE_FORMAT_RGBA32UI;
             dmGraphics::SetTexture(context, texture, part);
             dmGraphics::SetTexture(context, texture, moved);
             dmGraphics::SetTexture(context, texture, other_format);
@@ -2786,7 +2835,7 @@ struct ProgramCreatedWhileLostTest : ITest
     // samplers again in the program the reload links
     static bool CheckSamplers(dmGraphics::HContext context, const char* label, const char* linked_fragment, const char* variant_fragment,
                                  const char** names, const dmGraphics::ShaderDesc::ShaderDataType* types, const uint32_t* element_counts, uint32_t count,
-                                 bool has_unused_page = false)
+                                 bool has_unused_page)
     {
         const char* vertex_source =
             "#version 330\n"
@@ -2898,7 +2947,7 @@ struct ProgramCreatedWhileLostTest : ITest
         const char* array_names[] = { "arr", "arr_separated" };
         SD::ShaderDataType array_types[] = { SD::SHADER_TYPE_TEXTURE2D, SD::SHADER_TYPE_SAMPLER };
         uint32_t array_counts[] = { 2, 2 };
-        bool ok = CheckSamplers(context, "sampler array", array_fs, 0, array_names, array_types, array_counts, 2);
+        bool ok = CheckSamplers(context, "sampler array", array_fs, 0, array_names, array_types, array_counts, 2, false);
 
         // The page comes from a varying: drivers can drop the samplers of the other pages when it's constant
         const char* base_fs =
@@ -2924,7 +2973,7 @@ struct ProgramCreatedWhileLostTest : ITest
         const char* names[] = { "tex", "tex_separated" };
         SD::ShaderDataType types[] = { SD::SHADER_TYPE_TEXTURE2D_ARRAY, SD::SHADER_TYPE_SAMPLER };
         uint32_t counts[] = { 1, 1 };
-        ok = CheckSamplers(context, "texture array fallback (WebGL1)", base_fs, variant_fs, names, types, counts, 2) && ok;
+        ok = CheckSamplers(context, "texture array fallback (WebGL1)", base_fs, variant_fs, names, types, counts, 2, false) && ok;
 
         const char* constant_page_variant_fs =
             "#version 330\n"
@@ -2964,7 +3013,7 @@ struct ProgramCreatedWhileLostTest : ITest
         const char* page_like_names[] = { "a", "a_1" };
         SD::ShaderDataType page_like_types[] = { SD::SHADER_TYPE_TEXTURE2D_ARRAY, SD::SHADER_TYPE_TEXTURE2D };
         uint32_t page_like_counts[] = { 1, 1 };
-        ok = CheckSamplers(context, "sampler named like a page", page_like_fs, page_like_variant_fs, page_like_names, page_like_types, page_like_counts, 2) && ok;
+        ok = CheckSamplers(context, "sampler named like a page", page_like_fs, page_like_variant_fs, page_like_names, page_like_types, page_like_counts, 2, false) && ok;
 
         // A texture array named close to the longest identifier WebGL1 allows (256 characters with the page suffix)
         char long_name[254];
@@ -2994,7 +3043,7 @@ struct ProgramCreatedWhileLostTest : ITest
         const char* long_names[] = { long_name };
         SD::ShaderDataType long_types[] = { SD::SHADER_TYPE_TEXTURE2D_ARRAY };
         uint32_t long_counts[] = { 1 };
-        return CheckSamplers(context, "long texture array name", long_fs, long_variant_fs, long_names, long_types, long_counts, 1) && ok;
+        return CheckSamplers(context, "long texture array name", long_fs, long_variant_fs, long_names, long_types, long_counts, 1, false) && ok;
     }
 
     // Without uniform buffers (WebGL1) bob declares a uniform block as a struct uniform in each stage
