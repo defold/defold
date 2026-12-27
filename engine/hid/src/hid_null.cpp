@@ -75,11 +75,16 @@ namespace dmHID
 
     void GetGamepadDeviceName(HContext context, HGamepad gamepad, char name[MAX_GAMEPAD_NAME_LENGTH])
     {
-        dmStrlCpy(name, "null_device", MAX_GAMEPAD_NAME_LENGTH);
+        dmStrlCpy(name, IsVirtualGamepad(gamepad) ? VIRTUAL_GAMEPAD_NAME : "null_device", MAX_GAMEPAD_NAME_LENGTH);
     }
 
     bool GetGamepadDeviceGuid(HContext context, HGamepad gamepad, GamepadGuid* guid)
     {
+        if (IsVirtualGamepad(gamepad))
+        {
+            return false;
+        }
+
         memset(guid, 0, sizeof(*guid));
         return true;
     }

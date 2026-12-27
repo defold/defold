@@ -24,6 +24,8 @@ namespace dmHID
 {
     typedef uint8_t HGamepadDriver;
 
+    extern const char VIRTUAL_GAMEPAD_NAME[];
+
     struct GamepadIdentity
     {
         uint16_t m_Vendor;
@@ -70,12 +72,16 @@ namespace dmHID
 
     struct Context
     {
-        Context();
+        ~Context();
 
         HWindow            m_Window;
         Gamepad            m_Gamepads[MAX_GAMEPAD_COUNT];
         Keyboard           m_Keyboards[MAX_KEYBOARD_COUNT];
         Mouse              m_Mice[MAX_MOUSE_COUNT];
+        dmArray<HKeyboard> m_VirtualKeyboards;
+        dmArray<HMouse>    m_VirtualMice;
+        dmArray<HGamepad>  m_VirtualGamepads;
+        uint32_t           m_VirtualDeviceGeneration;
         TouchDevice        m_TouchDevices[MAX_TOUCH_DEVICE_COUNT];
         TextPacket         m_TextPacket;
         MarkedTextPacket   m_MarkedTextPacket;
@@ -96,6 +102,8 @@ namespace dmHID
         uint32_t m_FlipScrollDirection : 1;
         uint32_t : 24;
     };
+
+    bool IsVirtualGamepad(HGamepad gamepad);
 
     // TODO: start using the dmUser namespace
     // TODO: How to represent user id from/to C/Lua

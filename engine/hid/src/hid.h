@@ -144,6 +144,28 @@ namespace dmHID
      */
     bool Update(HContext context);
 
+    // Virtual devices are connected immediately and retain their packets across
+    // platform polls. Use the same packet accessors and setters as for native
+    // devices. Handles remain valid until the device or its context is deleted.
+    HKeyboard NewVirtualKeyboard(HContext context);
+    HMouse    NewVirtualMouse(HContext context);
+
+    // Virtual gamepads expose the full raw button, axis and hat ranges. The
+    // first packet reports a connection. They have no hardware GUID, platform
+    // user or driver mapping, and do not trigger native slot callbacks.
+    HGamepad NewVirtualGamepad(HContext context);
+
+    // Enumerate each type from zero until the first invalid handle. Indices can
+    // change on removal. GetKeyboard, GetMouse and GetGamepad remain native only.
+    HKeyboard GetVirtualKeyboard(HContext context, uint32_t index);
+    HMouse    GetVirtualMouse(HContext context, uint32_t index);
+    HGamepad  GetVirtualGamepad(HContext context, uint32_t index);
+
+    // Returns false if the handle is not a virtual device owned by this context.
+    bool DeleteVirtualKeyboard(HContext context, HKeyboard keyboard);
+    bool DeleteVirtualMouse(HContext context, HMouse mouse);
+    bool DeleteVirtualGamepad(HContext context, HGamepad gamepad);
+
     /**
      * Tells the gamepad to use legacy (non SDL) button/axis layout
      *
@@ -221,6 +243,9 @@ namespace dmHID
     uint32_t GetGamepadAxisCount(HGamepad gamepad);
 
     uint32_t GetGamepadHatCount(HGamepad gamepad);
+
+    // Set a raw hat bitmask (up 1, right 2, down 4, left 8, centered 0).
+    void SetGamepadHat(HGamepad gamepad, uint32_t hat, uint8_t value);
 
     /**
      * Check if a keyboard is connected.
