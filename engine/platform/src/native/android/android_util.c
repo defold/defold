@@ -221,7 +221,7 @@ static ANativeWindow* WaitForAppAndWindow(Nativewin_android* win)
     return win && win->app ? dmNativeWaitForAndroidWindow() : NULL;
 }
 
-void wait_for_egl_retry(uint32_t retry_count)
+uint32_t get_egl_retry_delay_us(uint32_t retry_count)
 {
     uint32_t delay_us = EGL_RETRY_INITIAL_DELAY_US;
     while (retry_count > 0 && delay_us < EGL_RETRY_MAX_DELAY_US)
@@ -229,9 +229,18 @@ void wait_for_egl_retry(uint32_t retry_count)
         delay_us *= 2;
         --retry_count;
     }
-    if (delay_us > EGL_RETRY_MAX_DELAY_US)
-        delay_us = EGL_RETRY_MAX_DELAY_US;
 
+    if (delay_us > EGL_RETRY_MAX_DELAY_US)
+    {
+        delay_us = EGL_RETRY_MAX_DELAY_US;
+    }
+
+    return delay_us;
+}
+
+void wait_for_egl_retry(uint32_t retry_count)
+{
+    uint32_t delay_us = get_egl_retry_delay_us(retry_count);
     LOGI("Waiting %u ms before retrying EGL initialization.", delay_us / 1000);
     usleep(delay_us);
 }

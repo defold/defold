@@ -277,7 +277,11 @@ if(TARGET_PLATFORM MATCHES "-android$")
             "-Wl,--wrap=dmNativeAcquireAndroidWindow"
             "-Wl,--wrap=dmNativeReleaseAndroidWindow"
             "-Wl,--wrap=ANativeWindow_getWidth"
-            "-Wl,--wrap=ANativeWindow_getHeight")
+            "-Wl,--wrap=ANativeWindow_getHeight"
+            "-Wl,--wrap=pthread_cond_wait"
+            "-Wl,--wrap=pthread_cond_timedwait"
+            "-Wl,--wrap=clock_gettime"
+            "-Wl,--wrap=dmNativeAndroidPlatformDestroyWindow")
         defold_target_link_socket(${test_target} "${TARGET_PLATFORM}" PRIVATE)
         defold_register_test_target(${test_target} ON "${CMAKE_CURRENT_LIST_DIR}/../..")
     endforeach()

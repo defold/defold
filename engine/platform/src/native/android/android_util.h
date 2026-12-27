@@ -72,6 +72,8 @@ GlfwAndroidEglResult update_width_height_info(Nativewin* win, Nativewin_android*
 
 void wait_for_egl_retry(uint32_t retry_count);
 
+uint32_t get_egl_retry_delay_us(uint32_t retry_count);
+
 int is_egl_result_retryable(GlfwAndroidEglResult result);
 
 GlfwAndroidEglResult limit_egl_failure_retries(Nativewin_android* win, GlfwAndroidEglResult result);

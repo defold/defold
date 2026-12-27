@@ -42,6 +42,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 //************************************************************************
 //****                  Native internal functions                       ****
@@ -76,6 +77,9 @@ int g_MaxAppInputEvents = 0;
 int g_NumAppInputEvents = 0;
 pthread_t g_MainThread = 0;
 bool g_AppResumed = false;
+
+static pthread_mutex_t g_AppCommandMutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_AppCommandCondition = PTHREAD_COND_INITIALIZER_MONOTONIC_NP;
 
 #define COMMAND_LINE_ARGUMENTS_EXTRA "com.dynamo.android.EXTRA_COMMAND_LINE_ARGUMENTS"
 
@@ -465,6 +469,66 @@ void dmNativeAndroidDispatchCommand(struct android_app* app, int32_t cmd) {
     }
 }
 
+static void WaitForAppCommands(int timeout_ms)
+{
+    struct timespec deadline;
+    if (timeout_ms >= 0)
+    {
+        clock_gettime(CLOCK_MONOTONIC, &deadline);
+        deadline.tv_sec += timeout_ms / 1000;
+        deadline.tv_nsec += (timeout_ms % 1000) * 1000000;
+        if (deadline.tv_nsec >= 1000000000)
+        {
+            ++deadline.tv_sec;
+            deadline.tv_nsec -= 1000000000;
+        }
+    }
+
+    pthread_mutex_lock(&g_AppCommandMutex);
+    for (;;)
+    {
+        spinlock_lock(&g_EventLock);
+        int should_wait = dmNativeWin.opened && g_NumAppCommands == 0;
+        spinlock_unlock(&g_EventLock);
+        if (!should_wait)
+        {
+            break;
+        }
+
+        // The producer takes this mutex only after releasing g_EventLock. Keep
+        // the predicate check and sleep atomic with respect to its notification.
+        int result = timeout_ms < 0 ? pthread_cond_wait(&g_AppCommandCondition, &g_AppCommandMutex)
+                                   : pthread_cond_timedwait(&g_AppCommandCondition, &g_AppCommandMutex, &deadline);
+        if (result != 0)
+        {
+            break;
+        }
+    }
+
+    pthread_mutex_unlock(&g_AppCommandMutex);
+}
+
+void dmNativeAndroidWaitEvents(void)
+{
+    int timeout_ms = -1;
+#if !defined(DM_PLATFORM_NO_OPENGL)
+    if (dmNativeWinAndroid.should_recreate_surface)
+    {
+        // EGL may recover without another lifecycle command. Retry only while
+        // a native window exists, using the existing EGL backoff policy.
+        ANativeWindow* window = dmNativeAcquireAndroidWindow();
+        if (window)
+        {
+            dmNativeReleaseAndroidWindow(window);
+            uint32_t retry_count = dmNativeWinAndroid.egl_bad_alloc_retry_count;
+            timeout_ms = get_egl_retry_delay_us(retry_count > 0 ? retry_count - 1 : 0) / 1000;
+        }
+    }
+
+#endif
+    WaitForAppCommands(timeout_ms);
+}
+
 void dmNativeAndroidHandleCommand(struct android_app* app, int32_t cmd)
 {
     for (;;)
@@ -476,6 +540,10 @@ void dmNativeAndroidHandleCommand(struct android_app* app, int32_t cmd)
             dmNativeAndroidDispatchCommand(app, cmd);
             g_AppCommands[g_NumAppCommands++] = cmd;
             spinlock_unlock(&g_EventLock);
+
+            pthread_mutex_lock(&g_AppCommandMutex);
+            pthread_cond_signal(&g_AppCommandCondition);
+            pthread_mutex_unlock(&g_AppCommandMutex);
             return;
         }
 

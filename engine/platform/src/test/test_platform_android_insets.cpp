@@ -13,6 +13,8 @@
 // specific language governing permissions and limitations under the License.
 
 #include <string.h>
+#include <errno.h>
+#include <semaphore.h>
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 
@@ -288,6 +290,205 @@ TEST_F(AndroidAppCommandsTest, NestedFlush)
         ASSERT_EQ(0, g_FocusEvents[i]);
     }
 }
+
+static sem_t g_WaitEntered;
+static int g_WaitCount;
+static int g_TimedWaitCount;
+static int g_SpuriousWakeup;
+static int g_FakeTimeout;
+static int g_WaitLockHeld;
+static int g_WaitResult;
+static struct timespec g_WaitDeadline;
+
+extern "C" uint32_t g_EventLock;
+extern "C" int __real_pthread_cond_wait(pthread_cond_t* condition, pthread_mutex_t* mutex);
+extern "C" int __real_pthread_cond_timedwait(pthread_cond_t* condition, pthread_mutex_t* mutex, const struct timespec* deadline);
+extern "C" int __real_clock_gettime(clockid_t clock, struct timespec* time);
+
+extern "C" int __wrap_pthread_cond_wait(pthread_cond_t* condition, pthread_mutex_t* mutex)
+{
+    ++g_WaitCount;
+    g_WaitLockHeld |= g_EventLock | dmNativeWinAndroid.m_RenderLock;
+    if (g_SpuriousWakeup)
+    {
+        g_SpuriousWakeup = 0;
+        return 0;
+    }
+
+    sem_post(&g_WaitEntered);
+    g_WaitResult = __real_pthread_cond_wait(condition, mutex);
+    return g_WaitResult;
+}
+
+extern "C" int __wrap_pthread_cond_timedwait(pthread_cond_t* condition, pthread_mutex_t* mutex, const struct timespec* deadline)
+{
+    ++g_TimedWaitCount;
+    g_WaitLockHeld |= g_EventLock | dmNativeWinAndroid.m_RenderLock;
+    g_WaitDeadline = *deadline;
+    if (g_FakeTimeout)
+    {
+        return ETIMEDOUT;
+    }
+
+    sem_post(&g_WaitEntered);
+    g_WaitResult = __real_pthread_cond_timedwait(condition, mutex, deadline);
+    return g_WaitResult;
+}
+
+extern "C" int __wrap_clock_gettime(clockid_t clock, struct timespec* time)
+{
+    if (g_FakeTimeout && clock == CLOCK_MONOTONIC)
+    {
+        time->tv_sec = 100;
+        time->tv_nsec = 900000000;
+        return 0;
+    }
+
+    return __real_clock_gettime(clock, time);
+}
+
+extern "C" void __wrap_dmNativeAndroidPlatformDestroyWindow(void)
+{
+    // These queue tests have no Activity or EGL context to destroy.
+}
+
+static void* WaitForEvents(void* arg)
+{
+    (void)arg;
+    dmNativeAndroidWaitEvents();
+    return 0;
+}
+
+class AndroidAppCommandWaitTest : public AndroidAppCommandsTest
+{
+    protected:
+    void SetUp()
+    {
+        AndroidAppCommandsTest::SetUp();
+        dmNativeWin.opened = 1;
+        dmNativeWinAndroid.should_recreate_surface = 0;
+        dmNativeWinAndroid.egl_bad_alloc_retry_count = 0;
+        g_WaitCount = g_TimedWaitCount = g_SpuriousWakeup = g_FakeTimeout = g_WaitLockHeld = g_WaitResult = 0;
+        ASSERT_EQ(0, sem_init(&g_WaitEntered, 0, 0));
+    }
+
+    void TearDown()
+    {
+        g_FakeTimeout = 0;
+        dmNativeWinAndroid.should_recreate_surface = 0;
+        dmNativeWinAndroid.egl_bad_alloc_retry_count = 0;
+        ASSERT_EQ(0, sem_destroy(&g_WaitEntered));
+        AndroidAppCommandsTest::TearDown();
+    }
+
+    void WakeWithCommand(int cmd)
+    {
+        pthread_t thread;
+        ASSERT_EQ(0, pthread_create(&thread, 0, WaitForEvents, 0));
+        int result;
+        do
+        {
+            result = sem_wait(&g_WaitEntered);
+        } while (result == -1 && errno == EINTR);
+
+        dmNativeAndroidHandleCommand(&m_App, cmd);
+        ASSERT_EQ(0, pthread_join(thread, 0));
+        ASSERT_EQ(0, result);
+        ASSERT_EQ(0, g_WaitLockHeld);
+        ASSERT_EQ(0, g_WaitResult);
+    }
+
+};
+
+// An event queued before sleeping must be consumed immediately rather than lose its notification.
+TEST_F(AndroidAppCommandWaitTest, CommandBeforeWait)
+{
+    dmNativeAndroidHandleCommand(&m_App, APP_CMD_RESUME);
+    dmNativeAndroidWaitEvents();
+    ASSERT_EQ(0, g_WaitCount);
+    ASSERT_EQ(0, g_TimedWaitCount);
+    ASSERT_EQ(0, g_FocusCount);
+    dmNativeAndroidFlushEvents();
+    ASSERT_EQ(1, g_FocusCount);
+}
+
+// A lifecycle command must wake an indefinite wait without holding the render or event spinlock.
+TEST_F(AndroidAppCommandWaitTest, CommandDuringWait)
+{
+    WakeWithCommand(APP_CMD_RESUME);
+    ASSERT_EQ(1, g_WaitCount);
+    ASSERT_EQ(0, g_TimedWaitCount);
+    ASSERT_EQ(0, g_FocusCount);
+    dmNativeAndroidFlushEvents();
+    ASSERT_EQ(1, g_FocusCount);
+}
+
+// A spurious wakeup must recheck the queue and sleep until an actual command is available.
+TEST_F(AndroidAppCommandWaitTest, SpuriousWakeup)
+{
+    g_SpuriousWakeup = 1;
+    WakeWithCommand(APP_CMD_RESUME);
+    ASSERT_EQ(2, g_WaitCount);
+    ASSERT_EQ(0, g_TimedWaitCount);
+}
+
+// Activity destruction must wake startup even though no replacement surface will be created.
+TEST_F(AndroidAppCommandWaitTest, DestroyDuringWait)
+{
+    WakeWithCommand(APP_CMD_DESTROY);
+    ASSERT_EQ(0, dmNativeWin.opened);
+    ASSERT_EQ(1, g_WaitCount);
+}
+
+// A window already closed before waiting must return without sleeping.
+TEST_F(AndroidAppCommandWaitTest, ClosedBeforeWait)
+{
+    dmNativeWin.opened = 0;
+    dmNativeAndroidWaitEvents();
+    ASSERT_EQ(0, g_WaitCount);
+    ASSERT_EQ(0, g_TimedWaitCount);
+}
+
+// Deferred EGL creation without a native window must await INIT_WINDOW instead of repeatedly retrying.
+TEST_F(AndroidAppCommandWaitTest, RecoveryWithoutNativeWindow)
+{
+    dmNativeWinAndroid.should_recreate_surface = 1;
+    g_WindowAvailable = 0;
+    WakeWithCommand(APP_CMD_RESUME);
+    ASSERT_EQ(1, g_WaitCount);
+    ASSERT_EQ(0, g_TimedWaitCount);
+}
+
+#if !defined(DM_PLATFORM_NO_OPENGL)
+// Transient EGL failure must schedule another attempt even if no lifecycle command arrives.
+TEST_F(AndroidAppCommandWaitTest, RecoveryDeadline)
+{
+    dmNativeWinAndroid.should_recreate_surface = 1;
+    g_FakeTimeout = 1;
+    dmNativeAndroidWaitEvents();
+    ASSERT_EQ(0, g_WaitCount);
+    ASSERT_EQ(1, g_TimedWaitCount);
+    ASSERT_EQ(100, g_WaitDeadline.tv_sec);
+    ASSERT_EQ(950000000, g_WaitDeadline.tv_nsec);
+    ASSERT_EQ(0, g_WaitLockHeld);
+
+    dmNativeWinAndroid.egl_bad_alloc_retry_count = 8;
+    dmNativeAndroidWaitEvents();
+    ASSERT_EQ(2, g_TimedWaitCount);
+    ASSERT_EQ(101, g_WaitDeadline.tv_sec);
+    ASSERT_EQ(700000000, g_WaitDeadline.tv_nsec);
+}
+
+// Lifecycle delivery must interrupt EGL backoff so termination and resume are handled immediately.
+TEST_F(AndroidAppCommandWaitTest, CommandInterruptsRecovery)
+{
+    dmNativeWinAndroid.should_recreate_surface = 1;
+    dmNativeWinAndroid.egl_bad_alloc_retry_count = 8;
+    WakeWithCommand(APP_CMD_RESUME);
+    ASSERT_EQ(0, g_WaitCount);
+    ASSERT_EQ(1, g_TimedWaitCount);
+}
+#endif
 
 int main(int argc, char** argv)
 {

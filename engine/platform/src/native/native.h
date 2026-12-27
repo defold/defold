@@ -281,6 +281,7 @@ int dmNativeGetMouseLocked();
 #if defined(ANDROID)
 void    dmNativeAndroidBeginFrame();
 void    dmNativeAndroidEndFrame(void);
+void    dmNativeAndroidWaitEvents(void);
 void    dmNativeAndroidHandleCommand(struct android_app* app, int32_t cmd);
 int32_t dmNativeAndroidHandleInput(struct android_app* app, struct AInputEvent* event);
 int32_t dmNativeAndroidWindowOpened();

@@ -27,6 +27,8 @@ namespace dmPlatform
     int32_t        AndroidVerifySurface(HWindow window);
     void           AndroidBeginFrame(HWindow window);
     void           AndroidEndFrame(HWindow window);
+    // Wait on the engine thread for lifecycle commands or a pending EGL recovery retry.
+    void           AndroidWaitEvents(HWindow window);
     EGLContext     GetAndroidEGLContext();
     EGLSurface     GetAndroidEGLSurface();
     JavaVM*        GetAndroidJavaVM();

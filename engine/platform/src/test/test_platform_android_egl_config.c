@@ -103,6 +103,17 @@ static EGLBoolean TestGetConfigAttrib(EGLDisplay display, EGLConfig config, EGLi
 
 static int g_SwapCount;
 
+// Surface recovery and initial EGL creation must share the same capped backoff.
+TEST(AndroidEGLConfig, RetryDelay)
+{
+    EXPECT_EQ(50000u, get_egl_retry_delay_us(0));
+    EXPECT_EQ(100000u, get_egl_retry_delay_us(1));
+    EXPECT_EQ(200000u, get_egl_retry_delay_us(2));
+    EXPECT_EQ(400000u, get_egl_retry_delay_us(3));
+    EXPECT_EQ(800000u, get_egl_retry_delay_us(4));
+    EXPECT_EQ(800000u, get_egl_retry_delay_us(100));
+}
+
 EGLBoolean __wrap_eglSwapBuffers(EGLDisplay display, EGLSurface surface)
 {
     ++g_SwapCount;

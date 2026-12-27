@@ -15,7 +15,6 @@
 #include <assert.h>
 #include <dlib/log.h>
 #if defined(__ANDROID__)
-#include <dlib/time.h>
 #include <platform/platform_window_android.h>
 #endif
 
@@ -173,7 +172,7 @@ namespace dmEngine
                 return true;
             }
 
-            dmTime::Sleep(1000 * 100);
+            dmPlatform::AndroidWaitEvents(window);
             dmPlatform::PollEvents(window);
         }
 

@@ -137,6 +137,7 @@ struct EngineGraphicsTest : jc_test_base_class
 #if defined(__ANDROID__)
         m_Surface = EGL_NO_SURFACE;
         m_PollCount = 0;
+        m_WaitCount = 0;
         m_CloseOnPoll = false;
 #endif
         memset(m_Adapters, 0, sizeof(m_Adapters));
@@ -205,6 +206,7 @@ struct EngineGraphicsTest : jc_test_base_class
 #if defined(__ANDROID__)
     EGLSurface                m_Surface;
     int                       m_PollCount;
+    int                       m_WaitCount;
     bool                      m_CloseOnPoll;
 #endif
     bool                      m_WindowOpen;
@@ -266,12 +268,20 @@ namespace dmPlatform
         return g_ActiveTest->m_WindowOpen;
     }
 
+    void AndroidWaitEvents(HWindow window)
+    {
+        EXPECT_EQ(g_ActiveTest->m_ContextParams.m_Window, window);
+        EXPECT_EQ(g_ActiveTest->m_PollCount, g_ActiveTest->m_WaitCount);
+        ++g_ActiveTest->m_WaitCount;
+    }
+
     void PollEvents(HWindow window)
     {
         EXPECT_EQ(g_ActiveTest->m_ContextParams.m_Window, window);
         EXPECT_TRUE(g_ActiveTest->m_WindowOpen);
         EXPECT_EQ(EGL_NO_SURFACE, g_ActiveTest->m_Surface);
         ++g_ActiveTest->m_PollCount;
+        EXPECT_EQ(g_ActiveTest->m_WaitCount, g_ActiveTest->m_PollCount);
         if (g_ActiveTest->m_CloseOnPoll && g_ActiveTest->m_PollCount == 1)
         {
             g_ActiveTest->m_WindowOpen = false;
@@ -334,8 +344,10 @@ TEST_F(EngineGraphicsTest, AndroidStartupSurfaceRestored)
     ASSERT_NE((dmGraphics::HContext) 0, Initialize(dmGraphics::ADAPTER_FAMILY_OPENGLES));
     ASSERT_TRUE(dmEngine::WaitForAndroidStartupSurface(m_ContextParams.m_Window));
     ASSERT_EQ(2, m_PollCount);
+    ASSERT_EQ(2, m_WaitCount);
     ASSERT_TRUE(dmEngine::WaitForAndroidStartupSurface(m_ContextParams.m_Window));
     ASSERT_EQ(2, m_PollCount);
+    ASSERT_EQ(2, m_WaitCount);
 }
 
 // Closing the window during surface loss must stop startup even without a replacement surface.
@@ -345,6 +357,7 @@ TEST_F(EngineGraphicsTest, AndroidStartupWindowClosed)
     m_CloseOnPoll = true;
     ASSERT_FALSE(dmEngine::WaitForAndroidStartupSurface(m_ContextParams.m_Window));
     ASSERT_EQ(1, m_PollCount);
+    ASSERT_EQ(1, m_WaitCount);
 }
 
 // Vulkan has no EGL surface even when OpenGL ES is registered as a fallback.
@@ -353,6 +366,7 @@ TEST_F(EngineGraphicsTest, AndroidVulkanStartupWithoutEGL)
     ASSERT_NE((dmGraphics::HContext) 0, Initialize(dmGraphics::ADAPTER_FAMILY_VULKAN));
     ASSERT_TRUE(dmEngine::WaitForAndroidStartupSurface(m_ContextParams.m_Window));
     ASSERT_EQ(0, m_PollCount);
+    ASSERT_EQ(0, m_WaitCount);
 }
 #endif
 

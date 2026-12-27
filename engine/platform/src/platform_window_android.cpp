@@ -66,6 +66,11 @@ namespace dmPlatform
         dmNativeAndroidEndFrame();
     }
 
+    void AndroidWaitEvents(HWindow window)
+    {
+        dmNativeAndroidWaitEvents();
+    }
+
     EGLContext GetAndroidEGLContext()
     {
         return dmNativeGetAndroidEGLContext();
