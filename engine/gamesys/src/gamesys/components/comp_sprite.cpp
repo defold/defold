@@ -113,6 +113,7 @@ namespace dmGameSystem
     {
         dmObjectPool<SpriteComponent> m_Components;
         DynamicAttributePool          m_DynamicVertexAttributePool;
+        uint32_t                      m_NextRenderOrder;
         uint8_t                       m_Subpixels : 1;
     };
 
@@ -578,6 +579,30 @@ namespace dmGameSystem
             component->m_Rotation.getZ() == 0 && component->m_Rotation.getW() == 1;
     }
 
+    // Close gaps left by deleted sprites without moving components or changing
+    // their relative order. Previously captured frames have their own copies.
+    static void CompactSpriteOrder(SpriteWorld* world)
+    {
+        dmArray<SpriteComponent>& components = world->m_Components.GetRawObjects();
+        uint32_t count = world->m_NextRenderOrder;
+        SpriteComponent** ordered = new SpriteComponent*[count]();
+        for (uint32_t i = 0; i < components.Size(); ++i)
+        {
+            ordered[components[i].m_RenderOrder] = &components[i];
+        }
+
+        world->m_NextRenderOrder = 0;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            if (ordered[i])
+            {
+                ordered[i]->m_RenderOrder = world->m_NextRenderOrder++;
+            }
+        }
+
+        delete[] ordered;
+    }
+
     dmGameObject::CreateResult CompSpriteCreate(const dmGameObject::ComponentCreateParams& params)
     {
         SpriteWorld* sprite_world = (SpriteWorld*)params.m_World;
@@ -587,6 +612,19 @@ namespace dmGameSystem
             ShowFullBufferError("Sprite", SPRITE_MAX_COUNT_KEY, sprite_world->m_Components.Capacity());
             return dmGameObject::CREATE_RESULT_TOO_MANY_COMPONENTS;
         }
+
+        // Each capture in a frame adds its order range to the previous one.
+        // Compact at twice the pool capacity so at least half the numbers
+        // can be reused before we need to compact again.
+        if (sprite_world->m_Components.Size() == 0)
+        {
+            sprite_world->m_NextRenderOrder = 0;
+        }
+        else if (sprite_world->m_NextRenderOrder >= 2 * sprite_world->m_Components.Capacity())
+        {
+            CompactSpriteOrder(sprite_world);
+        }
+
         uint32_t index = sprite_world->m_Components.Alloc();
         SpriteComponent* component = &sprite_world->m_Components.Get(index);
         memset(component, 0, sizeof(SpriteComponent));
@@ -607,8 +645,8 @@ namespace dmGameSystem
         dmMessage::ResetURL(&component->m_Listener);
 
         component->m_ComponentIndex = params.m_ComponentIndex;
-        // The logical pool index stays with the sprite when deletion compacts the array.
-        component->m_RenderOrder = index;
+        // Pool slots are reused. Equal-depth sprites must follow creation order.
+        component->m_RenderOrder = sprite_world->m_NextRenderOrder++;
         component->m_Enabled = 1;
         component->m_FunctionRef = 0;
         component->m_ReHash = 1;

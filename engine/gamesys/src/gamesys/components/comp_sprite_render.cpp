@@ -99,6 +99,8 @@ namespace dmGameSystem
         uint32_t                     m_PreviousCount;
         uint32_t                     m_NextOrder;
         uint32_t                     m_VertexBytes;
+        uint32_t                     m_MinVertexStride;
+        uint32_t                     m_MaxVertexStride;
         uint32_t                     m_IndexCount;
     };
 
@@ -140,9 +142,8 @@ namespace dmGameSystem
         uint32_t vertex_memsize          = renderer->m_VertexMemorySize;
         renderer->m_VertexBufferData = (uint8_t*) realloc(renderer->m_VertexBufferData, vertex_memsize);
 
-        size_t index_data_type_size     = renderer->m_VertexCount <= 65536 ? sizeof(uint16_t) : sizeof(uint32_t);
-        size_t indices_memsize          = renderer->m_IndexCount * index_data_type_size;
-        renderer->m_Is16BitIndex    = index_data_type_size == sizeof(uint16_t) ? 1 : 0;
+        size_t index_data_type_size = renderer->m_Is16BitIndex ? sizeof(uint16_t) : sizeof(uint32_t);
+        size_t indices_memsize = renderer->m_IndexCount * index_data_type_size;
         renderer->m_IndexBufferData = (uint8_t*)realloc(renderer->m_IndexBufferData, indices_memsize);
 
         if (renderer->m_IndexBuffer)
@@ -1370,9 +1371,28 @@ namespace dmGameSystem
         }
 
         uint32_t stride = dmGraphics::GetVertexDeclarationStride(dmRender::GetVertexDeclaration(material));
+        state->m_MinVertexStride = dmMath::Min(state->m_MinVertexStride, stride);
+        state->m_MaxVertexStride = dmMath::Max(state->m_MaxVertexStride, stride);
         state->m_VertexBytes += input->m_Count * vertices * stride;
         state->m_IndexCount += input->m_Count * indices;
         state->m_Buffers->m_VertexCount += input->m_Count * vertices;
+    }
+
+    static bool CanUse16BitIndices(const SpriteRenderState* state)
+    {
+        // A single stride needs no padding. A pass material override also
+        // gives every batch the same stride.
+        const uint32_t vertex_limit = 1u << 16;
+        if (state->m_MinVertexStride >= state->m_MaxVertexStride)
+        {
+            return state->m_Buffers->m_VertexCount <= vertex_limit;
+        }
+
+        // PrepareVertexBuffer indexes from byte zero in units of each batch's
+        // stride. Allow for alignment before every possible batch after the
+        // first, then check the full byte range using the smallest stride.
+        uint64_t max_padding = (uint64_t)(state->m_ActiveCount - 1) * (state->m_MaxVertexStride - 1);
+        return state->m_VertexBytes + max_padding <= (uint64_t)vertex_limit * state->m_MinVertexStride;
     }
 
     static dmRender::RenderFrameResult ConsumeSprites(void* render_context, void* renderer_state, const ComponentRenderFrame& frame)
@@ -1414,6 +1434,8 @@ namespace dmGameSystem
             ResetSpriteBuffers(renderer, context);
             renderer->m_VertexCount = 0;
             state->m_VertexBytes = 0;
+            state->m_MinVertexStride = UINT32_MAX;
+            state->m_MaxVertexStride = 0;
             state->m_IndexCount = 0;
         }
 
@@ -1453,9 +1475,11 @@ namespace dmGameSystem
             }
         }
 
+        bool use_16_bit = CanUse16BitIndices(state);
         if (state->m_VertexBytes > renderer->m_VertexMemorySize || state->m_IndexCount > renderer->m_IndexCount ||
-            (renderer->m_Is16BitIndex && renderer->m_VertexCount > 65536))
+            (renderer->m_Is16BitIndex && !use_16_bit))
         {
+            renderer->m_Is16BitIndex = use_16_bit;
             renderer->m_VertexMemorySize = dmMath::Max(state->m_VertexBytes, renderer->m_VertexMemorySize);
             renderer->m_IndexCount = dmMath::Max(state->m_IndexCount, renderer->m_IndexCount);
             ResizeSpriteBuffers(renderer, context);
