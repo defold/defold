@@ -654,6 +654,20 @@ struct Win32JoystickDiscovery : public jc_test_base_class
     }
 
     void CheckDelayedFilter(WORD initial_product);
+    void OpenPathlessPair(bool reverse);
+    void OpenPathlessTrio();
+    void CheckXusbRemoval(bool delayed, WORD product, unsigned remaining_user);
+    void StartLateUser(DWORD& now);
+    enum AliasArrival
+    {
+        BOTH_USERS_FIRST,
+        USERS_WITH_FIRST_PATH,
+        ONE_USER_WITH_FIRST_PATH,
+        SECOND_USER_LATE,
+        ORDINARY_PATH_FIRST,
+    };
+    void CheckStaggeredAliases(unsigned first, AliasArrival arrival);
+    void CheckLateThirdController(bool partial_list);
     void CheckLateDirectPath(bool reverse, HRESULT path_result, bool fail_query);
     void CheckLateRawInput(bool empty);
     void CheckLateSinglePath(HRESULT initial_result);
@@ -1256,7 +1270,7 @@ TEST_F(Win32JoystickDiscovery, CrossedInterfacesAfterPartialRawInput)
     EXPECT_EQ(1U, m_Events.m_Connected[0]);
 }
 
-void Win32JoystickDiscovery::CheckLateDirectPath(bool reverse, HRESULT path_result, bool fail_query)
+void Win32JoystickDiscovery::OpenPathlessPair(bool reverse)
 {
     g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
     g_Mock.m_DirectDeviceCount = 2;
@@ -1271,7 +1285,11 @@ void Win32JoystickDiscovery::CheckLateDirectPath(bool reverse, HRESULT path_resu
     Open();
     EXPECT_EQ(1U, m_Events.m_Connected[0]);
     EXPECT_EQ(1U, m_Events.m_Connected[1]);
+}
 
+void Win32JoystickDiscovery::CheckLateDirectPath(bool reverse, HRESULT path_result, bool fail_query)
+{
+    OpenPathlessPair(reverse);
     // B becomes available on the timer. Neither path tells us which DirectInput slot belongs to B yet.
     g_Mock.m_RawListEmpty = false;
     g_Mock.m_Connected[3] = true;
@@ -1282,6 +1300,14 @@ void Win32JoystickDiscovery::CheckLateDirectPath(bool reverse, HRESULT path_resu
 
     const unsigned slot = reverse ? 1 : 0;
     const uint32_t scans = g_Mock.m_DirectEnumerations;
+    PollDiscovery(now, 5);
+    EXPECT_EQ(scans, g_Mock.m_DirectEnumerations);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1 - slot);
+    ASSERT_TRUE(second && !second->m_IsXInput && second->m_Buttons[1]);
+
     g_Mock.m_PathResults[0] = DI_OK;
     if (fail_query)
     {
@@ -1289,6 +1315,7 @@ void Win32JoystickDiscovery::CheckLateDirectPath(bool reverse, HRESULT path_resu
         PollDiscovery(now, 5);
         EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
         EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+        EXPECT_EQ(0U, m_Events.m_Connected[2]);
         g_Mock.m_RawQueryFailed = false;
     }
 
@@ -1297,18 +1324,9 @@ void Win32JoystickDiscovery::CheckLateDirectPath(bool reverse, HRESULT path_resu
     EXPECT_TRUE(direct && !direct->m_IsXInput && direct->m_Buttons[0]);
     EXPECT_EQ(0U, m_Events.m_Disconnected[slot]);
     EXPECT_EQ(1U, m_Events.m_Disconnected[1 - slot]);
-    unsigned users = 0;
-    for (int i = 0; i < 3; ++i)
-    {
-        const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(i);
-        if (packet && i != (int)slot)
-        {
-            EXPECT_TRUE(packet->m_IsXInput && packet->m_Buttons[1]);
-            ++users;
-        }
-    }
-
-    EXPECT_EQ(1U, users);
+    const dmPlatform::Win32JoystickPacket* user = dmPlatform::GetWin32JoystickPacket(1 - slot);
+    EXPECT_TRUE(user && user->m_IsXInput && user->m_Buttons[1]);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
     PollDiscovery(now, 5);
     EXPECT_EQ(scans + 1, g_Mock.m_DirectEnumerations);
 }
@@ -1335,6 +1353,1086 @@ TEST_F(Win32JoystickDiscovery, LateDirectPathDuringRawFailure)
 TEST_F(Win32JoystickDiscovery, LateDirectPathAfterStartupError)
 {
     CheckLateDirectPath(false, DIERR_NOTINITIALIZED, false);
+}
+
+void Win32JoystickDiscovery::StartLateUser(DWORD& now)
+{
+    g_Mock.m_RawListEmpty = false;
+    g_Mock.m_Connected[3] = true;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    PollDiscovery(now, 5);
+}
+
+void Win32JoystickDiscovery::OpenPathlessTrio()
+{
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectDeviceCount = 3;
+    g_Mock.m_DirectButtonCount = 3;
+    g_Mock.m_DirectPaths[0] = L"HID#VID_045E&PID_028E#A";
+    g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_028E&IG_00#B";
+    g_Mock.m_DirectPaths[2] = L"HID#VID_045E&PID_028E&IG_00#C";
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        g_Mock.m_PathResults[i] = DIERR_UNSUPPORTED;
+        g_Mock.m_DirectStates[i].rgbButtons[i] = 0x80;
+    }
+
+    g_Mock.m_RawListEmpty = true;
+    Open();
+    g_Mock.m_RawListEmpty = false;
+}
+
+void Win32JoystickDiscovery::CheckStaggeredAliases(unsigned first, AliasArrival arrival)
+{
+    OpenPathlessTrio();
+    DWORD now = GetTickCount();
+    const bool late_user = arrival == SECOND_USER_LATE || arrival == ONE_USER_WITH_FIRST_PATH;
+    g_Mock.m_Connected[1] = !late_user;
+    g_Mock.m_XInputProduct[1] = 0x028e;
+    g_Mock.m_State[1].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    g_Mock.m_Connected[3] = arrival != ORDINARY_PATH_FIRST;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_X;
+    if (arrival != USERS_WITH_FIRST_PATH && arrival != ONE_USER_WITH_FIRST_PATH)
+    {
+        PollDiscovery(now, 5);
+        EXPECT_EQ(0U, m_Events.m_Connected[3]);
+    }
+
+    // The first path identifies an alias, but cannot distinguish the two users.
+    g_Mock.m_PathResults[first] = DI_OK;
+    if (arrival == ORDINARY_PATH_FIRST)
+    {
+        g_Mock.m_PathResults[0] = DI_OK;
+    }
+
+    PollDiscovery(now, 5);
+    const uint32_t scans = g_Mock.m_DirectEnumerations;
+    PollDiscovery(now, 5);
+    EXPECT_EQ(scans, g_Mock.m_DirectEnumerations);
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(i);
+        EXPECT_TRUE(packet && packet->m_Buttons[i]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[i]);
+    }
+
+    if (late_user)
+    {
+        // A failed list is inconclusive. Retry on the next poll, not again during this scan.
+        g_Mock.m_RawQueryFailed = true;
+        const uint32_t queries = g_Mock.m_RawQueryCount;
+        PollDiscovery(now, 1);
+        EXPECT_EQ(queries + 1, g_Mock.m_RawQueryCount);
+        g_Mock.m_RawQueryFailed = false;
+
+        // A short Raw Input list still cannot identify the missing user.
+        g_Mock.m_RawDeviceMask = 1U | (1U << first);
+        PollDiscovery(now, 5);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[2]);
+        g_Mock.m_RawDeviceMask = 7;
+        g_Mock.m_Connected[1] = true;
+        PollDiscovery(now, 5);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[2]);
+    }
+
+    if (arrival == ORDINARY_PATH_FIRST)
+    {
+        // Even when every path is known, the first user could be either controller.
+        g_Mock.m_PathResults[3 - first] = DI_OK;
+        PollDiscovery(now, 5);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[2]);
+        g_Mock.m_Connected[3] = true;
+        PollDiscovery(now, 5);
+    }
+
+    g_Mock.m_PathResults[3 - first] = DI_OK;
+    PollDiscovery(now, 5);
+    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+    const dmPlatform::Win32JoystickPacket* third = dmPlatform::GetWin32JoystickPacket(2);
+    EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[1]);
+    EXPECT_TRUE(third && third->m_IsXInput && third->m_Buttons[2]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Connected[3]);
+}
+
+// Resolving B before C must not leave B without either a DirectInput or an XInput slot.
+TEST_F(Win32JoystickDiscovery, StaggeredAliases)
+{
+    CheckStaggeredAliases(1, BOTH_USERS_FIRST);
+}
+
+// The first available XInput user need not be the first controller whose HID path resolves.
+TEST_F(Win32JoystickDiscovery, StaggeredAliasesReversed)
+{
+    CheckStaggeredAliases(2, BOTH_USERS_FIRST);
+}
+
+// The first HID path can resolve in the same discovery pass that first sees both XInput users.
+TEST_F(Win32JoystickDiscovery, StaggeredAliasesOnArrival)
+{
+    CheckStaggeredAliases(2, USERS_WITH_FIRST_PATH);
+}
+
+// When the first user and path appear together, only the current Raw Input list shows the second alias.
+TEST_F(Win32JoystickDiscovery, StaggeredAliasesOnFirstUser)
+{
+    CheckStaggeredAliases(1, ONE_USER_WITH_FIRST_PATH);
+}
+
+// Raw Input can see both aliases before the second user is ready to take over its slot.
+TEST_F(Win32JoystickDiscovery, StaggeredAliasesWithLateUser)
+{
+    CheckStaggeredAliases(2, SECOND_USER_LATE);
+}
+
+// When both slots can switch at once, the new user must not take the waiting user's slot.
+TEST_F(Win32JoystickDiscovery, StaggeredAliasesWithOrdinaryPath)
+{
+    CheckStaggeredAliases(1, ORDINARY_PATH_FIRST);
+}
+
+static void CheckAliasArrival(Win32JoystickDiscovery& test, const unsigned* arrival, unsigned steps)
+{
+    enum Arrival
+    {
+        USER_B,
+        USER_C,
+        PATH_B,
+        PATH_C,
+        RAW_LIST,
+        PATH_A,
+    };
+
+    test.OpenPathlessTrio();
+    g_Mock.m_XInputProduct[1] = 0x028e;
+    g_Mock.m_State[1].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_X;
+    DWORD now = GetTickCount();
+    for (unsigned step = 0; step < steps; ++step)
+    {
+        g_Mock.m_PathResults[0] = step >= arrival[PATH_A] ? DI_OK : DIERR_UNSUPPORTED;
+        g_Mock.m_Connected[1] = step >= arrival[USER_B];
+        g_Mock.m_Connected[3] = step >= arrival[USER_C];
+        g_Mock.m_PathResults[1] = step >= arrival[PATH_B] ? DI_OK : DIERR_UNSUPPORTED;
+        g_Mock.m_PathResults[2] = step >= arrival[PATH_C] ? DI_OK : DIERR_UNSUPPORTED;
+        g_Mock.m_RawListEmpty = step < arrival[RAW_LIST];
+
+        // Check the first poll as well as the end of the startup retries.
+        for (unsigned tick = 0; tick < 3; ++tick)
+        {
+            PollDiscovery(now, 1);
+            for (unsigned slot = 0; slot < 5; ++slot)
+            {
+                const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(slot);
+                const bool valid = slot < 3 ? packet && packet->m_Buttons[slot] : g_Mock.m_RawListEmpty || !packet;
+                if (!valid)
+                {
+                    printf("Users %u/%u, paths %u/%u/%u, raw %u, step %u, tick %u, slot %u\n",
+                           arrival[USER_B], arrival[USER_C], arrival[PATH_A], arrival[PATH_B], arrival[PATH_C], arrival[RAW_LIST], step, tick, slot);
+                    EXPECT_TRUE(valid);
+                    return;
+                }
+            }
+        }
+    }
+
+    test.Rescan(now);
+    PollDiscovery(now, 5);
+    for (unsigned slot = 0; slot < 3; ++slot)
+    {
+        const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(slot);
+        EXPECT_TRUE(packet && packet->m_Buttons[slot] && packet->m_IsXInput == (slot != 0));
+        EXPECT_EQ(slot ? 1U : 0U, test.m_Events.m_Disconnected[slot]);
+    }
+
+    EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(3));
+    EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(4));
+}
+
+static void CheckAliasPermutations(Win32JoystickDiscovery& test, unsigned steps)
+{
+    unsigned permutations = 1;
+    for (unsigned i = 2; i <= steps; ++i)
+    {
+        permutations *= i;
+    }
+
+    for (unsigned order = 0; order < permutations; ++order)
+    {
+        if (order)
+        {
+            test.TearDown();
+            test.SetUp();
+        }
+
+        // Pick each arrival time from the remaining choices. With five
+        // events A's path stays unreadable for the entire sequence.
+        unsigned arrival[] = { 0, 1, 2, 3, 4, 5 };
+        unsigned choices = order;
+        for (unsigned n = steps; n > 1; --n)
+        {
+            unsigned index = choices % n;
+            choices /= n;
+            unsigned time = arrival[index];
+            arrival[index] = arrival[n - 1];
+            arrival[n - 1] = time;
+        }
+
+        CheckAliasArrival(test, arrival, steps);
+    }
+}
+
+// Keep each player's input available in all 120 orders of two users, their HID paths and the Raw Input list.
+TEST_F(Win32JoystickDiscovery, AliasArrivalPermutations)
+{
+    CheckAliasPermutations(*this, 5);
+}
+
+// Identifying the ordinary DirectInput neighbor must not change who owns either XInput slot.
+TEST_F(Win32JoystickDiscovery, AliasAndNeighborPermutations)
+{
+    CheckAliasPermutations(*this, 6);
+}
+
+// C can arrive before Raw Input, then B's user and path appear with the first complete list.
+TEST_F(Win32JoystickDiscovery, ActiveUserBeforeRawList)
+{
+    const unsigned arrival[] = { 1, 0, 1, 2, 1, 3 };
+    CheckAliasArrival(*this, arrival, 3);
+}
+
+// B can report its XInput path while DirectInput lists only A and Raw Input lists only B.
+// B's interface must not be used a second time to remove A.
+TEST_F(Win32JoystickDiscovery, CrossedListsDuringHandoff)
+{
+    OpenPathlessPair(false);
+    g_Mock.m_RawListEmpty = false;
+    g_Mock.m_RawDeviceMask = 2;
+    g_Mock.m_OmittedInstances = 2;
+    g_Mock.m_PathResults[1] = DI_OK;
+    g_Mock.m_Connected[3] = true;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    DWORD now = GetTickCount();
+    PollDiscovery(now, 1);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    g_Mock.m_RawDeviceMask = 0;
+    g_Mock.m_OmittedInstances = 0;
+    Rescan(now);
+    PollDiscovery(now, 5);
+    const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
+    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(first && !first->m_IsXInput && first->m_Buttons[0]);
+    EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[1]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[1]);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
+}
+
+// A's readable path accounts for its Raw Input record even when only B is enumerated.
+// It cannot also prove that B's pathless handle is an ordinary DirectInput controller.
+TEST_F(Win32JoystickDiscovery, PendingDeviceWithCrossedLists)
+{
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectButtonCount = 2;
+    g_Mock.m_DirectPaths[0] = L"HID#VID_045E&PID_028E#A";
+    g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_028E&IG_00#B";
+    g_Mock.m_DirectStates[1].rgbButtons[1] = 0x80;
+    Open();
+
+    g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[0];
+    g_Mock.m_DirectDeviceCount = 2;
+    g_Mock.m_PathResults[1] = DIERR_UNSUPPORTED;
+    g_Mock.m_OmittedInstances = 1;
+    g_Mock.m_RawDeviceMask = 1;
+    g_Mock.m_Connected[1] = g_Mock.m_Connected[3] = true;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    g_Mock.m_State[1].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    DWORD now = GetTickCount();
+    Rescan(now);
+    PollDiscovery(now, 5);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
+
+    g_Mock.m_OmittedInstances = 0;
+    g_Mock.m_RawDeviceMask = 0;
+    Rescan(now);
+    PollDiscovery(now, 5);
+    const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
+    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(first && first->m_IsXInput && first->m_Buttons[0]);
+    EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[1]);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
+}
+
+// One model needing a second Raw Input list must not block a verified handoff for another model.
+TEST_F(Win32JoystickDiscovery, IndependentModelHandoffs)
+{
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectDeviceCount = 2;
+    g_Mock.m_DirectButtonCount = 2;
+    g_Mock.m_DirectProducts[1] = MAKELONG(0x045e, 0x02fd);
+    g_Mock.m_PathResults[0] = g_Mock.m_PathResults[1] = DIERR_UNSUPPORTED;
+    g_Mock.m_DirectStates[1].rgbButtons[1] = 0x80;
+    Open();
+    EXPECT_EQ(1U, m_Events.m_Connected[0]);
+    EXPECT_EQ(1U, m_Events.m_Connected[1]);
+
+    g_Mock.m_PathResults[1] = DI_OK;
+    g_Mock.m_DirectPaths[0] = L"HID#VID_045E&PID_028E&IG_00#A";
+    g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_02FD&IG_00#B";
+    g_Mock.m_Connected[1] = g_Mock.m_Connected[3] = true;
+    g_Mock.m_XInputProduct[1] = 0x02fd;
+    g_Mock.m_State[1].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    DWORD now = GetTickCount();
+    Rescan(now);
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
+        const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+        EXPECT_TRUE(first && first->m_Buttons[0]);
+        EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[1]);
+        EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(2));
+        PollDiscovery(now, 1);
+    }
+
+    EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[1]);
+}
+
+// An unidentified user cannot take over multiple controllers with different hardware IDs.
+TEST_F(Win32JoystickDiscovery, UnknownUserAmongTwoModels)
+{
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectDeviceCount = 2;
+    g_Mock.m_DirectButtonCount = 2;
+    g_Mock.m_DirectProducts[1] = MAKELONG(0x045e, 0x02fd);
+    g_Mock.m_DirectStates[1].rgbButtons[1] = 0x80;
+    Open();
+
+    g_Mock.m_DirectPaths[0] = L"HID#VID_045E&PID_028E&IG_00#A";
+    g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_02FD&IG_00#B";
+    g_Mock.m_Connected[3] = true;
+    g_Mock.m_XInputProduct[3] = 0;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    DWORD now = GetTickCount();
+    Rescan(now);
+    const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
+    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(first && first->m_Buttons[0]);
+    EXPECT_TRUE(second && second->m_Buttons[1]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
+
+    g_Mock.m_XInputProduct[3] = 0x028e;
+    g_Mock.m_XInputProduct[1] = 0x02fd;
+    g_Mock.m_State[1].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    g_Mock.m_Connected[1] = true;
+    PollDiscovery(now, 5);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
+    first = dmPlatform::GetWin32JoystickPacket(0);
+    second = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(first && first->m_IsXInput && first->m_Buttons[0]);
+    EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[1]);
+    EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(2));
+}
+
+// Without hardware IDs, one confirmed handoff must not hide a second XInput player.
+TEST_F(Win32JoystickDiscovery, TwoUsersWithoutHardwareIds)
+{
+    g_Mock.m_ExtendedAvailable = false;
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectButtonCount = 2;
+    Open();
+    g_Mock.m_DirectDeviceCount = 2;
+    g_Mock.m_DirectPaths[0] = L"HID#VID_045E&PID_028E&IG_00#A";
+    g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_028E&IG_00#B";
+    g_Mock.m_Connected[1] = g_Mock.m_Connected[3] = true;
+    g_Mock.m_State[1].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    DWORD now = GetTickCount();
+    Rescan(now);
+    PollDiscovery(now, 5);
+
+    const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
+    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(first && first->m_IsXInput && first->m_Buttons[0]);
+    EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[1]);
+    EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(2));
+}
+
+// A user that already took over A cannot retire B if its path resolves on a later scan.
+// The user may arrive first, never supply a hardware ID or identify itself on the second scan.
+TEST_F(Win32JoystickDiscovery, OneHandoffPerUser)
+{
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        if (i)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        const bool early = i == 3;
+        g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+        if (early)
+        {
+            g_Mock.m_DirectProducts[1] = MAKELONG(0x045e, 0x02fd);
+        }
+
+        g_Mock.m_DirectDeviceCount = 2;
+        g_Mock.m_DirectButtonCount = 2;
+        g_Mock.m_DirectStates[1].rgbButtons[1] = 0x80;
+        Open();
+        DWORD now = GetTickCount();
+        g_Mock.m_Connected[3] = true;
+        g_Mock.m_XInputProduct[3] = i == 0 ? 0x028e : 0;
+        g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+        if (early)
+        {
+            Rescan(now);
+            PollDiscovery(now, 5);
+        }
+
+        g_Mock.m_DirectPaths[0] = L"HID#VID_045E&PID_028E&IG_00#A";
+        Rescan(now);
+        PollDiscovery(now, 5);
+        EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
+
+        g_Mock.m_DirectPaths[1] = early ? L"HID#VID_045E&PID_02FD&IG_00#B" : L"HID#VID_045E&PID_028E&IG_00#B";
+        if (i == 2)
+        {
+            g_Mock.m_XInputProduct[3] = 0x028e;
+        }
+
+        Rescan(now);
+        PollDiscovery(now, 5);
+        const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+        EXPECT_TRUE(second && !second->m_IsXInput && second->m_Buttons[1]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+
+        g_Mock.m_Connected[1] = true;
+        g_Mock.m_XInputProduct[1] = early ? 0x02fd : 0x028e;
+        g_Mock.m_State[1].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+        PollDiscovery(now, 5);
+        second = dmPlatform::GetWin32JoystickPacket(1);
+        EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[1]);
+        EXPECT_EQ(1U, m_Events.m_Disconnected[1]);
+        EXPECT_EQ(early ? 1U : 0U, m_Events.m_Connected[2]);
+    }
+}
+
+// Vary the model and both hardware IDs over all 75 orders of two users and two filters.
+// Two live controllers must settle on two XInput slots even when identification arrives late.
+TEST_F(Win32JoystickDiscovery, LateFilterPermutations)
+{
+    unsigned tested = 0;
+    const unsigned combinations = 4 * 4 * 4 * 4;
+    for (unsigned order = 0; order < 8 * combinations; ++order)
+    {
+        // Each event chooses a poll. Skip gaps to visit every distinct ordering once.
+        unsigned arrival[4];
+        unsigned polls = 0;
+        unsigned choices = order % combinations;
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            arrival[i] = choices % 4;
+            choices /= 4;
+            polls |= 1U << arrival[i];
+        }
+
+        if (polls & (polls + 1))
+        {
+            continue;
+        }
+
+        if (tested)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        ++tested;
+        const unsigned identity = order / combinations;
+        const bool different = (identity & 4) != 0;
+        const WORD product = different ? 0x02fd : 0x028e;
+        g_Mock.m_DirectProducts[1] = MAKELONG(0x045e, product);
+        g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+        g_Mock.m_DirectDeviceCount = 2;
+        g_Mock.m_DirectButtonCount = 2;
+        g_Mock.m_DirectStates[1].rgbButtons[1] = 0x80;
+        g_Mock.m_DirectPaths[0] = L"HID#VID_045E&PID_028E#A";
+        g_Mock.m_DirectPaths[1] = different ? L"HID#VID_045E&PID_02FD#B" : L"HID#VID_045E&PID_028E#B";
+        Open();
+        DWORD now = GetTickCount();
+        g_Mock.m_XInputProduct[1] = identity & 1 ? 0x028e : 0;
+        g_Mock.m_XInputProduct[3] = identity & 2 ? product : 0;
+        g_Mock.m_State[1].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+        g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+        for (unsigned step = 0; (polls >> step) != 0; ++step)
+        {
+            if (step == arrival[0])
+            {
+                g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[0];
+            }
+
+            if (step == arrival[1])
+            {
+                g_Mock.m_DirectPaths[1] = different ? L"HID#VID_045E&PID_02FD&IG_00#B" : L"HID#VID_045E&PID_028E&IG_00#B";
+            }
+
+            g_Mock.m_Connected[1] = step >= arrival[2];
+            g_Mock.m_Connected[3] = step >= arrival[3];
+            Rescan(now);
+            PollDiscovery(now, 3);
+        }
+
+        unsigned players = 0;
+        bool first = false;
+        bool second = false;
+        for (unsigned slot = 0; slot < 4; ++slot)
+        {
+            const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(slot);
+            if (packet)
+            {
+                ++players;
+                first |= packet->m_IsXInput && packet->m_Buttons[0];
+                second |= packet->m_IsXInput && packet->m_Buttons[1];
+            }
+        }
+
+        if (players != 2 || !first || !second)
+        {
+            printf("Filters %u/%u, users %u/%u, identity %u\n", arrival[0], arrival[1], arrival[2], arrival[3], identity);
+        }
+
+        EXPECT_EQ(2U, players);
+        EXPECT_TRUE(first && second);
+    }
+
+    EXPECT_EQ(600U, tested);
+}
+
+// A user initially matched to A without a hardware ID can later identify itself as B.
+TEST_F(Win32JoystickDiscovery, LateIdentityCorrectsHandoff)
+{
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectDeviceCount = 2;
+    g_Mock.m_DirectProducts[1] = MAKELONG(0x045e, 0x02fd);
+    g_Mock.m_DirectPaths[0] = L"HID#VID_045E&PID_028E#A";
+    g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_02FD#B";
+    Open();
+    DWORD now = GetTickCount();
+    g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[0];
+    g_Mock.m_Connected[3] = true;
+    g_Mock.m_XInputProduct[3] = 0;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    Rescan(now);
+    PollDiscovery(now, 5);
+
+    g_Mock.m_Connected[1] = true;
+    g_Mock.m_XInputProduct[1] = 0x028e;
+    g_Mock.m_XInputProduct[3] = 0x02fd;
+    g_Mock.m_State[1].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_02FD&IG_00#B";
+    Rescan(now);
+    PollDiscovery(now, 5);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[1]);
+    EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(2));
+    const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
+    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(first && first->m_IsXInput && first->m_Buttons[1]);
+    EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[0]);
+}
+
+// A completed handoff must not stop the next two players from waiting for each other.
+TEST_F(Win32JoystickDiscovery, TwoLateUsersAfterHandoff)
+{
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectDeviceCount = 3;
+    g_Mock.m_DirectButtonCount = 3;
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        g_Mock.m_DirectStates[i].rgbButtons[i] = 0x80;
+        g_Mock.m_XInputProduct[i] = 0x028e;
+        g_Mock.m_State[i].Gamepad.wButtons = XINPUT_GAMEPAD_A << i;
+    }
+
+    Open();
+    DWORD now = GetTickCount();
+    g_Mock.m_DirectPaths[2] = L"HID#VID_045E&PID_028E&IG_00#C";
+    g_Mock.m_Connected[2] = true;
+    Rescan(now);
+    PollDiscovery(now, 3);
+
+    g_Mock.m_DirectPaths[0] = L"HID#VID_045E&PID_028E&IG_00#A";
+    g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_028E&IG_00#B";
+    g_Mock.m_Connected[1] = true;
+    Rescan(now);
+    PollDiscovery(now, 3);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[2]);
+
+    g_Mock.m_Connected[0] = true;
+    Rescan(now);
+    PollDiscovery(now, 5);
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(i);
+        EXPECT_TRUE(packet && packet->m_IsXInput && packet->m_Buttons[i]);
+        EXPECT_EQ(1U, m_Events.m_Disconnected[i]);
+    }
+
+    EXPECT_EQ(0U, m_Events.m_Connected[3]);
+}
+
+// A disconnected user can leave a lower free slot before a different player switches from DirectInput.
+TEST_F(Win32JoystickDiscovery, HandoffBesideFreeSlot)
+{
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_Connected[1] = true;
+    g_Mock.m_XInputProduct[1] = 0x02fd;
+    g_Mock.m_State[1].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    Open();
+    DWORD now = GetTickCount();
+    g_Mock.m_Connected[1] = false;
+    PollDiscovery(now, 1);
+    g_Mock.m_DirectPaths[0] = L"HID#VID_045E&PID_028E&IG_00#A";
+    g_Mock.m_Connected[3] = true;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    Rescan(now);
+    EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(0));
+    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[0]);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[1]);
+    EXPECT_EQ(1U, m_Events.m_Connected[0]);
+}
+
+// A short Raw Input list must not keep a confirmed duplicate of an already active XInput player.
+TEST_F(Win32JoystickDiscovery, ActiveAliasWithShortList)
+{
+    OpenPathlessTrio();
+    g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_028E#B";
+    g_Mock.m_RawDeviceMask = (1U << 0) | (1U << 2);
+    g_Mock.m_Connected[3] = true;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_X;
+    DWORD now = GetTickCount();
+    PollDiscovery(now, 5);
+    g_Mock.m_PathResults[2] = DI_OK;
+    PollDiscovery(now, 5);
+    const dmPlatform::Win32JoystickPacket* third = dmPlatform::GetWin32JoystickPacket(3);
+    EXPECT_TRUE(third && third->m_IsXInput && third->m_Buttons[2]);
+    EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(2));
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+    g_Mock.m_RawDeviceMask = 7;
+    PollDiscovery(now, 5);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[3]);
+}
+
+// A live XUSB path may start working without a corresponding Raw Input collection.
+TEST_F(Win32JoystickDiscovery, LateXusbPathBesideOrdinaryPad)
+{
+    OpenPathlessPair(false);
+    const GUID xusb = { 0xec87f1e3, 0xc13b, 0x4100, { 0xb5, 0xf7, 0x8b, 0x84, 0xd5, 0x42, 0x60, 0xcb } };
+    g_Mock.m_DirectClasses[1] = xusb;
+    g_Mock.m_DirectPaths[1] = L"USB#VID_045E&PID_028E#B";
+    g_Mock.m_PathResults[1] = DI_OK;
+    g_Mock.m_RawDeviceMask = 1;
+    DWORD now = GetTickCount();
+    StartLateUser(now);
+    const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
+    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(first && !first->m_IsXInput && first->m_Buttons[0]);
+    EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[1]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[1]);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
+}
+
+// An identified XUSB player must remain connected when its Raw Input collection appears before B's.
+TEST_F(Win32JoystickDiscovery, LateXusbCollectionWithShortList)
+{
+    OpenPathlessPair(false);
+    g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_028E#B";
+    g_Mock.m_DirectDeviceCount = 3;
+    const GUID xusb = { 0xec87f1e3, 0xc13b, 0x4100, { 0xb5, 0xf7, 0x8b, 0x84, 0xd5, 0x42, 0x60, 0xcb } };
+    g_Mock.m_DirectClasses[2] = xusb;
+    g_Mock.m_DirectPaths[2] = L"USB#VID_045E&PID_028E#C";
+    g_Mock.m_DirectPaths[3] = L"HID#VID_045E&PID_028E&IG_00#C";
+    g_Mock.m_RawListEmpty = false;
+    g_Mock.m_RawDeviceMask = 1;
+    g_Mock.m_Connected[3] = true;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_X;
+    DWORD now = GetTickCount();
+    Rescan(now);
+    PollDiscovery(now, 5);
+    ASSERT_EQ(1U, m_Events.m_Connected[2]);
+
+    g_Mock.m_RawDeviceMask = (1U << 0) | (1U << 3);
+    PollDiscovery(now, 5);
+    const dmPlatform::Win32JoystickPacket* third = dmPlatform::GetWin32JoystickPacket(2);
+    EXPECT_TRUE(third && third->m_IsXInput && third->m_Buttons[2]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[2]);
+}
+
+// C can already own an identified XInput interface when B's duplicate user appears.
+TEST_F(Win32JoystickDiscovery, LateAliasAfterThirdPlayer)
+{
+    OpenPathlessPair(false);
+    g_Mock.m_RawListEmpty = false;
+    g_Mock.m_DirectDeviceCount = 3;
+    g_Mock.m_DirectPaths[2] = L"HID#VID_045E&PID_028E&IG_00#C";
+    g_Mock.m_Connected[1] = true;
+    g_Mock.m_XInputProduct[1] = 0x028e;
+    g_Mock.m_State[1].Gamepad.wButtons = XINPUT_GAMEPAD_X;
+    DWORD now = GetTickCount();
+    Rescan(now);
+    PollDiscovery(now, 5);
+    ASSERT_EQ(1U, m_Events.m_Connected[2]);
+
+    StartLateUser(now);
+    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(second && !second->m_IsXInput && second->m_Buttons[1]);
+    EXPECT_EQ(0U, m_Events.m_Connected[3]);
+    g_Mock.m_PathResults[1] = DI_OK;
+    PollDiscovery(now, 5);
+    second = dmPlatform::GetWin32JoystickPacket(1);
+    const dmPlatform::Win32JoystickPacket* third = dmPlatform::GetWin32JoystickPacket(2);
+    EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[1]);
+    EXPECT_TRUE(third && third->m_IsXInput && third->m_Buttons[2]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[2]);
+    EXPECT_EQ(0U, m_Events.m_Connected[3]);
+}
+
+// A deferred user can move to a lower index, then another pad can take its old index.
+TEST_F(Win32JoystickDiscovery, DeferredUserChangesIndex)
+{
+    OpenPathlessPair(false);
+    DWORD now = GetTickCount();
+    StartLateUser(now);
+    ASSERT_EQ(0U, m_Events.m_Connected[2]);
+    g_Mock.m_XInputProduct[0] = 0x028e;
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    g_Mock.m_Connected[3] = false;
+    g_Mock.m_Connected[0] = true;
+    PollDiscovery(now, 5);
+    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(second && !second->m_IsXInput && second->m_Buttons[1]);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
+
+    // Reusing the higher user index for C must leave the deferred player B in place.
+    g_Mock.m_DirectDeviceCount = 3;
+    g_Mock.m_DirectPaths[2] = L"HID#VID_045E&PID_028E&IG_00#C";
+    g_Mock.m_RawDeviceMask = (1U << 0) | (1U << 2);
+    g_Mock.m_Connected[3] = true;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_X;
+    Rescan(now);
+    PollDiscovery(now, 5);
+    const dmPlatform::Win32JoystickPacket* third = dmPlatform::GetWin32JoystickPacket(2);
+    EXPECT_TRUE(third && third->m_IsXInput && third->m_Buttons[2]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+    EXPECT_EQ(0U, m_Events.m_Connected[3]);
+}
+
+// A short device list or a failed hardware ID query cannot turn a deferred alias into a new player.
+TEST_F(Win32JoystickDiscovery, IncompleteListsDuringLateUser)
+{
+    OpenPathlessPair(false);
+    DWORD now = GetTickCount();
+    g_Mock.m_OmittedInstances = 2;
+    StartLateUser(now);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
+    g_Mock.m_OmittedInstances = 0;
+    Rescan(now);
+
+    g_Mock.m_XInputProduct[3] = 0;
+    PollDiscovery(now, 1);
+    g_Mock.m_XInputProduct[3] = 0x028e;
+    g_Mock.m_RawDeviceMask = 1;
+    PollDiscovery(now, 1);
+    g_Mock.m_RawListEmpty = true;
+    PollDiscovery(now, 1);
+    g_Mock.m_RawListEmpty = false;
+    g_Mock.m_RawDeviceMask = 0;
+    PollDiscovery(now, 5);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+}
+
+// Raw Input can be unavailable when the XInput user is first identified.
+TEST_F(Win32JoystickDiscovery, LateMixedInventory)
+{
+    OpenPathlessPair(false);
+    DWORD now = GetTickCount();
+    g_Mock.m_RawQueryFailed = true;
+    StartLateUser(now);
+    g_Mock.m_RawQueryFailed = false;
+    g_Mock.m_RawDeviceMask = 1;
+    PollDiscovery(now, 1);
+    g_Mock.m_RawDeviceMask = 0;
+    PollDiscovery(now, 5);
+    EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(2));
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+}
+
+// Raw Input can classify B as DirectInput until its Bluetooth filter finishes loading.
+TEST_F(Win32JoystickDiscovery, LateFilterOnPathlessPair)
+{
+    OpenPathlessPair(false);
+    DWORD now = GetTickCount();
+    g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_028E#B";
+    StartLateUser(now);
+    g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[1];
+    PollDiscovery(now, 5);
+    EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(2));
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+}
+
+// An initially unidentified user can be recognized as a duplicate when the hardware ID arrives.
+TEST_F(Win32JoystickDiscovery, LateIdentityOnMixedControllers)
+{
+    OpenPathlessPair(false);
+    DWORD now = GetTickCount();
+    g_Mock.m_XInputProduct[3] = 0;
+    StartLateUser(now);
+    g_Mock.m_XInputProduct[3] = 0x028e;
+    PollDiscovery(now, 5);
+    EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(2));
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+}
+
+void Win32JoystickDiscovery::CheckXusbRemoval(bool delayed, WORD product, unsigned remaining_user)
+{
+    OpenPathlessPair(false);
+    DWORD now = GetTickCount();
+    StartLateUser(now);
+    const GUID xusb = { 0xec87f1e3, 0xc13b, 0x4100, { 0xb5, 0xf7, 0x8b, 0x84, 0xd5, 0x42, 0x60, 0xcb } };
+    g_Mock.m_RawDeviceMask = 3;
+    g_Mock.m_DirectDeviceCount = 3;
+    g_Mock.m_DirectClasses[2] = xusb;
+    g_Mock.m_Connected[0] = true;
+    g_Mock.m_XInputProduct[0] = product;
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_X;
+    PollDiscovery(now, 5);
+    const dmPlatform::Win32JoystickPacket* third = dmPlatform::GetWin32JoystickPacket(2);
+    EXPECT_TRUE(third && third->m_IsXInput && third->m_Buttons[2]);
+    EXPECT_EQ(0U, m_Events.m_Connected[3]);
+
+    // XInput can report C's removal before a device change. Its interface cannot be reused for B.
+    g_Mock.m_Connected[0] = false;
+    g_Mock.m_Connected[3] = false;
+    g_Mock.m_Connected[remaining_user] = true;
+    g_Mock.m_XInputProduct[remaining_user] = 0x028e;
+    g_Mock.m_State[remaining_user].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    if (delayed)
+    {
+        dmPlatform::Win32PollJoysticks(true, ++now);
+        dmPlatform::Win32PollJoysticks(true, ++now);
+        EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(2));
+    }
+
+    g_Mock.m_DirectDeviceCount = 2;
+    PollDiscovery(now, 1);
+    EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(2));
+    Rescan(now);
+    PollDiscovery(now, 5);
+    EXPECT_EQ(1U, m_Events.m_Connected[2]);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[2]);
+    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(second && !second->m_IsXInput && second->m_Buttons[1]);
+}
+
+// An extra XUSB controller can appear without a new Raw Input collection for this model.
+TEST_F(Win32JoystickDiscovery, LateXusbBesideDeferredUser)
+{
+    CheckXusbRemoval(false, 0x028e, 3);
+}
+
+// DirectInput can still list an unplugged XUSB controller after XInput stops reporting its user.
+TEST_F(Win32JoystickDiscovery, DelayedXusbRemoval)
+{
+    CheckXusbRemoval(true, 0x028e, 3);
+}
+
+// A deferred player changing its XInput index must not inherit the departing XUSB player's interface.
+TEST_F(Win32JoystickDiscovery, UserChangesIndexDuringXusbRemoval)
+{
+    CheckXusbRemoval(true, 0x028e, 1);
+}
+
+// An XUSB device can leave before the extended capabilities query ever identifies it.
+TEST_F(Win32JoystickDiscovery, DelayedUnidentifiedXusbRemoval)
+{
+    CheckXusbRemoval(true, 0, 3);
+}
+
+// When C has its own XInput slot, losing B's Raw Input record cannot reassign C's path to B.
+TEST_F(Win32JoystickDiscovery, ShortListWithAnotherUser)
+{
+    OpenPathlessPair(false);
+    DWORD now = GetTickCount();
+    StartLateUser(now);
+    g_Mock.m_DirectDeviceCount = 3;
+    g_Mock.m_DirectPaths[2] = L"HID#VID_045E&PID_028E&IG_00#C";
+    g_Mock.m_Connected[1] = true;
+    g_Mock.m_XInputProduct[1] = 0;
+    g_Mock.m_State[1].Gamepad.wButtons = XINPUT_GAMEPAD_X;
+    Rescan(now);
+    PollDiscovery(now, 5);
+    EXPECT_EQ(1U, m_Events.m_Connected[2]);
+    // The path can already belong to C before its hardware ID becomes available.
+    g_Mock.m_RawDeviceMask = 5;
+    PollDiscovery(now, 5);
+    EXPECT_EQ(0U, m_Events.m_Connected[3]);
+    g_Mock.m_XInputProduct[1] = 0x028e;
+    g_Mock.m_RawDeviceMask = 7;
+    PollDiscovery(now, 5);
+    g_Mock.m_RawDeviceMask = 5;
+    PollDiscovery(now, 5);
+    const dmPlatform::Win32JoystickPacket* third = dmPlatform::GetWin32JoystickPacket(2);
+    EXPECT_TRUE(third && third->m_IsXInput && third->m_Buttons[2]);
+    EXPECT_EQ(0U, m_Events.m_Connected[3]);
+}
+
+// A confirmed path must not produce an extra player while the Raw Input list is empty, failed or short.
+TEST_F(Win32JoystickDiscovery, ConfirmedAliasBeforeRawInput)
+{
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        if (i)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        OpenPathlessPair(false);
+        DWORD now = GetTickCount();
+        PollDiscovery(now, 5);
+        g_Mock.m_PathResults[1] = DI_OK;
+        g_Mock.m_Connected[3] = true;
+        g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+        g_Mock.m_RawListEmpty = i == 0;
+        g_Mock.m_RawQueryFailed = i == 1;
+        g_Mock.m_RawDeviceMask = 1;
+        Rescan(now);
+        PollDiscovery(now, 5);
+        const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+        EXPECT_TRUE(second && second->m_Buttons[1]);
+        EXPECT_EQ(0U, m_Events.m_Connected[2]);
+
+        g_Mock.m_RawListEmpty = g_Mock.m_RawQueryFailed = false;
+        g_Mock.m_RawDeviceMask = 0;
+        PollDiscovery(now, 5);
+        second = dmPlatform::GetWin32JoystickPacket(1);
+        EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[1]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+        EXPECT_EQ(1U, m_Events.m_Disconnected[1]);
+        EXPECT_EQ(0U, m_Events.m_Connected[2]);
+    }
+}
+
+// A confirmed alias can hand over its player slot even if the Raw Input list then fails.
+TEST_F(Win32JoystickDiscovery, LateAliasDuringRawFailure)
+{
+    OpenPathlessPair(false);
+    DWORD now = GetTickCount();
+    StartLateUser(now);
+    // A lost sample does not free the attached controller's player slot.
+    g_Mock.m_DirectRead = DIERR_GENERIC;
+    PollDiscovery(now, 1);
+    g_Mock.m_DirectRead = DI_OK;
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
+
+    g_Mock.m_PathResults[1] = DI_OK;
+    g_Mock.m_RawQueryFailed = true;
+    PollDiscovery(now, 1);
+    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[1]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[1]);
+    EXPECT_EQ(2U, m_Events.m_Connected[1]);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
+}
+
+void Win32JoystickDiscovery::CheckLateThirdController(bool partial_list)
+{
+    OpenPathlessPair(false);
+    g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_028E#B";
+    g_Mock.m_DirectStates[1].rgbButtons[1] = 0;
+    g_Mock.m_RawListEmpty = false;
+    g_Mock.m_RawDeviceMask = partial_list ? 5 : 7;
+    g_Mock.m_DirectPaths[2] = L"HID#VID_045E&PID_028E&IG_00#C";
+    g_Mock.m_Connected[3] = true;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    DWORD now = GetTickCount();
+    PollDiscovery(now, 1);
+    if (partial_list)
+    {
+        // Raw Input omits B. The next DirectInput list identifies C separately.
+        EXPECT_EQ(0U, m_Events.m_Connected[2]);
+        g_Mock.m_DirectDeviceCount = 3;
+        Rescan(now);
+        PollDiscovery(now, 5);
+    }
+
+    const dmPlatform::Win32JoystickPacket* third = dmPlatform::GetWin32JoystickPacket(2);
+    EXPECT_TRUE(third && third->m_IsXInput && third->m_Buttons[1]);
+    EXPECT_EQ(1U, m_Events.m_Connected[2]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+}
+
+// Raw Input accounts for both pathless pads and a third XInput player.
+TEST_F(Win32JoystickDiscovery, LateThirdControllerOfSameModel)
+{
+    CheckLateThirdController(false);
+}
+
+// A distinct IG_ path can identify the third player even when Raw Input omits one pad.
+TEST_F(Win32JoystickDiscovery, LateThirdControllerWithPartialList)
+{
+    CheckLateThirdController(true);
+}
+
+// An unidentified user can temporarily claim C's path. Once its ID arrives, both players must be available.
+TEST_F(Win32JoystickDiscovery, LateThirdControllerWithUnrelatedUser)
+{
+    OpenPathlessPair(false);
+    g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_028E#B";
+    g_Mock.m_DirectPaths[2] = L"HID#VID_045E&PID_028E&IG_00#C";
+    g_Mock.m_RawDeviceMask = (1U << 0) | (1U << 2);
+    g_Mock.m_RawListEmpty = false;
+    g_Mock.m_Connected[3] = true;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_X;
+    DWORD now = GetTickCount();
+    PollDiscovery(now, 1);
+    ASSERT_EQ(0U, m_Events.m_Connected[2]);
+
+    g_Mock.m_DirectDeviceCount = 3;
+    g_Mock.m_Connected[0] = true;
+    g_Mock.m_State[0].Gamepad.wButtons = XINPUT_GAMEPAD_Y;
+    g_Mock.m_XInputProduct[0] = 0;
+    Rescan(now);
+    g_Mock.m_XInputProduct[0] = 0x02fd;
+    PollDiscovery(now, 5);
+    const dmPlatform::Win32JoystickPacket* other = dmPlatform::GetWin32JoystickPacket(2);
+    const dmPlatform::Win32JoystickPacket* third = dmPlatform::GetWin32JoystickPacket(3);
+    EXPECT_TRUE(other && other->m_IsXInput && other->m_Buttons[3]);
+    EXPECT_TRUE(third && third->m_IsXInput && third->m_Buttons[2]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
 }
 
 // A controller opened before Raw Input was ready must yield its slot when its same-model neighbor is DirectInput.
@@ -2186,21 +3284,48 @@ TEST_F(Win32JoystickDiscovery, RecheckUnsupportedHidPath)
     g_Mock.m_DirectPaths[0] = L"HID#VID_045E&PID_028E&IG_00#A";
     g_Mock.m_Connected[3] = true;
     g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
-    Rescan(100);
-    Rescan(200);
-    unsigned active = 0;
-    for (unsigned i = 0; i < 2; ++i)
+    for (unsigned i = 1; i <= 2; ++i)
     {
-        const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(i);
-        if (packet)
-        {
-            ++active;
-            EXPECT_TRUE(packet->m_IsXInput && packet->m_Buttons[1]);
-        }
+        Rescan(i * 100);
+        const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
+        EXPECT_TRUE(packet && packet->m_IsXInput && packet->m_Buttons[1]);
+        EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(1));
     }
 
-    EXPECT_EQ(1U, active);
     EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Connected[1]);
+}
+
+// An interface with no product ID must not take another device's identified XInput user.
+TEST_F(Win32JoystickDiscovery, PreferIdentifiedHandoff)
+{
+    g_Mock.m_DirectButtonCount = 2;
+    Open();
+    DWORD now = GetTickCount();
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectDeviceCount = 2;
+    g_Mock.m_DirectStates[1].rgbButtons[1] = 0x80;
+    Rescan(now);
+    EXPECT_EQ(1U, m_Events.m_Connected[1]);
+
+    g_Mock.m_DirectPaths[0] = L"HID#VID_045E&PID_02FD&IG_00#A";
+    g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_028E&IG_00#B";
+    g_Mock.m_Connected[3] = true;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+    Rescan(now);
+    PollDiscovery(now, 5);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(1U, m_Events.m_Disconnected[1]);
+
+    g_Mock.m_Connected[1] = true;
+    g_Mock.m_XInputProduct[1] = 0x02fd;
+    g_Mock.m_State[1].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    PollDiscovery(now, 5);
+    const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
+    const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+    EXPECT_TRUE(first && first->m_IsXInput && first->m_Buttons[0]);
+    EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[1]);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
 }
 
 // When two identical pads start in opposite orders, the first usable user must keep its slot and controls.
@@ -2498,15 +3623,22 @@ TEST_F(Win32JoystickDiscovery, StopRetryOnPersistentFilterError)
     g_Mock.m_DirectDeviceCount = 1;
     g_Mock.m_FilterLookupFailed = true;
     Rescan(100);
-    dmPlatform::Win32PollJoysticks(true, 3100);
-    dmPlatform::Win32PollJoysticks(true, 6100);
-    dmPlatform::Win32PollJoysticks(true, 9100);
+    DWORD now = 100;
+    PollDiscovery(now, 2);
     EXPECT_EQ(3U, g_Mock.m_CreateAttempts);
-    EXPECT_EQ(3U, g_Mock.m_DirectReleases);
+    const uint32_t scans = g_Mock.m_DirectEnumerations;
+    PollDiscovery(now, 5);
+    EXPECT_EQ(scans, g_Mock.m_DirectEnumerations);
+    EXPECT_EQ(g_Mock.m_CreateAttempts, g_Mock.m_DirectReleases);
     EXPECT_EQ(0U, m_Events.m_Connected[0]);
 
+    // The filter service can recover without a new device notification.
     g_Mock.m_FilterLookupFailed = false;
-    Rescan(9200);
+    PollDiscovery(now, 1);
+    const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(0);
+    EXPECT_TRUE(packet && !packet->m_IsXInput && packet->m_Buttons[0]);
+    PollDiscovery(now, 5);
+    EXPECT_EQ(scans + 1, g_Mock.m_DirectEnumerations);
     EXPECT_EQ(1U, m_Events.m_Connected[0]);
 }
 
@@ -2817,6 +3949,41 @@ TEST_F(Win32JoystickDiscovery, SlowDirectInputStartup)
     EXPECT_EQ(scans, g_Mock.m_DirectEnumerations);
 }
 
+static HRESULT STDMETHODCALLTYPE FailFirstDeviceSetup(IDirectInputDevice8W* device, LPCDIDATAFORMAT)
+{
+    return device == &g_Mock.m_DirectDevices[0] ? DIERR_GENERIC : DI_OK;
+}
+
+// Creating a DirectInput handle succeeds, but a persistent setup failure must still exhaust the open retries.
+TEST_F(Win32JoystickDiscovery, StopRetryOnPersistentSetupFailure)
+{
+    g_Mock.m_DeviceVTable.SetDataFormat = FailFirstDeviceSetup;
+    Open();
+    DWORD now = GetTickCount();
+    PollDiscovery(now, 10);
+    EXPECT_EQ(4U, g_Mock.m_CreateAttempts);
+    EXPECT_EQ(g_Mock.m_CreateAttempts, g_Mock.m_DirectReleases);
+    EXPECT_EQ(0U, m_Events.m_Connected[0]);
+}
+
+// A failed setup must leave the last slot available to a working device in the same enumeration.
+TEST_F(Win32JoystickDiscovery, FailedSetupAtCapacity)
+{
+    g_Mock.m_DeviceVTable.SetDataFormat = FailFirstDeviceSetup;
+    g_Mock.m_Connected[3] = true;
+    g_Mock.m_DirectDeviceCount = 16;
+    g_Mock.m_DirectStates[15].rgbButtons[0] = 0x80;
+    Open();
+    const dmPlatform::Win32JoystickPacket* last = dmPlatform::GetWin32JoystickPacket(15);
+    EXPECT_TRUE(last && !last->m_IsXInput && last->m_Buttons[0]);
+    EXPECT_EQ(1U, g_Mock.m_DirectReleases);
+
+    DWORD now = GetTickCount();
+    PollDiscovery(now, 10);
+    EXPECT_EQ(1U, g_Mock.m_DirectEnumerations);
+    EXPECT_EQ(16U, g_Mock.m_CreateAttempts);
+}
+
 // A failed open followed by a real unplug must not keep enumerating every three seconds.
 TEST_F(Win32JoystickDiscovery, StopRetryWhenDeviceIsGone)
 {
@@ -2922,6 +4089,32 @@ TEST_F(Win32JoystickDiscovery, FilterAtCapacity)
     {
         const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(i);
         EXPECT_TRUE(packet && packet->m_IsXInput == (i == 0));
+        EXPECT_EQ(1U, m_Events.m_Connected[i]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[i]);
+    }
+}
+
+// A late alias must not trigger full enumeration on every tick while all slots are occupied.
+TEST_F(Win32JoystickDiscovery, StableDeferredAliasAtCapacity)
+{
+    OpenPathlessPair(false);
+    for (unsigned i = 2; i < 16; ++i)
+    {
+        g_Mock.m_DirectProducts[i] = MAKELONG(0x054c, 0x0ce6);
+    }
+
+    g_Mock.m_DirectDeviceCount = 16;
+    DWORD now = GetTickCount();
+    Rescan(now);
+    PollDiscovery(now, 5);
+    EXPECT_EQ(1U, m_Events.m_Connected[15]);
+    g_Mock.m_RawDeviceMask = 3;
+    StartLateUser(now);
+    const uint32_t scans = g_Mock.m_DirectEnumerations;
+    PollDiscovery(now, 10);
+    EXPECT_EQ(scans, g_Mock.m_DirectEnumerations);
+    for (unsigned i = 0; i < 16; ++i)
+    {
         EXPECT_EQ(1U, m_Events.m_Connected[i]);
         EXPECT_EQ(0U, m_Events.m_Disconnected[i]);
     }

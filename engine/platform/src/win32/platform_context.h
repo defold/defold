@@ -44,13 +44,14 @@ namespace dmPlatform
         IDirectInputDevice8W*   m_Direct;
         GUID                    m_Instance;
         DWORD                   m_User;
-        DWORD                   m_HidProduct;
+        DWORD                   m_HidProduct; // DirectInput model, including the one matched to an XInput user
         Win32DirectControls     m_Controls;
         Win32JoystickPacket     m_Packet;
         char                    m_Name[MAX_PATH * 3 + 1];
         char                    m_Guid[33];
         uint8_t                 m_Connected : 1;
         uint8_t                 m_RetryIdentity : 1;
+        uint8_t                 m_XInputAlias : 2;
         uint8_t                 m_IsHid : 1;
         uint8_t                 m_InterfaceRetries : 2;
         uint8_t                 m_RetriedLookup : 1;
@@ -65,8 +66,8 @@ namespace dmPlatform
 
     struct Win32DeferredInstance
     {
-        GUID m_Guid;
-        bool m_Starting;
+        GUID    m_Guid;
+        uint8_t m_WaitForType : 1;
     };
 
     // A model can still be waiting for a Bluetooth filter with no open DirectInput slots.
@@ -75,6 +76,8 @@ namespace dmPlatform
         DWORD                   m_Product;
         Win32RawInputInterfaces m_Raw;
         uint32_t                m_KnownAliases;
+        uint32_t                m_KnownHidAliases;
+        uint32_t                m_RetiringAliases;
         uint16_t                m_Provisional;
         uint8_t                 m_HasRaw : 1;
         uint8_t                 m_PathPending : 1;
@@ -88,6 +91,7 @@ namespace dmPlatform
         HWND                      m_Listener;
         HDEVNOTIFY                m_Notification;
         DWORD                     m_LastScan;
+        DWORD                     m_DeferredXInputProducts[XUSER_MAX_COUNT];
         Win32DirectInputRetry     m_DirectRetries[16];
         Win32PathlessModel        m_PathlessModels[16];
         Win32DeferredInstance     m_DeferredInstances[16];
