@@ -18,58 +18,54 @@
 #include <jc_test/jc_test.h>
 #include <dmsdk/dlib/memory.hpp>
 
-// Importing dmMemory must keep the C names unambiguous and allow mixed allocation and release.
-TEST(dmMemory, Malloc)
+// C++ can allocate and release aligned blocks directly through the C API.
+TEST(dmMemory, AlignedAlloc)
+{
+    const size_t alignments[] = { 8, 16, 16 * 1024 };
+    for (size_t i = 0; i < sizeof(alignments) / sizeof(alignments[0]); ++i)
+    {
+        void* block = AlignedAlloc(alignments[i], 1024);
+        ASSERT_TRUE(block != 0);
+        ASSERT_EQ(0U, (uintptr_t)block % alignments[i]);
+        AlignedFree(block);
+    }
+
+    ASSERT_TRUE(AlignedAlloc(7, 1024) == 0);
+}
+
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable:4996)
+#endif
+
+// Existing extensions can still check result codes and release through either spelling.
+TEST(dmMemory, DeprecatedAlignedMalloc)
 {
     using namespace dmMemory;
-    uint8_t* bytes = (uint8_t*)dmMemory::Malloc(16);
-    ASSERT_TRUE(bytes != 0);
-    bytes[15] = 42;
-    bytes = (uint8_t*)Realloc(bytes, 32);
-    ASSERT_TRUE(bytes != 0);
-    ASSERT_EQ(42, bytes[15]);
-    dmMemory::Free(bytes);
+    void* block = 0;
+    ASSERT_EQ(RESULT_OK, dmMemory::AlignedMalloc(&block, 16 * 1024, 1024));
+    ASSERT_TRUE(block != 0);
+    ASSERT_EQ(0U, (uintptr_t)block % (16 * 1024));
+    dmMemory::AlignedFree(block);
 
-    bytes = (uint8_t*)Calloc(4, 8);
-    ASSERT_TRUE(bytes != 0);
-    ASSERT_EQ(0, bytes[31]);
-    bytes = (uint8_t*)dmMemory::Realloc(bytes, 64);
-    ASSERT_TRUE(bytes != 0);
-    Free(bytes);
-
-    void* aligned = AlignedAlloc(64, 77);
-    ASSERT_TRUE(aligned != 0);
-    ASSERT_EQ(0U, (uintptr_t)aligned % 64);
-    AlignedFree(aligned);
+    block = 0;
+    ASSERT_EQ(RESULT_INVAL, dmMemory::AlignedMalloc(&block, 7, 1024));
+    AlignedFree(block);
 }
 
-// The original result-returning C++ API must still honor alignments larger than the block.
-TEST(dmMemory, AlignedMalloc)
-{
-    void* dummy = 0;
-    ASSERT_EQ(dmMemory::RESULT_OK, dmMemory::AlignedMalloc(&dummy, 8, 1024));
-    ASSERT_TRUE(dummy != 0);
-    ASSERT_EQ(0U, (uintptr_t)dummy % 8);
-    dmMemory::AlignedFree(dummy);
-    dummy = 0;
-
-    ASSERT_EQ(dmMemory::RESULT_OK, dmMemory::AlignedMalloc(&dummy, 16, 1024));
-    ASSERT_TRUE(dummy != 0);
-    ASSERT_EQ(0U, (uintptr_t)dummy % 16);
-    dmMemory::AlignedFree(dummy);
-    dummy = 0;
-
-    ASSERT_EQ(dmMemory::RESULT_OK, dmMemory::AlignedMalloc(&dummy, 1024 * 16, 1024));
-    ASSERT_TRUE(dummy != 0);
-    ASSERT_EQ(0U, (uintptr_t)dummy % (1024 * 16));
-    dmMemory::AlignedFree(dummy);
-    dummy = 0;
-
-    // Trying to allocate with non-power-of-2 alignment should fail with RESULT_INVAL.
-    ASSERT_EQ(dmMemory::RESULT_INVAL, dmMemory::AlignedMalloc(&dummy, 7, 1024));
-    dmMemory::AlignedFree(dummy);
-    dummy = 0;
-}
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#elif defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 int main(int argc, char **argv)
 {

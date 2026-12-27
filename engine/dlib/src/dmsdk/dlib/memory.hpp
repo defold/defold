@@ -15,10 +15,11 @@
 #ifndef DMSDK_MEMORY_HPP
 #define DMSDK_MEMORY_HPP
 
+#include <dmsdk/dlib/deprecated.h>
 #include <dmsdk/dlib/memory.h>
 
 /*# Memory API documentation
- * Memory allocation functions
+ * Legacy aligned allocation functions. Use AlignedAlloc and AlignedFree from <dmsdk/dlib/memory.h>.
  *
  * @document
  * @name Memory
@@ -28,46 +29,6 @@
 
 namespace dmMemory
 {
-    /*# allocate memory
-     * @name Malloc
-     * @param size [type:size_t] Number of bytes to allocate.
-     * @return ptr [type:void*] Uninitialized storage, or null on failure. Release with dmMemory::Free.
-     */
-    inline void* Malloc(size_t size)
-    {
-        return ::Alloc(size);
-    }
-
-    /*# allocate zeroed memory
-     * @name Calloc
-     * @param count [type:size_t] Number of elements.
-     * @param size [type:size_t] Size of each element in bytes.
-     * @return ptr [type:void*] Zeroed storage, or null on failure. Release with dmMemory::Free.
-     */
-    using ::Calloc;
-
-    /*# resize an allocation
-     * @name Realloc
-     * @param ptr [type:void*] An ordinary allocation, or null to allocate a new block.
-     * @param size [type:size_t] New size in bytes.
-     * @return ptr [type:void*] Resized storage, or null on failure. Release with dmMemory::Free.
-     */
-    using ::Realloc;
-
-    /*# free memory
-     * @name Free
-     * @param ptr [type:void*] A block from Malloc, Calloc or Realloc. Null is allowed.
-     */
-    using ::Free;
-
-    /*# allocate aligned memory
-     * @name AlignedAlloc
-     * @param alignment [type:size_t] Power of two in bytes, at least the size of a pointer.
-     * @param size [type:size_t] Number of bytes to allocate.
-     * @return ptr [type:void*] Aligned storage, or null on failure. Release with dmMemory::AlignedFree.
-     */
-    using ::AlignedAlloc;
-
     /*# aligned memory allocation result
      *
      * Aligned memory allocation result
@@ -87,21 +48,25 @@ namespace dmMemory
 
     /*#
      * Allocate size bytes of uninitialized storage whose alignment is specified by alignment.
+     * @note Deprecated. Use AlignedAlloc(alignment, size) and check the returned pointer for null.
      * @name AlignedMalloc
      * @param memptr [type: void**] Pointer to a void* where the allocated pointer address should be stored.
      * @param alignment [type: uint32_t] The alignment value, which must be an integer power of 2.
      * @param size [type: uint32_t] Size of the requested memory allocation.
      * @return result [type: Result] Returns RESULT_OK on success, RESULT_INVAL if alignment is not a power of 2 and RESULT_NOMEM if out of memory.
      */
+    DM_DEPRECATED("Use AlignedAlloc(alignment, size) and check the returned pointer for null")
     Result AlignedMalloc(void** memptr, unsigned int alignment, unsigned int size);
 
+#if !defined(DM_MEMORY_IMPLEMENTATION)
+    // C linkage keeps unqualified calls unambiguous with 'using namespace dmMemory'.
     /*#
-     * Frees a block from dmMemory::AlignedAlloc or dmMemory::AlignedMalloc.
+     * Frees a block from dmMemory::AlignedMalloc.
+     * @note Deprecated. Use ::AlignedFree(memptr) instead.
      * @name AlignedFree
      * @param memptr [type: void*] A pointer to the aligned block. Null is allowed.
      */
-#if !defined(DM_MEMORY_IMPLEMENTATION)
-    using ::AlignedFree;
+    extern "C" DM_DEPRECATED("Use ::AlignedFree(memptr) instead") void AlignedFree(void* memptr);
 #endif
 }
 

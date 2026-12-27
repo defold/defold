@@ -33,7 +33,9 @@ Use `Alloc`, `Calloc` and `Realloc` with `Free`.
 For aligned storage, pair `AlignedAlloc(alignment, size)`
 with `AlignedFree`. The alignment must be a power of two at least as large
 as `sizeof(void*)`. Resizing a block preserves the original scope.
-The C++ wrappers in `<dmsdk/dlib/memory.hpp>` use the same allocator.
+The older C++ functions `dmMemory::AlignedMalloc` and `dmMemory::AlignedFree`
+are deprecated. Use `AlignedAlloc` in both languages and check its return
+value for null. Use `::AlignedFree` in C++ if you import the `dmMemory` namespace.
 
 C extensions can include `<dmsdk/dlib/memprofile.h>`. Pair each begin with
 `MemoryScopeEnd` on the same thread, including on early returns.

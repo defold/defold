@@ -44,7 +44,7 @@ HConstant NewConstant(dmhash_t name_hash)
 void DeleteConstant(HConstant constant)
 {
    if (constant->m_AllocatedValues)
-        dmMemory::AlignedFree(constant->m_Values);
+        AlignedFree(constant->m_Values);
     delete constant;
 }
 
@@ -58,13 +58,13 @@ Result SetConstantValues(HConstant constant, dmVMath::Vector4* values, uint32_t 
 {
     if (num_values > constant->m_NumValues)
     {
-        dmVMath::Vector4* newmem = 0;
-        if (dmMemory::RESULT_OK != dmMemory::AlignedMalloc((void**)&newmem, 16,  num_values * sizeof(dmVMath::Vector4)))
+        dmVMath::Vector4* newmem = (dmVMath::Vector4*)AlignedAlloc(16, num_values * sizeof(dmVMath::Vector4));
+        if (!newmem)
         {
             return RESULT_OUT_OF_RESOURCES;
         }
         if (constant->m_AllocatedValues)
-            dmMemory::AlignedFree(constant->m_Values);
+            AlignedFree(constant->m_Values);
         constant->m_Values = newmem;
     }
 
@@ -78,7 +78,7 @@ Result SetConstantValues(HConstant constant, dmVMath::Vector4* values, uint32_t 
 Result SetConstantValuesRef(HConstant constant, dmVMath::Vector4* values, uint32_t num_values)
 {
    if (constant->m_AllocatedValues)
-        dmMemory::AlignedFree(constant->m_Values);
+        AlignedFree(constant->m_Values);
 
     constant->m_AllocatedValues = 0;
     constant->m_NumValues = num_values;

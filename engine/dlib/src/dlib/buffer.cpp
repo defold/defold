@@ -120,7 +120,7 @@ namespace dmBuffer
         FreeMetadata(b);
         b->m_MetaDataArray.~dmArray(); // b->m_MetaDataArray was initialized with "placement new" operator. We have to destroy it manually
 
-        dmMemory::AlignedFree(b);
+        AlignedFree(b);
     }
 
     /////////////////////////////////////////////////////////////////
@@ -347,18 +347,16 @@ namespace dmBuffer
         }
 
         // Allocate buffer to fit Buffer-struct, Stream-array and buffer data
-        void* data_block = 0x0;
-        dmMemory::Result r = dmMemory::AlignedMalloc((void**)&data_block, ADDR_ALIGNMENT, buffer_size);
-        if (r != dmMemory::RESULT_OK) {
+        Buffer* buffer = (Buffer*)AlignedAlloc(ADDR_ALIGNMENT, buffer_size);
+        if (!buffer)
+        {
             return RESULT_ALLOCATION_ERROR;
         }
 
-        // Get buffer from data block start
-        Buffer* buffer = (Buffer*)data_block;
         buffer->m_Count = count;
         buffer->m_NumStreams = streams_decl_count;
-        buffer->m_Streams = (Buffer::Stream*)((uintptr_t)data_block + sizeof(Buffer));
-        buffer->m_Data = (void*)((uintptr_t)data_block + header_size);
+        buffer->m_Streams = (Buffer::Stream*)((uintptr_t)buffer + sizeof(Buffer));
+        buffer->m_Data = (void*)((uintptr_t)buffer + header_size);
         buffer->m_Stride = struct_size;
         buffer->m_ContentVersion = 0;
         new (&buffer->m_MetaDataArray) dmArray<Buffer::MetaData*>();

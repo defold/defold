@@ -55,7 +55,7 @@
             #include <emscripten/heap.h>
         #endif
     #else
-        // Track C++ new/delete and explicit dmMemory calls. Direct libc calls bypass these hooks.
+        // Track C++ new/delete and explicit SDK allocations. Direct libc calls bypass these hooks.
         #define DM_MEMPROFILE_PORTABLE
     #endif
     #if defined(DM_MEMPROFILE_INTERPOSE) || defined(__APPLE__)

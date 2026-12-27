@@ -79,7 +79,7 @@ void AlignedFree(void* ptr);
 #if defined(__cplusplus)
 }
 
-// Keep existing C++ clients of dmMemory::AlignedMalloc and AlignedFree source compatible.
+// Keep the legacy aligned allocation API available to C++ clients of this header.
 #include <dmsdk/dlib/memory.hpp>
 #endif
 
