@@ -16,7 +16,7 @@
 #include <stdlib.h> // qsort
 #include <string.h>
 
-#include <dmsdk/dlib/memprofile.hpp>
+#include <dlib/memprofile.h>
 #include <dlib/array.h>
 #include <dlib/log.h>
 #include <dlib/math.h>

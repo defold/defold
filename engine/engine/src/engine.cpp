@@ -42,7 +42,7 @@
 #include <dlib/http/http_client.h>
 #include <dlib/log.h>
 #include <dlib/math.h>
-#include <dmsdk/dlib/memprofile.hpp>
+#include <dlib/memprofile.h>
 #include <dlib/path.h>
 #include <dlib/profile.h>
 #include <dlib/socket.h>

@@ -17,7 +17,7 @@
 #include <string.h>
 #include <errno.h>
 #include "dstrings.h"
-#include <dmsdk/dlib/memprofile.hpp>
+#include "memprofile.h"
 #include <dlib/http/http_cache.h>
 #include "log.h"
 #include "sys.h"

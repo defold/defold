@@ -24,7 +24,7 @@
 
 #include <glfw/glfw3.h>
 
-#include <dmsdk/dlib/memprofile.hpp>
+#include <dlib/memprofile.h>
 #include <dlib/platform.h>
 #include <dlib/array.h>
 #include <dlib/log.h>

@@ -12,7 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include <dmsdk/dlib/memprofile.hpp>
+#include <dlib/memprofile.h>
 #include <dlib/array.h>
 #include <dlib/log.h>
 

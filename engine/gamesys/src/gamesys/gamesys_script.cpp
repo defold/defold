@@ -14,7 +14,7 @@
 
 #include "gamesys.h"
 
-#include <dmsdk/dlib/memprofile.hpp>
+#include <dlib/memprofile.h>
 #include <dlib/log.h>
 #include <dlib/dstrings.h>
 #include <physics/physics.h>

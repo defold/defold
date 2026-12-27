@@ -21,7 +21,7 @@
 #include "array.h"
 #include "condition_variable.h"
 #include "dstrings.h"
-#include <dmsdk/dlib/memprofile.hpp>
+#include "memprofile.h"
 #include <dlib/mutex.h>
 #include <dlib/static_assert.h>
 #include <dlib/spinlock.h>

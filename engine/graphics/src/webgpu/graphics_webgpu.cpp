@@ -15,7 +15,7 @@
 #include <string.h>
 #include <assert.h>
 #include <dmsdk/dlib/vmath.h>
-#include <dmsdk/dlib/memprofile.hpp>
+#include <dlib/memprofile.h>
 
 #include <dlib/array.h>
 #include <dlib/dstrings.h>

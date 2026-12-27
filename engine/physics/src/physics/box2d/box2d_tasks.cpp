@@ -22,7 +22,7 @@
 #include <dlib/condition_variable.h>
 #include <dlib/dstrings.h>
 #include <dlib/mutex.h>
-#include <dmsdk/dlib/memprofile.hpp>
+#include <dlib/memprofile.h>
 #include <dlib/time.h>
 
 namespace dmPhysics

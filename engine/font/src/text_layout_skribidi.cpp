@@ -24,7 +24,7 @@
 #include <dlib/utf8.h>
 #include <dmsdk/dlib/hash.h>
 #include <dmsdk/dlib/hashtable.h>
-#include <dmsdk/dlib/memprofile.hpp>
+#include <dlib/memprofile.h>
 
 #include "font.h"
 #include "fontcollection.h"

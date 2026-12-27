@@ -19,7 +19,7 @@
 #include <dlib/dalloca.h>
 #include <dlib/log.h>
 #include <dlib/memory.h>
-#include <dmsdk/dlib/memprofile.hpp>
+#include "memprofile.h"
 #include <dlib/math.h>
 #include <dmsdk/dlib/vmath.h>
 #include <dlib/array.h>

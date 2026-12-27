@@ -14,7 +14,7 @@
 
 #include <stdlib.h>
 #include <dmsdk/extension/extension.hpp>
-#include <dmsdk/dlib/memprofile.hpp>
+#include <dmsdk/dlib/memprofile.h>
 #include "test_extension.h"
 
 extern "C"
@@ -93,9 +93,10 @@ static dmExtension::Result UpdateTest(dmExtension::Params* params)
     if (!dmExtension::ParamsGetFloat(params, dmExtension::PARAM_DT, &g_TestUpdateDT))
         return dmExtension::RESULT_INIT_ERROR;
 
-    DM_MEMORY_SCOPE("Update");
+    HMemoryScope previous = MemoryScopeBegin("Update");
     g_TestUpdateScope = MemoryScopeGetCurrent();
     g_TestUpdateCount++;
+    MemoryScopeEnd(previous);
     return dmExtension::RESULT_OK;
 }
 

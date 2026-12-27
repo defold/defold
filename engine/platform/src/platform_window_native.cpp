@@ -17,7 +17,7 @@
 
 #include "native/native.h"
 
-#include <dmsdk/dlib/memprofile.hpp>
+#include <dlib/memprofile.h>
 #include <dlib/platform.h>
 #include <dlib/log.h>
 #include <dlib/array.h>

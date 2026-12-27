@@ -16,7 +16,7 @@
 #include <stdio.h> // printf
 #include <new>
 
-#include <dmsdk/dlib/memprofile.hpp>
+#include "memprofile.h"
 #include <dlib/thread.h> // We want the defines DM_HAS_THREADS
 
 #include <dmsdk/dlib/dstrings.h>

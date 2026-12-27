@@ -14,7 +14,7 @@
 
 #include <string.h>
 
-#include <dmsdk/dlib/memprofile.hpp>
+#include <dlib/memprofile.h>
 #include <dlib/hashtable.h>
 #include <dlib/dstrings.h>
 

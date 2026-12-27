@@ -20,7 +20,7 @@
 #include "physics.h"
 #include "physics_private.h"
 #include <dlib/log.h>
-#include <dmsdk/dlib/memprofile.hpp>
+#include <dlib/memprofile.h>
 #include <dlib/array.h>
 #include <dlib/profile.h>
 #include <dlib/transform.h>
