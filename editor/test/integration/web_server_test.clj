@@ -490,7 +490,6 @@
             ;; Bob and the browser share the console until the next launch.
             (testing "Only the active HTML5 launch can post to the console"
               (let [prefs (test-util/make-test-prefs)
-                    editor-log-url (str url "/console/html5")
                     options (bob/build-html5-bob-options project prefs)
                     editor-log-token (:editor-log-token options)
                     bob-output (.getBytes "Bob output\n" StandardCharsets/UTF_8)
@@ -498,7 +497,7 @@
                     post!
                     (fn post! [token body]
                       (:status
-                        @(http/request editor-log-url
+                        @(http/request (str url "/console")
                                        :method "POST"
                                        :headers (when token {"x-defold-log-token" token})
                                        :body body)))]

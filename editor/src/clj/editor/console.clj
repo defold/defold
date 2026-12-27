@@ -906,7 +906,7 @@
             (finally
               (swap! pending-atom update :stream-subscribers disj subscriber))))))))
 
-(defn- post-html5-log! [{:keys [headers ^InputStream body]}]
+(defn- post-logs! [{:keys [headers ^InputStream body]}]
   (let [token (get headers "x-defold-log-token")]
     (if-not (and (string? token) (current-stream? token))
       http-server/forbidden
@@ -924,7 +924,8 @@
   (let [console-node (g/node-value console-view :resource-node)]
     (assert (g/node-instance? ConsoleNode console-node))
     {"/console"
-     {"GET" (with-meta
+     {"POST" post-logs!
+      "GET" (with-meta
               (bound-fn [_]
                 (g/node-value console-node :request-response))
               {:openapi
@@ -954,8 +955,6 @@
                                                            :col {:type "integer"}}}
                                          :type {:type "string"
                                                 :description "Region type, e.g. extension-output, extension-error, resource-reference, repeat, eval-expression, eval-result, or eval-error."}}}}}}}}}}}})}
-     "/console/html5"
-     {"POST" post-html5-log!}
      "/console/stream"
      {"GET" (with-meta
               (bound-fn [_]

@@ -1629,7 +1629,7 @@ var Module = {
 function forwardEditorLogs(scope) {
     // Another device can open the same build using the editor's LAN address.
     if (window.location.protocol !== "http:" && window.location.protocol !== "https:") return;
-    const url = window.location.origin + "/console/html5";
+    const url = window.location.origin + "/console";
 
     let pending = "";
     let busy = false;

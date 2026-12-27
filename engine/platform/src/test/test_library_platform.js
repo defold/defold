@@ -453,7 +453,7 @@ async function testLoaderEditorLogOrigin() {
         const { context, load, flush } = setupEditorLogs(origin);
         await load();
         context.Module.print("message");
-        assert.strictEqual((await flush()).url, origin + "/console/html5");
+        assert.strictEqual((await flush()).url, origin + "/console");
     }
 }
 

@@ -122,7 +122,7 @@ public class HTML5BundlerTest {
             for (boolean localLaunch : List.of(true, false)) {
                 project.setOption("local-launch", Boolean.toString(localLaunch));
                 String loader = renderLoader(project, Platform.WasmWeb);
-                assertEquals(localLaunch, loader.contains("/console/html5"));
+                assertEquals(localLaunch, loader.contains("\"/console\""));
                 assertEquals(localLaunch, loader.contains("launch-token"));
                 assertEquals(localLaunch, loader.contains("X-Defold-Log-Token"));
             }
