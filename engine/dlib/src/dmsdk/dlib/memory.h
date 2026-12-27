@@ -23,7 +23,7 @@ extern "C" {
 
 /*# Memory allocation
  * Allocations are attributed to the active memory scope when tracking is enabled.
- * Release ordinary blocks with dmFree and aligned blocks with dmAlignedFree.
+ * Release ordinary blocks with Free and aligned blocks with AlignedFree.
  *
  * @document
  * @name Memory
@@ -31,50 +31,50 @@ extern "C" {
  */
 
 /*# allocate memory
- * @name dmAlloc
+ * @name Alloc
  * @param size [type:size_t] Number of bytes to allocate.
  * @return ptr [type:void*] Uninitialized storage, or null on failure.
  */
-void* dmAlloc(size_t size);
+void* Alloc(size_t size);
 
 /*# allocate zeroed memory
- * @name dmCalloc
+ * @name Calloc
  * @param count [type:size_t] Number of elements.
  * @param size [type:size_t] Size of each element in bytes.
  * @return ptr [type:void*] Zeroed storage, or null on overflow or allocation failure.
  */
-void* dmCalloc(size_t count, size_t size);
+void* Calloc(size_t count, size_t size);
 
 /*# resize an allocation
  * The allocation keeps its original memory scope even if it moves.
  * A failed resize to a nonzero size leaves the original block valid.
- * @name dmRealloc
- * @param ptr [type:void*] A block from dmAlloc, dmCalloc or dmRealloc, or null to allocate a new block.
- * @param size [type:size_t] New size in bytes. Use dmFree to release the block.
+ * @name Realloc
+ * @param ptr [type:void*] A block from Alloc, Calloc or Realloc, or null to allocate a new block.
+ * @param size [type:size_t] New size in bytes. Use Free to release the block.
  * @return ptr [type:void*] Resized storage, or null on failure.
  */
-void* dmRealloc(void* ptr, size_t size);
+void* Realloc(void* ptr, size_t size);
 
 /*# free memory
- * @name dmFree
- * @param ptr [type:void*] A block from dmAlloc, dmCalloc or dmRealloc. Null is allowed.
+ * @name Free
+ * @param ptr [type:void*] A block from Alloc, Calloc or Realloc. Null is allowed.
  */
-void dmFree(void* ptr);
+void Free(void* ptr);
 
 /*# allocate aligned memory
- * Release the returned block with dmAlignedFree.
- * @name dmAlignedAlloc
+ * Release the returned block with AlignedFree.
+ * @name AlignedAlloc
  * @param alignment [type:size_t] Power of two in bytes, at least the size of a pointer.
  * @param size [type:size_t] Number of bytes to allocate.
  * @return ptr [type:void*] Aligned storage, or null on failure.
  */
-void* dmAlignedAlloc(size_t alignment, size_t size);
+void* AlignedAlloc(size_t alignment, size_t size);
 
 /*# free aligned memory
- * @name dmAlignedFree
- * @param ptr [type:void*] A block from dmAlignedAlloc. Null is allowed.
+ * @name AlignedFree
+ * @param ptr [type:void*] A block from AlignedAlloc. Null is allowed.
  */
-void dmAlignedFree(void* ptr);
+void AlignedFree(void* ptr);
 
 #if defined(__cplusplus)
 }

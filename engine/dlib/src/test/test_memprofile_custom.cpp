@@ -25,7 +25,7 @@ static unsigned int g_Frees;
 
 void* operator new(size_t size)
 {
-    void* ptr = dmAlloc(size ? size : 1);
+    void* ptr = Alloc(size ? size : 1);
     if (!ptr)
     {
         abort();
@@ -38,7 +38,7 @@ void* operator new(size_t size)
 void operator delete(void* ptr) throw()
 {
     ++g_Frees;
-    dmFree(ptr);
+    Free(ptr);
 }
 
 // An extension replacing scalar new/delete must own the array and nothrow forms as well.

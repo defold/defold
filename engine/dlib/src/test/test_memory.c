@@ -32,39 +32,39 @@ TEST(dmMemoryC, ScopeCacheAtomics)
 // Compile the SDK header as C and verify ordinary allocations, zeroing and growth.
 TEST(dmMemoryC, OrdinaryBlocks)
 {
-    uint8_t* bytes = dmAlloc(16);
+    uint8_t* bytes = Alloc(16);
     ASSERT_TRUE(bytes != 0);
     bytes[15] = 123;
-    bytes = dmRealloc(bytes, 32);
+    bytes = Realloc(bytes, 32);
     ASSERT_TRUE(bytes != 0);
     ASSERT_EQ(123, bytes[15]);
-    dmFree(bytes);
+    Free(bytes);
 
-    bytes = dmCalloc(4, 8);
+    bytes = Calloc(4, 8);
     ASSERT_TRUE(bytes != 0);
     for (size_t i = 0; i < 32; ++i)
     {
         ASSERT_EQ(0, bytes[i]);
     }
 
-    dmFree(bytes);
+    Free(bytes);
 
-    bytes = dmRealloc(0, 64);
+    bytes = Realloc(0, 64);
     ASSERT_TRUE(bytes != 0);
-    dmFree(bytes);
-    dmFree(0);
+    Free(bytes);
+    Free(0);
 }
 
 // Aligned blocks have a separate release function on platforms with a distinct aligned heap.
 TEST(dmMemoryC, AlignedBlocks)
 {
-    void* ptr = dmAlignedAlloc(64, 77);
+    void* ptr = AlignedAlloc(64, 77);
     ASSERT_TRUE(ptr != 0);
     ASSERT_EQ(0U, (uintptr_t)ptr % 64);
-    dmAlignedFree(ptr);
-    dmAlignedFree(0);
-    ASSERT_TRUE(dmAlignedAlloc(0, 64) == 0);
-    ASSERT_TRUE(dmAlignedAlloc(24, 64) == 0);
+    AlignedFree(ptr);
+    AlignedFree(0);
+    ASSERT_TRUE(AlignedAlloc(0, 64) == 0);
+    ASSERT_TRUE(AlignedAlloc(24, 64) == 0);
 }
 
 int main(int argc, char** argv)

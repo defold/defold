@@ -35,7 +35,7 @@ namespace dmMemory
      */
     inline void* Malloc(size_t size)
     {
-        return dmAlloc(size);
+        return ::Alloc(size);
     }
 
     /*# allocate zeroed memory
@@ -44,10 +44,7 @@ namespace dmMemory
      * @param size [type:size_t] Size of each element in bytes.
      * @return ptr [type:void*] Zeroed storage, or null on failure. Release with dmMemory::Free.
      */
-    inline void* Calloc(size_t count, size_t size)
-    {
-        return dmCalloc(count, size);
-    }
+    using ::Calloc;
 
     /*# resize an allocation
      * @name Realloc
@@ -55,19 +52,13 @@ namespace dmMemory
      * @param size [type:size_t] New size in bytes.
      * @return ptr [type:void*] Resized storage, or null on failure. Release with dmMemory::Free.
      */
-    inline void* Realloc(void* ptr, size_t size)
-    {
-        return dmRealloc(ptr, size);
-    }
+    using ::Realloc;
 
     /*# free memory
      * @name Free
      * @param ptr [type:void*] A block from Malloc, Calloc or Realloc. Null is allowed.
      */
-    inline void Free(void* ptr)
-    {
-        dmFree(ptr);
-    }
+    using ::Free;
 
     /*# allocate aligned memory
      * @name AlignedAlloc
@@ -75,10 +66,7 @@ namespace dmMemory
      * @param size [type:size_t] Number of bytes to allocate.
      * @return ptr [type:void*] Aligned storage, or null on failure. Release with dmMemory::AlignedFree.
      */
-    inline void* AlignedAlloc(size_t alignment, size_t size)
-    {
-        return dmAlignedAlloc(alignment, size);
-    }
+    using ::AlignedAlloc;
 
     /*# aligned memory allocation result
      *
@@ -112,7 +100,9 @@ namespace dmMemory
      * @name AlignedFree
      * @param memptr [type: void*] A pointer to the aligned block. Null is allowed.
      */
-    void AlignedFree(void* memptr);
+#if !defined(DM_MEMORY_IMPLEMENTATION)
+    using ::AlignedFree;
+#endif
 }
 
 #endif // DMSDK_MEMORY_HPP

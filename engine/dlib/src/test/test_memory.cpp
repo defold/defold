@@ -18,28 +18,29 @@
 #include <jc_test/jc_test.h>
 #include <dmsdk/dlib/memory.hpp>
 
-// The C and C++ entry points share ownership and preserve bytes when resizing a block.
+// Importing dmMemory must keep the C names unambiguous and allow mixed allocation and release.
 TEST(dmMemory, Malloc)
 {
+    using namespace dmMemory;
     uint8_t* bytes = (uint8_t*)dmMemory::Malloc(16);
     ASSERT_TRUE(bytes != 0);
     bytes[15] = 42;
-    bytes = (uint8_t*)dmRealloc(bytes, 32);
+    bytes = (uint8_t*)Realloc(bytes, 32);
     ASSERT_TRUE(bytes != 0);
     ASSERT_EQ(42, bytes[15]);
     dmMemory::Free(bytes);
 
-    bytes = (uint8_t*)dmMemory::Calloc(4, 8);
+    bytes = (uint8_t*)Calloc(4, 8);
     ASSERT_TRUE(bytes != 0);
     ASSERT_EQ(0, bytes[31]);
     bytes = (uint8_t*)dmMemory::Realloc(bytes, 64);
     ASSERT_TRUE(bytes != 0);
-    dmFree(bytes);
+    Free(bytes);
 
-    void* aligned = dmMemory::AlignedAlloc(64, 77);
+    void* aligned = AlignedAlloc(64, 77);
     ASSERT_TRUE(aligned != 0);
     ASSERT_EQ(0U, (uintptr_t)aligned % 64);
-    dmMemory::AlignedFree(aligned);
+    AlignedFree(aligned);
 }
 
 // The original result-returning C++ API must still honor alignments larger than the block.

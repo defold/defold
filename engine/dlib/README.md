@@ -29,9 +29,9 @@ exclude the profiler from the whole game. The project setting only controls
 collection at runtime.
 
 For portable heap tracking in C and C++, include `<dmsdk/dlib/memory.h>`.
-Use `dmAlloc`, `dmCalloc` and `dmRealloc` with `dmFree`.
-For aligned storage, pair `dmAlignedAlloc(alignment, size)`
-with `dmAlignedFree`. The alignment must be a power of two at least as large
+Use `Alloc`, `Calloc` and `Realloc` with `Free`.
+For aligned storage, pair `AlignedAlloc(alignment, size)`
+with `AlignedFree`. The alignment must be a power of two at least as large
 as `sizeof(void*)`. Resizing a block preserves the original scope.
 The C++ wrappers in `<dmsdk/dlib/memory.hpp>` use the same allocator.
 
@@ -40,13 +40,13 @@ C extensions can include `<dmsdk/dlib/memprofile.h>`. Pair each begin with
 
 ```c
 HMemoryScope previous = MemoryScopeBegin("Decoder");
-void* pixels = dmAlloc(size);
+void* pixels = Alloc(size);
 if (pixels)
 {
     DecodeImage(data, pixels);
 }
 MemoryScopeEnd(previous);
-dmFree(pixels);
+Free(pixels);
 ```
 
 C++ extensions can include `<dmsdk/dlib/memprofile.hpp>` or `<dmsdk/sdk.h>`.

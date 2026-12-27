@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#define DM_MEMORY_IMPLEMENTATION
 #include "memory.h"
 #include <stdlib.h>
 #include <errno.h>
@@ -19,12 +20,12 @@
 #include <malloc.h>
 #endif
 
-void* dmAlloc(size_t size)
+void* Alloc(size_t size)
 {
     return dmMemory::RecordAllocation(malloc(size), size);
 }
 
-void* dmCalloc(size_t count, size_t size)
+void* Calloc(size_t count, size_t size)
 {
     void* ptr = calloc(count, size);
     return ptr ? dmMemory::RecordAllocation(ptr, count * size) : 0;
@@ -35,12 +36,12 @@ static void* NativeRealloc(void*, void* ptr, size_t size)
     return realloc(ptr, size);
 }
 
-void* dmRealloc(void* ptr, size_t size)
+void* Realloc(void* ptr, size_t size)
 {
     return dmMemory::ReallocWithCallback(ptr, size, NativeRealloc, 0);
 }
 
-void dmFree(void* ptr)
+void Free(void* ptr)
 {
     dmMemory::RecordFree(ptr);
     free(ptr);
@@ -76,7 +77,7 @@ static dmMemory::Result AllocateAligned(void** memptr, size_t alignment, size_t 
     return dmMemory::RESULT_OK;
 }
 
-void* dmAlignedAlloc(size_t alignment, size_t size)
+void* AlignedAlloc(size_t alignment, size_t size)
 {
     void* ptr = 0;
     if (alignment < sizeof(void*) || AllocateAligned(&ptr, alignment, size) != dmMemory::RESULT_OK)
@@ -87,7 +88,7 @@ void* dmAlignedAlloc(size_t alignment, size_t size)
     return ptr;
 }
 
-void dmAlignedFree(void* ptr)
+void AlignedFree(void* ptr)
 {
     dmMemory::RecordFree(ptr);
 #if defined(_MSC_VER)
@@ -104,8 +105,9 @@ namespace dmMemory
         return AllocateAligned(memptr, alignment, size);
     }
 
+    // Keep the original C++ symbol for extensions compiled with an older SDK.
     void AlignedFree(void* memptr)
     {
-        dmAlignedFree(memptr);
+        ::AlignedFree(memptr);
     }
 }
