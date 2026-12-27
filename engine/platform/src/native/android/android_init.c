@@ -68,7 +68,8 @@ static int g_accelerometerEnabled = 0;
 static uint32_t g_accelerometerFrequency = 1000000/60;
 static NativeTouch* g_MouseEmulationTouch = 0;
 uint32_t g_EventLock = 0;
-int g_AppCommands[MAX_APP_COMMANDS];
+int* g_AppCommands = 0;
+int g_MaxAppCommands = 0;
 int g_NumAppCommands = 0;
 struct InputEvent* g_AppInputEvents = 0;
 int g_MaxAppInputEvents = 0;
@@ -466,22 +467,49 @@ void dmNativeAndroidDispatchCommand(struct android_app* app, int32_t cmd) {
 
 void dmNativeAndroidHandleCommand(struct android_app* app, int32_t cmd)
 {
-    spinlock_lock(&g_EventLock);
-
-    if (g_NumAppCommands < MAX_APP_COMMANDS)
+    for (;;)
     {
-        // this is handled on the current thread (looper_main)
-        dmNativeAndroidDispatchCommand(app, cmd);
+        spinlock_lock(&g_EventLock);
+        if (g_NumAppCommands < g_MaxAppCommands)
+        {
+            // Handle the looper state and queue its engine-thread event together.
+            dmNativeAndroidDispatchCommand(app, cmd);
+            g_AppCommands[g_NumAppCommands++] = cmd;
+            spinlock_unlock(&g_EventLock);
+            return;
+        }
 
-        // This will let the engine thread know (engine_main)
-        g_AppCommands[g_NumAppCommands++] = cmd;
-    }
-    else
-    {
-        LOGE("dmNativeAndroidHandleCommand: max num app commands per frame reached");
-    }
+        int new_capacity = g_MaxAppCommands > 0 ? g_MaxAppCommands * 2 : APP_COMMANDS_INITIAL_CAPACITY;
+        spinlock_unlock(&g_EventLock);
 
-    spinlock_unlock(&g_EventLock);
+        // Slow bootstrap loading can queue several window lifecycles. Grow outside
+        // the lock so neither the looper nor the engine drops a replacement window.
+        int* new_commands = (int*) malloc(new_capacity * sizeof(int));
+        if (new_commands == 0)
+        {
+            LOGE("Failed to allocate %d Android app commands", new_capacity);
+            return;
+        }
+
+        int* old_commands = 0;
+        spinlock_lock(&g_EventLock);
+        if (g_MaxAppCommands < new_capacity)
+        {
+            if (g_NumAppCommands > 0)
+            {
+                memcpy(new_commands, g_AppCommands, g_NumAppCommands * sizeof(int));
+            }
+
+            old_commands = g_AppCommands;
+            g_AppCommands = new_commands;
+            g_MaxAppCommands = new_capacity;
+            new_commands = 0;
+        }
+
+        spinlock_unlock(&g_EventLock);
+        free(old_commands);
+        free(new_commands);
+    }
 }
 
 static NativeTouch* touchById(void *ref)

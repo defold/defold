@@ -18,6 +18,9 @@
 
 #include <graphics/graphics.h>
 #include <platform/window.hpp>
+#if defined(__ANDROID__)
+#include <platform/platform_window_android.h>
+#endif
 #include "engine_private.h"
 #include "graphics_adapter.h"
 
@@ -131,6 +134,11 @@ struct EngineGraphicsTest : jc_test_base_class
         g_ActiveTest = this;
         m_Context = 0;
         m_WindowOpen = false;
+#if defined(__ANDROID__)
+        m_Surface = EGL_NO_SURFACE;
+        m_PollCount = 0;
+        m_CloseOnPoll = false;
+#endif
         memset(m_Adapters, 0, sizeof(m_Adapters));
         m_Adapters[VULKAN].m_Supported = true;
         m_Adapters[OPENGL].m_Supported = true;
@@ -194,6 +202,11 @@ struct EngineGraphicsTest : jc_test_base_class
 
     AdapterState              m_Adapters[ADAPTER_COUNT];
     AdapterIndex              m_AttemptedAdapters[ADAPTER_COUNT];
+#if defined(__ANDROID__)
+    EGLSurface                m_Surface;
+    int                       m_PollCount;
+    bool                      m_CloseOnPoll;
+#endif
     bool                      m_WindowOpen;
     int                       m_WindowAttempts;
     int                       m_ContextAttempts;
@@ -240,13 +253,45 @@ namespace dmPlatform
         g_ActiveTest->m_WindowOpen = false;
     }
 
-    // Shared graphics wrappers need these symbols, but startup must not call them.
+#if defined(__ANDROID__)
+    EGLSurface GetAndroidEGLSurface()
+    {
+        return g_ActiveTest->m_Surface;
+    }
+
+    uint32_t GetWindowStateParam(HWindow window, WindowState state)
+    {
+        EXPECT_EQ(g_ActiveTest->m_ContextParams.m_Window, window);
+        EXPECT_EQ(WINDOW_STATE_OPENED, state);
+        return g_ActiveTest->m_WindowOpen;
+    }
+
+    void PollEvents(HWindow window)
+    {
+        EXPECT_EQ(g_ActiveTest->m_ContextParams.m_Window, window);
+        EXPECT_TRUE(g_ActiveTest->m_WindowOpen);
+        EXPECT_EQ(EGL_NO_SURFACE, g_ActiveTest->m_Surface);
+        ++g_ActiveTest->m_PollCount;
+        if (g_ActiveTest->m_CloseOnPoll && g_ActiveTest->m_PollCount == 1)
+        {
+            g_ActiveTest->m_WindowOpen = false;
+        }
+        else if (g_ActiveTest->m_PollCount == 2)
+        {
+            g_ActiveTest->m_Surface = (EGLSurface) window;
+        }
+    }
+
+#else
     uint32_t GetWindowStateParam(HWindow, WindowState)
     {
         EXPECT_TRUE(false);
         return 0;
     }
 
+#endif
+
+    // Shared graphics wrappers need these symbols, but startup must not call them.
     void SetWindowSize(HWindow, uint32_t, uint32_t)
     {
         EXPECT_TRUE(false);
@@ -281,6 +326,35 @@ namespace dmPlatform
     }
 
 }
+
+#if defined(__ANDROID__)
+// Startup must keep processing events until a replacement surface is bound, then proceed without further polling.
+TEST_F(EngineGraphicsTest, AndroidStartupSurfaceRestored)
+{
+    ASSERT_NE((dmGraphics::HContext) 0, Initialize(dmGraphics::ADAPTER_FAMILY_OPENGLES));
+    ASSERT_TRUE(dmEngine::WaitForAndroidStartupSurface(m_ContextParams.m_Window));
+    ASSERT_EQ(2, m_PollCount);
+    ASSERT_TRUE(dmEngine::WaitForAndroidStartupSurface(m_ContextParams.m_Window));
+    ASSERT_EQ(2, m_PollCount);
+}
+
+// Closing the window during surface loss must stop startup even without a replacement surface.
+TEST_F(EngineGraphicsTest, AndroidStartupWindowClosed)
+{
+    ASSERT_NE((dmGraphics::HContext) 0, Initialize(dmGraphics::ADAPTER_FAMILY_OPENGLES));
+    m_CloseOnPoll = true;
+    ASSERT_FALSE(dmEngine::WaitForAndroidStartupSurface(m_ContextParams.m_Window));
+    ASSERT_EQ(1, m_PollCount);
+}
+
+// Vulkan has no EGL surface even when OpenGL ES is registered as a fallback.
+TEST_F(EngineGraphicsTest, AndroidVulkanStartupWithoutEGL)
+{
+    ASSERT_NE((dmGraphics::HContext) 0, Initialize(dmGraphics::ADAPTER_FAMILY_VULKAN));
+    ASSERT_TRUE(dmEngine::WaitForAndroidStartupSurface(m_ContextParams.m_Window));
+    ASSERT_EQ(0, m_PollCount);
+}
+#endif
 
 // Config checks must find registered adapters without probing runtime support or installing one.
 TEST_F(EngineGraphicsTest, RegisteredAdapterAvailability)

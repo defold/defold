@@ -14,6 +14,10 @@
 
 #include <assert.h>
 #include <dlib/log.h>
+#if defined(__ANDROID__)
+#include <dlib/time.h>
+#include <platform/platform_window_android.h>
+#endif
 
 #include "engine_private.h"
 
@@ -151,5 +155,31 @@ namespace dmEngine
             dmLogWarning("Graphics initialization failed. Retrying with the next supported adapter.");
         } while (true);
     }
+
+#if defined(__ANDROID__)
+    bool WaitForAndroidStartupSurface(HWindow window)
+    {
+        if (dmGraphics::GetInstalledAdapterFamily() != dmGraphics::ADAPTER_FAMILY_OPENGLES)
+        {
+            return true;
+        }
+
+        // APP_CMD_TERM_WINDOW leaves the window dimensions intact. Process events
+        // on the engine thread until EGL is current again or the window closes.
+        while (dmPlatform::GetWindowStateParam(window, WINDOW_STATE_OPENED))
+        {
+            if (dmPlatform::GetAndroidEGLSurface() != EGL_NO_SURFACE)
+            {
+                return true;
+            }
+
+            dmTime::Sleep(1000 * 100);
+            dmPlatform::PollEvents(window);
+        }
+
+        return false;
+    }
+
+#endif
 
 }

@@ -53,7 +53,8 @@
 #include "android_window_backend.h"
 
 extern struct android_app* g_AndroidApp;
-extern int g_AppCommands[MAX_APP_COMMANDS];
+extern int* g_AppCommands;
+extern int g_MaxAppCommands;
 extern int g_NumAppCommands;
 extern struct InputEvent* g_AppInputEvents;
 extern int g_NumAppInputEvents;
@@ -241,7 +242,10 @@ void dmNativeAndroidEndFrame(void)
 
 void dmNativeAndroidFlushEvents()
 {
-    int app_commands[MAX_APP_COMMANDS];
+    static int* flush_app_commands = 0;
+    static int flush_app_commands_capacity = 0;
+    int* app_commands = 0;
+    int app_commands_capacity = 0;
     static struct InputEvent* flush_input_events = 0;
     static int flush_input_events_capacity = 0;
     struct InputEvent* input_events = 0;
@@ -257,7 +261,13 @@ void dmNativeAndroidFlushEvents()
         num_input_events = g_NumAppInputEvents;
         if (num_input_events <= flush_input_events_capacity)
         {
-            memcpy(app_commands, g_AppCommands, num_app_commands * sizeof(int));
+            // Give the looper a spare buffer while this thread owns its snapshot.
+            app_commands = g_AppCommands;
+            app_commands_capacity = g_MaxAppCommands;
+            g_AppCommands = flush_app_commands;
+            g_MaxAppCommands = flush_app_commands_capacity;
+            flush_app_commands = 0;
+            flush_app_commands_capacity = 0;
             g_NumAppCommands = 0;
 
             if (num_input_events > 0)
@@ -361,6 +371,19 @@ void dmNativeAndroidFlushEvents()
     if (vm != 0)
     {
         (*vm)->DetachCurrentThread(vm);
+    }
+
+    // Recycle after callbacks so a nested flush cannot give our snapshot back
+    // to the looper while its commands are still being delivered.
+    if (app_commands_capacity > flush_app_commands_capacity)
+    {
+        free(flush_app_commands);
+        flush_app_commands = app_commands;
+        flush_app_commands_capacity = app_commands_capacity;
+    }
+    else
+    {
+        free(app_commands);
     }
 }
 

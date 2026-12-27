@@ -198,6 +198,10 @@ namespace dmEngine
     dmGraphics::HContext InitializeGraphics(HWindow window, const WindowCreateParams& window_params,
                                             const dmGraphics::ContextParams& context_params, bool allow_fallback);
 
+#if defined(__ANDROID__)
+    bool WaitForAndroidStartupSurface(HWindow window);
+#endif
+
     void ReloadResources(HEngine engine, const char* extension);
     bool LoadBootstrapContent(HEngine engine, HConfigFile config);
     void UnloadBootstrapContent(HEngine engine);

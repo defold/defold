@@ -2370,6 +2370,14 @@ static void LogFrameBufferError(GLenum status)
 
         PostDeleteTextures(context, false);
         dmPlatform::SwapBuffers(context->m_BaseContext.m_Window);
+#if defined(ANDROID)
+        // SwapBuffers can process APP_CMD_TERM_WINDOW and unbind the context.
+        if (context->m_BaseContext.m_VerifyGraphicsCalls && dmPlatform::GetAndroidEGLSurface() == EGL_NO_SURFACE)
+        {
+            return;
+        }
+
+#endif
         CHECK_GL_ERROR;
     }
 

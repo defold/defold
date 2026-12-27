@@ -1847,6 +1847,15 @@ namespace dmEngine
             }
 
             dmGraphics::Flip(engine->m_GraphicsContext);
+#if defined(__ANDROID__)
+            // Flip drains lifecycle events. Even the last startup flip can unbind
+            // the context before the render script and main collection create GL resources.
+            if (!WaitForAndroidStartupSurface(engine->m_Window))
+            {
+                goto bail;
+            }
+
+#endif
         }
 
         if (engine->m_RenderScriptPrototype) {
@@ -2864,8 +2873,27 @@ void dmEngineInitialize()
     }
 }
 
+#if defined(__ANDROID__)
+// On APP_CMD_DESTROY the looper tears down EGL and exits the process without
+// joining the engine thread. Engine cleanup must not race that teardown.
+static bool IsAndroidAppBeingDestroyed()
+{
+    const android_app* app = dmPlatform::GetAndroidApp();
+    return app && app->destroyRequested;
+}
+
+#endif
+
 void dmEngineFinalize()
 {
+#if defined(__ANDROID__)
+    if (IsAndroidAppBeingDestroyed())
+    {
+        return;
+    }
+
+#endif
+
     if (dmEngine::g_EngineService)
     {
         dmEngineService::Delete(dmEngine::g_EngineService);
@@ -2926,6 +2954,15 @@ dmEngine::HEngine dmEngineCreate(int argc, char *argv[])
 
     if (!initialized)
     {
+#if defined(__ANDROID__)
+        // The app may have been dismissed while waiting for the startup surface.
+        if (IsAndroidAppBeingDestroyed())
+        {
+            return 0;
+        }
+
+#endif
+
         // Leave cleaning up of engine service to the finalize call
         dmEngine::Delete(engine);
         return 0;

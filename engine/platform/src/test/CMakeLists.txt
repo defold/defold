@@ -241,6 +241,7 @@ if(TARGET_PLATFORM MATCHES "-android$")
         "${CMAKE_CURRENT_LIST_DIR}/../native"
         "${CMAKE_CURRENT_LIST_DIR}/../native/android")
     defold_target_link_libraries(test_platform_android_egl_config "${TARGET_PLATFORM}" platform)
+    target_link_options(test_platform_android_egl_config PRIVATE "-Wl,--wrap=eglSwapBuffers")
     defold_register_test_target(test_platform_android_egl_config ON "${CMAKE_CURRENT_LIST_DIR}/../..")
 
     defold_add_executable(test_platform_android_joystick

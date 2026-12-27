@@ -15,6 +15,7 @@
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 #include <EGL/egl.h>
+#include <android_window_backend.h>
 
 struct TestConfig
 {
@@ -99,6 +100,35 @@ static EGLBoolean TestGetConfigAttrib(EGLDisplay display, EGLConfig config, EGLi
 #include "../native/android/android_util.c"
 #undef eglChooseConfig
 #undef eglGetConfigAttrib
+
+static int g_SwapCount;
+
+EGLBoolean __wrap_eglSwapBuffers(EGLDisplay display, EGLSurface surface)
+{
+    ++g_SwapCount;
+    return EGL_TRUE;
+}
+
+// Verifying a surface after APP_CMD_TERM_WINDOW must not attempt a swap or trigger another teardown.
+TEST(AndroidEGLConfig, VerifySurface)
+{
+    int display, surface;
+    g_SwapCount = 0;
+    dmNativeWinAndroid.display = &display;
+    dmNativeWinAndroid.surface = &surface;
+    EXPECT_EQ(1, dmNativeAndroidPlatformVerifySurface());
+    EXPECT_EQ(1, g_SwapCount);
+
+    dmNativeWinAndroid.surface = EGL_NO_SURFACE;
+    EXPECT_EQ(0, dmNativeAndroidPlatformVerifySurface());
+    EXPECT_EQ(1, g_SwapCount);
+
+    dmNativeWinAndroid.display = EGL_NO_DISPLAY;
+    dmNativeWinAndroid.surface = &surface;
+    EXPECT_EQ(0, dmNativeAndroidPlatformVerifySurface());
+    EXPECT_EQ(1, g_SwapCount);
+    dmNativeWinAndroid.surface = EGL_NO_SURFACE;
+}
 
 // Skip depth-only and stencil-only configs and take the first exact color-only match.
 TEST(AndroidEGLConfig, PreferColorOnly)

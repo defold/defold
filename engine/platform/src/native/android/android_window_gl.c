@@ -265,6 +265,11 @@ void dmNativeAndroidPlatformSwapInterval(int interval)
 
 int32_t dmNativeAndroidPlatformVerifySurface(void)
 {
+    if (dmNativeWinAndroid.display == EGL_NO_DISPLAY || dmNativeWinAndroid.surface == EGL_NO_SURFACE)
+    {
+        return 0;
+    }
+
     // Although it's the wrong place to do a eglSwapbuffers, we're already handling a bad state from the last opengl error
     // Verifying the state of the surface is worth it.
     if (!eglSwapBuffers(dmNativeWinAndroid.display, dmNativeWinAndroid.surface))

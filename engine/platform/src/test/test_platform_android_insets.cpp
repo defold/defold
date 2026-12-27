@@ -19,6 +19,7 @@
 extern "C"
 {
 #include <android_window_backend.h>
+#include <android_util.h>
 }
 
 static int g_NativeWindow;
@@ -155,6 +156,137 @@ TEST_F(AndroidInsetsTest, RecreatedNativeWindowRefresh)
     ASSERT_EQ(1, g_ResizeCount);
     dmNativeAndroidPlatformAfterFlushEvents();
     ASSERT_EQ(1, g_ResizeCount);
+}
+
+static int g_FocusEvents[128];
+static int g_FocusCount;
+static int g_QueueCommandDuringCallback;
+static int g_FlushDuringCallback;
+
+static void OnFocus(int focused)
+{
+    ASSERT_LT(g_FocusCount, (int) (sizeof(g_FocusEvents) / sizeof(g_FocusEvents[0])));
+    g_FocusEvents[g_FocusCount++] = focused;
+    if (g_QueueCommandDuringCallback)
+    {
+        g_QueueCommandDuringCallback = 0;
+        dmNativeAndroidHandleCommand(0, APP_CMD_RESUME);
+    }
+
+    if (g_FlushDuringCallback == 1)
+    {
+        g_FlushDuringCallback = 2;
+        dmNativeAndroidHandleCommand(0, APP_CMD_PAUSE);
+        dmNativeAndroidFlushEvents();
+        g_FlushDuringCallback = 0;
+    }
+    else if (g_FlushDuringCallback == 2)
+    {
+        g_FlushDuringCallback = 0;
+        for (int i = 0; i < 3; ++i)
+        {
+            dmNativeAndroidHandleCommand(0, APP_CMD_PAUSE);
+        }
+    }
+}
+
+class AndroidAppCommandsTest : public AndroidInsetsTest
+{
+    protected:
+    void SetUp()
+    {
+        AndroidInsetsTest::SetUp();
+        memset(&m_App, 0, sizeof(m_App));
+        m_App.window = (ANativeWindow*) &g_NativeWindow;
+        dmNativeWinAndroid.app = &m_App;
+        dmNativeAndroidHandleCommand(&m_App, APP_CMD_PAUSE);
+        dmNativeAndroidFlushEvents();
+        g_FocusCount = 0;
+        g_QueueCommandDuringCallback = 0;
+        g_FlushDuringCallback = 0;
+        dmNativeWin.windowFocusCallback = OnFocus;
+    }
+
+    void TearDown()
+    {
+        dmNativeWin.windowFocusCallback = 0;
+        dmNativeAndroidFlushEvents();
+        dmNativeWinAndroid.app = 0;
+    }
+
+    android_app m_App;
+};
+
+// Slow startup must retain every lifecycle command beyond the old 16-command limit, in both platform backends.
+TEST_F(AndroidAppCommandsTest, WindowLifecycleBurst)
+{
+    for (int i = 0; i < 32; ++i)
+    {
+        dmNativeAndroidHandleCommand(&m_App, APP_CMD_PAUSE);
+        dmNativeAndroidHandleCommand(&m_App, APP_CMD_TERM_WINDOW);
+        dmNativeAndroidHandleCommand(&m_App, APP_CMD_INIT_WINDOW);
+        dmNativeAndroidHandleCommand(&m_App, APP_CMD_RESUME);
+    }
+
+    ASSERT_EQ(0, g_FocusCount);
+    dmNativeAndroidFlushEvents();
+    ASSERT_EQ(64, g_FocusCount);
+    for (int i = 0; i < g_FocusCount; ++i)
+    {
+        ASSERT_EQ(i % 2, g_FocusEvents[i]);
+    }
+
+    dmNativeAndroidFlushEvents();
+    ASSERT_EQ(64, g_FocusCount);
+}
+
+// A lifecycle callback may queue the next event without changing the snapshot currently being delivered.
+TEST_F(AndroidAppCommandsTest, QueueDuringFlush)
+{
+    for (int i = 0; i < 32; ++i)
+    {
+        dmNativeAndroidHandleCommand(&m_App, APP_CMD_PAUSE);
+        dmNativeAndroidHandleCommand(&m_App, APP_CMD_RESUME);
+    }
+
+    g_QueueCommandDuringCallback = 1;
+    dmNativeAndroidFlushEvents();
+    ASSERT_EQ(64, g_FocusCount);
+    for (int i = 0; i < g_FocusCount; ++i)
+    {
+        ASSERT_EQ(i % 2, g_FocusEvents[i]);
+    }
+
+    dmNativeAndroidFlushEvents();
+    ASSERT_EQ(65, g_FocusCount);
+    ASSERT_EQ(1, g_FocusEvents[64]);
+    dmNativeAndroidFlushEvents();
+    ASSERT_EQ(65, g_FocusCount);
+}
+
+// Polling inside a lifecycle callback must keep outer events intact while the producer queues more commands.
+TEST_F(AndroidAppCommandsTest, NestedFlush)
+{
+    for (int i = 0; i < 2; ++i)
+    {
+        dmNativeAndroidHandleCommand(&m_App, APP_CMD_PAUSE);
+        dmNativeAndroidHandleCommand(&m_App, APP_CMD_RESUME);
+    }
+
+    g_FlushDuringCallback = 1;
+    dmNativeAndroidFlushEvents();
+    ASSERT_EQ(5, g_FocusCount);
+    ASSERT_EQ(0, g_FocusEvents[0]);
+    ASSERT_EQ(0, g_FocusEvents[1]);
+    ASSERT_EQ(1, g_FocusEvents[2]);
+    ASSERT_EQ(0, g_FocusEvents[3]);
+    ASSERT_EQ(1, g_FocusEvents[4]);
+    dmNativeAndroidFlushEvents();
+    ASSERT_EQ(8, g_FocusCount);
+    for (int i = 5; i < g_FocusCount; ++i)
+    {
+        ASSERT_EQ(0, g_FocusEvents[i]);
+    }
 }
 
 int main(int argc, char** argv)
