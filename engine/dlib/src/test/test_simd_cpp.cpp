@@ -13,7 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 // Include first from C++ to catch standard library templates inside a C linkage block.
-#include <dlib/simd/simd.h>
+#include <dmsdk/dlib/simd.h>
 
 #include <dmsdk/dlib/static_assert.h>
 #include <dmsdk/dlib/vmath.h>
