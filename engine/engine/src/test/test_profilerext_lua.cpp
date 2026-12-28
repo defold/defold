@@ -40,16 +40,16 @@ TEST(ProfilerMemory, ProjectLifetime)
     ScopeStats stats[MAX_SCOPES];
     dmProfiler::InitializeMemoryProfiler(false);
     ASSERT_FALSE(AreScopesEnabled());
+    // An extension can consume every remaining slot before rebooting into a tracked project.
+    HScope first_extension = MemoryScopeRegister(0, "EarlyExtension");
     dmProfiler::FinalizeMemoryProfiler();
     for (int i = 0; i < 2; ++i)
     {
         dmProfiler::InitializeMemoryProfiler(true);
         ASSERT_TRUE(AreScopesEnabled());
-        // Extensions can fill every remaining slot before the first script context starts.
-        uint32_t initial_count = GetScopeStats(stats);
         HScope lua_heap = RegisterScopePath("Lua/Heap");
         EXPECT_NE(0U, lua_heap);
-        EXPECT_LT(lua_heap, initial_count);
+        EXPECT_LT(lua_heap, first_extension);
         HScope script_context = RegisterScope(RegisterScope(0, "Script"), "Context");
         GetScopeStats(stats);
         ASSERT_EQ(0U, stats[lua_heap].m_TotalBytes);

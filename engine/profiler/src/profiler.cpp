@@ -219,11 +219,11 @@ void InitializeMemoryProfiler(bool enabled)
     g_TrackDetailedMemory = enabled;
     dmGraphics::SetMemoryTrackingEnabled(enabled && dLib::IsDebugMode());
 #if defined(DM_MEMORY_SCOPES)
+    // The registry survives reboots. Extensions can fill it even in a project with tracking off.
+    dmMemProfile::RegisterScopePath("Lua/Heap");
     if (enabled)
     {
         dmMemProfile::Initialize();
-        // Extensions can fill the scope registry before the first Lua VM is created.
-        dmMemProfile::RegisterScopePath("Lua/Heap");
         // The overlay callback can first run after the first frame's scope snapshot.
         dmMemProfile::RegisterScopePath("Profiler/Overlay");
     }
