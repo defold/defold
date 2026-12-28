@@ -123,9 +123,6 @@ function(sdk_apply_header_test_settings target)
     GOOGLE_PROTOBUF_NO_RTTI
     DM_USE_CMAKE
     DLIB_LOG_DOMAIN=\"SDK\")
-  if(WITH_MEMORY_SCOPES)
-    target_compile_definitions(${target} PRIVATE DM_MEMORY_SCOPES)
-  endif()
   if(TARGET_PLATFORM MATCHES "^arm64|^x86_64")
     target_compile_definitions(${target} PRIVATE DM_PLATFORM_64BIT)
   else()
@@ -156,9 +153,6 @@ function(sdk_apply_header_test_settings target)
     endif()
   elseif(TARGET_PLATFORM MATCHES "web")
     target_compile_definitions(${target} PRIVATE DM_PLATFORM_HTML5 DM_NO_SYSTEM_FUNCTION DM_HOSTFS=\"/node_vfs/\")
-    if(TARGET_PLATFORM STREQUAL "wasm_pthread-web")
-      target_compile_options(${target} PRIVATE -pthread)
-    endif()
   elseif(TARGET_PLATFORM MATCHES "linux")
     target_compile_definitions(${target} PRIVATE DM_PLATFORM_LINUX DM_HOSTFS=\"\")
   elseif(TARGET_PLATFORM MATCHES "win32")
@@ -271,7 +265,6 @@ set(_sdk_c_includes
   extension.h
   configfile.h
   deprecated.h
-  memprofile.h
   resource.h)
 
 file(READ "${SDK_TEST_ROOT}/test_include.cpp" _sdk_include_cpp_template)

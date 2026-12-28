@@ -22,10 +22,6 @@
 
 namespace dmProfiler
 {
-#if !defined(NDEBUG) && !defined(DM_PROFILE_NULL)
-    void UpdateFrameProperties(lua_State* L);
-#endif
-
     // Opaque pointer to a sample
     typedef void* HSample;
 

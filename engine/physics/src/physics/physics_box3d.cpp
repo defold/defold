@@ -20,7 +20,6 @@
 #include "physics.h"
 #include "physics_private.h"
 #include <dlib/log.h>
-#include <dlib/memprofile.h>
 #include <dlib/array.h>
 #include <dlib/profile.h>
 #include <dlib/transform.h>
@@ -166,7 +165,6 @@ namespace dmPhysics
 
     HContext3D NewContext3D(const NewContextParams& params)
     {
-        DM_MEMORY_SCOPE("Physics");
         if (params.m_Scale < MIN_SCALE || params.m_Scale > MAX_SCALE)
         {
             return 0;

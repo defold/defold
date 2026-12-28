@@ -36,12 +36,12 @@ namespace dmTestUtil
 #endif
 
     // Reads a file and returns the contents
-    // * Free memory with AlignedFree
+    // * Free memory with dmMemory::AlignedFree
     // * DM_HOSTFS is added automatically to the path argument!
     uint8_t* ReadFile(const char* path, uint32_t* file_size);
 
     // Reads a file and returns the contents
-    // * Free memory with AlignedFree
+    // * Free memory with dmMemory::AlignedFree
     // * DM_HOSTFS is added automatically to the path argument!
     uint8_t* ReadHostFile(const char* path, uint32_t* file_size);
 }

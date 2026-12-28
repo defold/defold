@@ -110,6 +110,7 @@ dmResource::Result LoadManifestFromBuffer(const uint8_t* buffer, uint32_t buffer
 dmResource::Result LoadManifest(const char* path, dmResource::HManifest* out)
 {
     uint32_t manifest_length = 0;
+    uint8_t* manifest_buffer = 0x0;
 
     char mount_path[1024];
     if (dmSys::RESULT_OK != dmSys::ResolveMountFileName(mount_path, sizeof(mount_path), path))
@@ -120,17 +121,12 @@ dmResource::Result LoadManifest(const char* path, dmResource::HManifest* out)
 
     uint32_t dummy_file_size = 0;
     dmSys::ResourceSize(mount_path, &manifest_length);
-    uint8_t* manifest_buffer = (uint8_t*)AlignedAlloc(16, manifest_length);
-    if (!manifest_buffer)
-    {
-        return dmResource::RESULT_OUT_OF_MEMORY;
-    }
-
+    dmMemory::AlignedMalloc((void**)&manifest_buffer, 16, manifest_length);
+    assert(manifest_buffer);
     dmSys::Result sys_result = dmSys::LoadResource(mount_path, manifest_buffer, manifest_length, &dummy_file_size);
 
     if (sys_result != dmSys::RESULT_OK)
     {
-        AlignedFree(manifest_buffer);
         if (sys_result == dmSys::RESULT_NOENT)
         {
             dmLogError("LoadManifest: No such file %s (%i)", mount_path, sys_result);
@@ -138,11 +134,12 @@ dmResource::Result LoadManifest(const char* path, dmResource::HManifest* out)
         }
 
         dmLogError("LoadManifest: Failed to read manifest %s (%i)", mount_path, sys_result);
+        dmMemory::AlignedFree(manifest_buffer);
         return dmResource::RESULT_INVALID_DATA;
     }
 
     dmResource::Result result = LoadManifestFromBuffer(manifest_buffer, manifest_length, out);
-    AlignedFree(manifest_buffer);
+    dmMemory::AlignedFree(manifest_buffer);
     return result;
 }
 

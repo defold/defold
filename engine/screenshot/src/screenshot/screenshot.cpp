@@ -20,7 +20,6 @@
 #include <dlib/crypt.h>
 #include <dlib/dstrings.h>
 #include <dlib/math.h>
-#include <dlib/memprofile.h>
 #include <dlib/static_assert.h>
 #include <dlib/sys.h>
 #include <dlib/thread.h>
@@ -164,7 +163,6 @@ namespace dmScreenshot
             return result;
         }
 
-        DM_MEMORY_SCOPE("Extension/Screenshot");
         CaptureJob* job = new CaptureJob();
         job->m_Params = params;
         job->m_AcceptedFrame = completed_frame;
@@ -215,7 +213,6 @@ namespace dmScreenshot
 
     static void ProcessPixels(void* arg)
     {
-        DM_MEMORY_SCOPE("Extension/Screenshot");
         CaptureJob* job = (CaptureJob*)arg;
         CaptureResult& capture = job->m_Capture;
         if (job->m_ResizeSource)

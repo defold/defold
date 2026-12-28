@@ -242,15 +242,17 @@ namespace dmGui
 
     struct TextureInfo
     {
-        TextureInfo(HTextureSource texture_source, NodeTextureType texture_source_type, uint32_t original_width, uint32_t original_height)
+        TextureInfo(HTextureSource texture_source, NodeTextureType texture_source_type, uint32_t original_width, uint32_t original_height, uint32_t image_type)
         : m_TextureSource(texture_source)
         , m_TextureSourceType(texture_source_type)
+        , m_ImageType(image_type)
         , m_OriginalWidth(original_width)
         , m_OriginalHeight(original_height)
         {}
 
         HTextureSource  m_TextureSource;
         NodeTextureType m_TextureSourceType;
+        uint32_t        m_ImageType;
         uint32_t        m_OriginalWidth : 16;
         uint32_t        m_OriginalHeight : 16;
     };

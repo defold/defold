@@ -235,11 +235,12 @@ namespace dmGameObject
 
         size_t property_container_size = strings_offset + strings_size;
 
-        uint8_t* p = (uint8_t*)AlignedAlloc(8, property_container_size);
-        if (!p)
+        void* mem;
+        if (dmMemory::RESULT_OK != dmMemory::AlignedMalloc(&mem, 8, property_container_size))
         {
             return 0x0;
         }
+        uint8_t* p = (uint8_t*)(mem);
 
         PropertyContainer* result = (PropertyContainer*)&p[struct_offset];
 
@@ -399,11 +400,12 @@ namespace dmGameObject
         if (size < sizeof(PropertyContainer))
             size = sizeof(PropertyContainer);
 
-        HPropertyContainer out = (HPropertyContainer)AlignedAlloc(8, size);
-        if (!out)
+        void* mem;
+        if (dmMemory::RESULT_OK != dmMemory::AlignedMalloc(&mem, 8, size))
         {
             return 0x0;
         }
+        HPropertyContainer out = (HPropertyContainer)mem;
         memset(out, 0, size);
         out->m_MemSize = size;
         return out;
@@ -457,12 +459,14 @@ namespace dmGameObject
 
     HPropertyContainer PropertyContainerCopy(HPropertyContainer original)
     {
-        HPropertyContainer out = (HPropertyContainer)AlignedAlloc(8, original->m_MemSize);
-        if (!out)
+        void* mem;
+        if (dmMemory::RESULT_OK != dmMemory::AlignedMalloc(&mem, 8, original->m_MemSize))
         {
             return 0x0;
         }
-        memcpy(out, original, original->m_MemSize);
+        memcpy(mem, original, original->m_MemSize);
+
+        HPropertyContainer out = (HPropertyContainer)mem;
 
 #define UPDATE_PTR(MEMBER, ORIGPTR, NEWPTR, TYPE)  { \
         uintptr_t offset = (uintptr_t) ORIGPTR -> MEMBER - (uintptr_t)ORIGPTR; \
@@ -753,7 +757,7 @@ namespace dmGameObject
 
     void PropertyContainerDestroy(HPropertyContainer container)
     {
-        AlignedFree(container);
+        dmMemory::AlignedFree(container);
     }
 
     void PropertyContainerDestroyCallback(uintptr_t user_data)

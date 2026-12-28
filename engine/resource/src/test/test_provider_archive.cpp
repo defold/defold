@@ -195,7 +195,7 @@ TEST_F(ArchiveProviderArchive, ReadFile)
         ASSERT_ARRAY_EQ_LEN(expected_file, buffer, file_size);
 
         delete[] buffer;
-        AlignedFree((void*)expected_file);
+        dmMemory::AlignedFree((void*)expected_file);
     }
 }
 
@@ -240,7 +240,7 @@ TEST_F(ArchiveProviderArchive, ReadFilePartial)
         }
 
         delete[] buffer;
-        AlignedFree((void*)expected_file);
+        dmMemory::AlignedFree((void*)expected_file);
     }
 }
 
@@ -345,7 +345,7 @@ TEST_P(ArchiveProviderArchiveInMemory, ReadFile)
         ASSERT_ARRAY_EQ_LEN(expected_file, buffer, file_size);
 
         delete[] buffer;
-        AlignedFree((void*)expected_file);
+        dmMemory::AlignedFree((void*)expected_file);
     }
 }
 
@@ -398,7 +398,7 @@ TEST_P(ArchiveProviderArchiveInMemory, ReadFilePartial)
         }
 
         delete[] buffer;
-        AlignedFree((void*)expected_file);
+        dmMemory::AlignedFree((void*)expected_file);
     }
 }
 

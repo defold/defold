@@ -19,7 +19,7 @@
 #include <string.h>                 // for memcpy
 
 #include <dlib/log.h>               // for dmLogError, dmLogOnceError, dmLog...
-#include <dlib/memory.h>            // for AlignedAlloc, AlignedFree
+#include <dlib/memory.h>            // for dmMemory
 #include <dlib/profile.h>           // for DM_PROFILE, DM_PROPERTY_*
 #include <dlib/math.h>              // for dmMath::Max
 
@@ -118,6 +118,7 @@ namespace dmRender
         const uint32_t max_vertex_count = UINT32_MAX / vertex_size;
         text_context.m_MaxVertexCount = requested_vertex_count <= max_vertex_count ? (uint32_t)requested_vertex_count : max_vertex_count;
         const uint32_t buffer_size = vertex_size * text_context.m_MaxVertexCount;
+        text_context.m_ClientBuffer = 0;
         text_context.m_VertexIndex = 0;
         text_context.m_VerticesFlushed = 0;
         text_context.m_Frame = 0;
@@ -126,10 +127,10 @@ namespace dmRender
         text_context.m_RenderDispatch = 0;
         text_context.m_ActiveRenderItemCount = 0;
 
-        text_context.m_ClientBuffer = AlignedAlloc(16, buffer_size);
-        if (!text_context.m_ClientBuffer)
+        dmMemory::Result result = dmMemory::AlignedMalloc(&text_context.m_ClientBuffer, 16, buffer_size);
+        if (result != dmMemory::RESULT_OK)
         {
-            dmLogError("Could not allocate text vertex buffer of size %u.", buffer_size);
+            dmLogError("Could not allocate text vertex buffer of size %u (%d).", buffer_size, result);
             return;
         }
 
@@ -171,7 +172,7 @@ namespace dmRender
         {
             dmRender::DeleteNamedConstantBuffer(text_context.m_ConstantBuffers[i]);
         }
-        AlignedFree(text_context.m_ClientBuffer);
+        dmMemory::AlignedFree(text_context.m_ClientBuffer);
         DeleteBufferedRenderBuffer(render_context, text_context.m_VertexBuffer);
         dmGraphics::DeleteVertexDeclaration(text_context.m_VertexDecl);
     }

@@ -15,7 +15,6 @@
 #include <assert.h>
 #include <string.h>
 
-#include <dlib/memprofile.h>
 #include <dlib/log.h>
 #include <dlib/dstrings.h>
 #include <dlib/math.h>
@@ -190,7 +189,6 @@ namespace dmHID
 
     bool Init(HContext context)
     {
-        DM_MEMORY_SCOPE("Input/HID");
         if (context != 0x0)
         {
             if (!context->m_Window)

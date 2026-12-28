@@ -110,7 +110,6 @@ function(dlib_add_test name)
 endfunction()
 
 dlib_add_test(test_memory)
-dlib_add_test(test_memory C TARGET_NAME test_memory_c)
 dlib_add_test(test_align)
 dlib_add_test(test_align C TARGET_NAME test_align_c)
 dlib_add_test(test_buffer)
@@ -183,14 +182,7 @@ dlib_add_test(test_profile
   SKIP_RUN)
 
 dlib_add_test(test_poolallocator)
-dlib_add_test(test_memprofile RUN_ON_PTHREAD)
-if(WITH_MEMORY_SCOPES)
-  target_link_libraries(test_memprofile PRIVATE dlib_memprofile)
-  if(TARGET_PLATFORM MATCHES "-(macos|ios|linux)$")
-    # Keep the extension's replacement operators out of the other allocator tests.
-    dlib_add_test(test_memprofile_custom LIBS dlib_memprofile)
-  endif()
-endif()
+dlib_add_test(test_memprofile)
 dlib_add_test(test_message RUN_ON_PTHREAD)
 dlib_add_test(test_configfile SKIP_RUN)
 dlib_add_test(test_dstrings)

@@ -17,7 +17,6 @@
 #include <string.h>
 #include <errno.h>
 #include "dstrings.h"
-#include "memprofile.h"
 #include <dlib/http/http_cache.h>
 #include "log.h"
 #include "sys.h"
@@ -186,7 +185,6 @@ namespace dmHttpCache
 
     Result Open(NewParams* params, HCache* cache)
     {
-        DM_MEMORY_SCOPE("Network/HttpCache");
         const char* path = params->m_Path;
         if (dmSys::Exists(path))
         {

@@ -165,7 +165,7 @@ TEST(SoundBuffers, AllocationAndGrowth)
         previous_size = sizes[i];
     }
 
-    AlignedFree(buffer);
+    dmMemory::AlignedFree(buffer);
 }
 
 // Verifies that decoder history does not misalign sample zero or move when buffers grow.
@@ -217,10 +217,10 @@ TEST(SoundBuffers, DecoderHistoryAndGrowth)
     ASSERT_EQ(previous_capacity, sound.m_DecoderBufferFrameCapacity);
     for (uint32_t c = 0; c < SOUND_MAX_DECODE_CHANNELS; ++c)
     {
-        AlignedFree(sound.m_DecoderOutput[c]);
+        dmMemory::AlignedFree(sound.m_DecoderOutput[c]);
     }
 
-    AlignedFree(sound.m_DecoderTempOutput);
+    dmMemory::AlignedFree(sound.m_DecoderTempOutput);
 }
 
 // Muting must preserve the cursor, retained FIR samples and audible transitions for instance and group mutes.

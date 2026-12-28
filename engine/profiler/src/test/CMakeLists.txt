@@ -8,8 +8,6 @@ get_filename_component(PROFILER_ROOT "${PROFILER_TEST_ROOT}/../.." ABSOLUTE)
 set(PROFILER_SRC_DIR "${PROFILER_ROOT}/src")
 
 defold_add_executable(test_profilerext_null "${PROFILER_TEST_ROOT}/test_profilerext_null.cpp")
-# A debug extension build can select Profiler None while retaining the variant's allocator flags.
-target_link_options(test_profilerext_null PRIVATE ${DEFOLD_MEMORY_LINK_FLAGS})
 target_include_directories(test_profilerext_null PRIVATE "${PROFILER_SRC_DIR}")
 if(TARGET script)
   target_link_libraries(test_profilerext_null PRIVATE script)
@@ -99,14 +97,6 @@ if(TARGET profiler_remotery)
     target_link_libraries(test_profiler_remotery PRIVATE Threads::Threads m)
   endif()
   defold_register_test_target(test_profiler_remotery ON "${PROFILER_ROOT}")
-endif()
-
-if(WITH_MEMORY_SCOPES)
-  foreach(target test_profiler_basic test_profiler_remotery)
-    if(TARGET ${target})
-      target_link_libraries(${target} PRIVATE dlib_memprofile)
-    endif()
-  endforeach()
 endif()
 
 if(TARGET_PLATFORM MATCHES "^(wasm-web|wasm_pthread-web)$")

@@ -20,7 +20,6 @@
 #include <dlib/log.h>
 #include <dlib/math.h>
 #include <dlib/memory.h>
-#include <dlib/memprofile.h>
 #include <dlib/mutex.h>
 #include <dlib/profile.h>
 #include <dlib/thread.h>
@@ -47,6 +46,9 @@ namespace dmSound
     DM_PROPERTY_GROUP(rmtp_SoundSystem, "Sound System", 0);
     DM_PROPERTY_U32(rmtp_InstanceCount, 0, PROFILE_PROPERTY_NONE, "# sound instances", &rmtp_SoundSystem);
     DM_PROPERTY_U32(rmtp_SoundDataCount, 0, PROFILE_PROPERTY_NONE, "# sound data", &rmtp_SoundSystem);
+    DM_PROPERTY_U32(rmtp_SoundDataSize, 0, PROFILE_PROPERTY_NONE, "size of sound data in bytes", &rmtp_SoundSystem);
+    DM_PROPERTY_U32(rmtp_ScratchBufferSize, 0, PROFILE_PROPERTY_NONE, "size of decoder scratch buffers in bytes", &rmtp_SoundSystem);
+    DM_PROPERTY_U32(rmtp_InstanceBufferSize, 0, PROFILE_PROPERTY_NONE, "size of instance frame buffers in bytes", &rmtp_SoundSystem);
 
     static void SoundThread(void* ctx);
 
@@ -58,7 +60,9 @@ namespace dmSound
 
     static void* AllocBuffer(uint32_t size)
     {
-        return AlignedAlloc(SOUND_DSP_BUFFER_ALIGNMENT, size);
+        void* buffer = 0;
+        dmMemory::Result result = dmMemory::AlignedMalloc(&buffer, SOUND_DSP_BUFFER_ALIGNMENT, size);
+        return result == dmMemory::RESULT_OK ? buffer : 0;
     }
 
     static void* ReallocBuffer(void* old_buffer, uint32_t old_size, uint32_t new_size)
@@ -72,7 +76,7 @@ namespace dmSound
         if (old_buffer)
         {
             memcpy(new_buffer, old_buffer, dmMath::Min(old_size, new_size));
-            AlignedFree(old_buffer);
+            dmMemory::AlignedFree(old_buffer);
         }
 
         return new_buffer;
@@ -439,8 +443,6 @@ namespace dmSound
 
     Result Initialize(dmConfigFile::HConfig config, const InitializeParams* params)
     {
-        DM_MEMORY_SCOPE("Sound");
-
         SoundSystem* sound = g_SoundSystem;
         if (sound && sound->m_DeviceType)
         {
@@ -465,7 +467,7 @@ namespace dmSound
             use_linear_gain = dmConfigFile::GetInt(config, "sound.use_linear_gain", (int32_t) use_linear_gain) != 0;
         }
 
-        // The platform audio session can outlive the mixer.
+        // Resources and group settings remain usable while the output device is unavailable.
         if (!sound)
         {
             Result result = PlatformInitialize(config, params);
@@ -473,22 +475,14 @@ namespace dmSound
             {
                 return result;
             }
-        }
 
-        // Resources and group settings remain usable while the output device is unavailable.
-        DM_MEMORY_SCOPE("Mixer");
-        if (!sound)
-        {
             g_SoundSystem = new SoundSystem();
             sound = g_SoundSystem;
             sound->m_HasWindowFocus = true; // Assume we startup with the window focused
             sound->m_UseLinearGain = use_linear_gain;
-            {
-                DM_MEMORY_SCOPE("DataPool");
-                sound->m_SoundData.SetCapacity(max_sound_data);
-                sound->m_SoundData.SetSize(max_sound_data);
-                sound->m_SoundDataPool.SetCapacity(max_sound_data);
-            }
+            sound->m_SoundData.SetCapacity(max_sound_data);
+            sound->m_SoundData.SetSize(max_sound_data);
+            sound->m_SoundDataPool.SetCapacity(max_sound_data);
             for (uint32_t i = 0; i < max_sound_data; ++i)
             {
                 sound->m_SoundData[i].m_Index = 0xffff;
@@ -500,6 +494,7 @@ namespace dmSound
             master->m_GainParameter = master_gain;
             master->m_Gain.Reset(GainToScale(master_gain));
             DM_PROPERTY_SET_U32(rmtp_SoundDataCount, 0);
+            DM_PROPERTY_SET_U32(rmtp_SoundDataSize, 0);
         }
 
         bool use_thread = params->m_UseThread && dmThread::PlatformHasThreadSupport();
@@ -586,6 +581,8 @@ namespace dmSound
         sound->m_DecoderTempOutputCapacity = 0;
 
         DM_PROPERTY_SET_U32(rmtp_InstanceCount, 0);
+        DM_PROPERTY_SET_U32(rmtp_ScratchBufferSize, 0);
+        DM_PROPERTY_SET_U32(rmtp_InstanceBufferSize, max_instances * initial_instance_frame_capacity * sizeof(float) * SOUND_MAX_DECODE_CHANNELS);
 
         sound->m_UseFloatOutput = device_info.m_UseFloats;
         sound->m_NormalizeFloatOutput = device_info.m_UseNormalized;
@@ -654,26 +651,26 @@ namespace dmSound
                 instance->m_SoundDataIndex = 0xffff;
                 for (uint32_t c = 0; c < SOUND_MAX_DECODE_CHANNELS; ++c)
                 {
-                    AlignedFree(instance->m_Frames[c]);
+                    dmMemory::AlignedFree(instance->m_Frames[c]);
                 }
                 memset(instance, 0, sizeof(*instance));
             }
 
-            AlignedFree(sound->m_DecoderTempOutput);
+            dmMemory::AlignedFree(sound->m_DecoderTempOutput);
             for (uint32_t i = 0; i < SOUND_MAX_DECODE_CHANNELS; ++i)
             {
-                AlignedFree(sound->m_DecoderOutput[i]);
+                dmMemory::AlignedFree(sound->m_DecoderOutput[i]);
             }
 
             for (int i = 0; i < sound->m_OutBufferCount; ++i) {
-                AlignedFree(sound->m_OutBuffers[i]);
+                dmMemory::AlignedFree(sound->m_OutBuffers[i]);
             }
 
             for (uint32_t i = 0; i < MAX_GROUPS; i++) {
                 SoundGroup* g = &sound->m_Groups[i];
                 for(uint32_t c=0; c<SOUND_MAX_MIX_CHANNELS; ++c)
                 {
-                    AlignedFree((void*) g->m_MixBuffer[c]);
+                    dmMemory::AlignedFree((void*) g->m_MixBuffer[c]);
                 }
             }
 
@@ -688,6 +685,9 @@ namespace dmSound
 
             DM_PROPERTY_SET_U32(rmtp_InstanceCount, 0);
             DM_PROPERTY_SET_U32(rmtp_SoundDataCount, 0);
+            DM_PROPERTY_SET_U32(rmtp_SoundDataSize, 0);
+            DM_PROPERTY_SET_U32(rmtp_ScratchBufferSize, 0);
+            DM_PROPERTY_SET_U32(rmtp_InstanceBufferSize, 0);
 
             delete sound;
             g_SoundSystem = 0;
@@ -764,7 +764,6 @@ namespace dmSound
         if (!grow_decoder_buffers && !grow_temp_buffer)
             return RESULT_OK;
 
-        DM_MEMORY_SCOPE("Sound/Mixer/DecoderScratch");
         if (grow_decoder_buffers)
         {
             const uint32_t old_decoder_output_size = sound->m_DecoderBufferFrameCapacity ? sound->m_DecoderBufferFrameCapacity * sizeof(float) + SOUND_DECODER_PADDING_BYTES : 0;
@@ -791,6 +790,8 @@ namespace dmSound
             sound->m_DecoderTempOutputCapacity = (uint32_t)required_temp_output_capacity;
         }
 
+        DM_PROPERTY_SET_U32(rmtp_ScratchBufferSize, (sound->m_DecoderBufferFrameCapacity * sizeof(float) + SOUND_DECODER_PADDING_BYTES) * SOUND_MAX_DECODE_CHANNELS + sound->m_DecoderTempOutputCapacity);
+
         return RESULT_OK;
     }
 
@@ -799,7 +800,6 @@ namespace dmSound
         if (required_frame_capacity <= instance->m_FrameCapacity)
             return RESULT_OK;
 
-        DM_MEMORY_SCOPE("Sound/Mixer");
         const uint32_t old_frame_size = instance->m_FrameCapacity * sizeof(float);
         const uint32_t new_frame_size = required_frame_capacity * sizeof(float);
         for (uint32_t c = 0; c < SOUND_MAX_DECODE_CHANNELS; ++c)
@@ -810,6 +810,7 @@ namespace dmSound
 
             instance->m_Frames[c] = new_frame_buffer;
         }
+        DM_PROPERTY_ADD_U32(rmtp_InstanceBufferSize, (required_frame_capacity - instance->m_FrameCapacity) * sizeof(float) * SOUND_MAX_DECODE_CHANNELS);
         instance->m_FrameCapacity = required_frame_capacity;
 
         return RESULT_OK;
@@ -832,11 +833,12 @@ namespace dmSound
 
     static Result SetSoundDataNoLock(HSoundData sound_data, const void* sound_buffer, uint32_t sound_buffer_size)
     {
-        DM_MEMORY_SCOPE("Sound/Data");
-        Free(sound_data->m_Data);
-        sound_data->m_Data = Alloc(sound_buffer_size);
+        const uint32_t previous_sound_size = sound_data->m_Size;
+        free(sound_data->m_Data);
+        sound_data->m_Data = malloc(sound_buffer_size);
         sound_data->m_Size = sound_buffer_size;
         memcpy(sound_data->m_Data, sound_buffer, sound_buffer_size);
+        DM_PROPERTY_ADD_U32(rmtp_SoundDataSize, (int32_t)sound_buffer_size - (int32_t)previous_sound_size);
         return RESULT_OK;
     }
 
@@ -869,6 +871,7 @@ namespace dmSound
         sd->m_DataCallbacks.m_Context = cbk_ctx;
         sd->m_DataCallbacks.m_GetData = cbk;
         sd->m_RefCount = 1;
+        DM_PROPERTY_ADD_U32(rmtp_SoundDataSize, sizeof(SoundData));
 
         Result result = RESULT_OK;
         if (sound_buffer != 0)
@@ -934,9 +937,11 @@ namespace dmSound
             return RESULT_OK;
         }
 
-        Free((void*)sound_data->m_Data);
+        if (sound_data->m_Data != 0x0)
+            free((void*) sound_data->m_Data);
 
         SoundSystem* sound = g_SoundSystem;
+        DM_PROPERTY_ADD_U32(rmtp_SoundDataSize, -((int32_t)sizeof(SoundData) + (int32_t)sound_data->m_Size));
         sound->m_SoundDataPool.Push(sound_data->m_Index);
         DM_PROPERTY_SET_U32(rmtp_SoundDataCount, sound->m_SoundDataPool.Size());
         sound_data->m_Index = 0xffff;

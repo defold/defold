@@ -16,14 +16,6 @@
 
 namespace dmProfiler
 {
-void InitializeMemoryProfiler(bool)
-{
-}
-
-void FinalizeMemoryProfiler()
-{
-}
-
 void SetUpdateFrequency(uint32_t )
 {
     // nop

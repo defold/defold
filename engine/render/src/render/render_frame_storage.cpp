@@ -17,7 +17,6 @@
 #include <string.h>
 
 #include <dlib/align.h>
-#include <dlib/memprofile.h>
 #include <dlib/log.h>
 #include <dlib/memory.h>
 
@@ -80,7 +79,8 @@ namespace dmRender
     {
         const uint64_t table_bytes = (uint64_t)limits.m_MaxTables * sizeof(RenderFrameTable);
         const uint64_t reference_bytes = (uint64_t)limits.m_MaxReferences * sizeof(RenderFrameReference);
-        // Keep individual allocations representable on 32-bit targets.
+        // All individual allocations fit the unsigned size accepted by dmMemory,
+        // including on 32-bit targets. Never truncate an oversized capacity.
         if (table_bytes > UINT32_MAX || reference_bytes > UINT32_MAX)
         {
             return 0;
@@ -94,8 +94,8 @@ namespace dmRender
         if (limits.m_PayloadBytes)
         {
             // Mixed payload arena: support every alignment accepted by the table allocator.
-            frame->m_Payload = (uint8_t*)AlignedAlloc(16, limits.m_PayloadBytes);
-            if (!frame->m_Payload)
+            dmMemory::Result allocation_result = dmMemory::AlignedMalloc((void**)&frame->m_Payload, 16, limits.m_PayloadBytes);
+            if (allocation_result != dmMemory::RESULT_OK)
             {
                 DeleteRenderFrame(frame);
                 return 0;
@@ -268,18 +268,19 @@ namespace dmRender
                 return FailCapture(frame, RENDER_FRAME_CAPACITY_EXCEEDED);
             }
 
-            DM_MEMORY_SCOPE("Render/Frame");
             block = (RenderFrameDynamicBlock*)malloc(sizeof(RenderFrameDynamicBlock));
             if (!block)
             {
                 dmLogError("Unable to allocate render frame dynamic block descriptor.");
                 return FailCapture(frame, RENDER_FRAME_OUT_OF_MEMORY);
             }
+            block->m_Payload = 0;
 
             // Reused blocks can contain mixed payload types with alignments up to 16 bytes.
-            block->m_Payload = (uint8_t*)AlignedAlloc(16, capacity);
-            if (!block->m_Payload)
+            dmMemory::Result allocation_result = dmMemory::AlignedMalloc((void**)&block->m_Payload, 16, capacity);
+            if (allocation_result != dmMemory::RESULT_OK || !block->m_Payload)
             {
+                dmMemory::AlignedFree(block->m_Payload);
                 free(block);
                 dmLogError("Unable to allocate render frame dynamic payload block (%u bytes).", capacity);
                 return FailCapture(frame, RENDER_FRAME_OUT_OF_MEMORY);
@@ -455,10 +456,10 @@ namespace dmRender
         {
             RenderFrameDynamicBlock* block = frame->m_DynamicBlocks;
             frame->m_DynamicBlocks = block->m_Next;
-            AlignedFree(block->m_Payload);
+            dmMemory::AlignedFree(block->m_Payload);
             free(block);
         }
-        AlignedFree(frame->m_Payload);
+        dmMemory::AlignedFree(frame->m_Payload);
         free(frame->m_Tables);
         free(frame->m_References);
         free(frame);

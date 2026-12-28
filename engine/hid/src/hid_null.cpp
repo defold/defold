@@ -14,7 +14,6 @@
 
 #include <string.h>
 
-#include <dlib/memprofile.h>
 #include <dlib/hashtable.h>
 #include <dlib/dstrings.h>
 
@@ -30,7 +29,6 @@ namespace dmHID
 
     bool Init(HContext context)
     {
-        DM_MEMORY_SCOPE("Input/HID");
         if (g_DummyData == 0x0)
         {
             g_DummyData = new dmHashTable<uintptr_t, char*>();

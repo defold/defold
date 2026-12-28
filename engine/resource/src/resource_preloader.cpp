@@ -20,7 +20,6 @@
 #include <dlib/inline.h>
 #include <dlib/jobsystem.h>
 #include <dlib/log.h>
-#include <dlib/memprofile.h>
 #include <dlib/mutex.h>
 #include <dlib/object_pool.h>
 #include <dlib/profile.h>
@@ -216,11 +215,7 @@ namespace dmResource
     static void Push(dmArray<T>& items, const T& item)
     {
         if (items.Full())
-        {
-            DM_MEMORY_SCOPE("Resource/Preload");
             items.SetCapacity(items.Capacity() ? items.Capacity() * 2 : 16);
-        }
-
         items.Push(item);
     }
 
@@ -625,14 +620,12 @@ namespace dmResource
             type = node->m_Type;
         }
         {
-            DM_MEMORY_SCOPE("Resource");
             DM_PROFILE("ResourceLoad");
             DM_PROFILE_DYN(path, 0);
             if (!load->m_Provided)
                 LoadProfileAddTime(&load->m_Profile, LOAD_PROFILE_QUEUE, load->m_Profile.m_StartTime);
             if (!load->m_Provided)
             {
-                DM_MEMORY_SCOPE("Read");
                 uint32_t size = ResourceTypeIsStreaming(type) ? ResourceTypeGetPreloadSize(type) : RESOURCE_INVALID_PRELOAD_SIZE;
                 uint64_t start = LoadProfileTime(&load->m_Profile);
                 load->m_ReadResult = LoadResourceToBuffer(context->m_Factory, path, path, size, &load->m_FileSize, &load->m_BufferSize, &load->m_Buffer);
@@ -657,7 +650,6 @@ namespace dmResource
                     params.m_HintInfo = &hint;
                     params.m_PreloadData = &load->m_PreloadData;
                     params.m_IsBufferOwnershipTransferred = load->m_Provided ? 0 : &load->m_BufferTransferred;
-                    DM_MEMORY_SCOPE("Preload");
                     DM_PROFILE("ResourcePreload");
                     uint64_t start = LoadProfileTime(&load->m_Profile);
                     load->m_PreloadResult = (Result)type->m_PreloadFunction(&params);
@@ -794,7 +786,6 @@ namespace dmResource
 
     LoadContext* NewLoadContext(HFactory factory)
     {
-        DM_MEMORY_SCOPE("Resource/Preload");
         LoadContext* context = new LoadContext();
         context->m_Factory = factory;
         context->m_Creating = INVALID_LOAD_INDEX;
@@ -987,7 +978,6 @@ namespace dmResource
             uint32_t previous = context->m_Creating;
             context->m_Creating = index;
             {
-                DM_MEMORY_SCOPE("Resource/Create");
                 DM_PROFILE("ResourceCreate");
                 DM_PROFILE_DYN(path, 0);
                 uint64_t start = LoadProfileTime(&load->m_Profile);
@@ -1058,7 +1048,6 @@ namespace dmResource
         uint32_t previous = context->m_Creating;
         context->m_Creating = index;
         {
-            DM_MEMORY_SCOPE("Resource/PostCreate");
             DM_PROFILE("ResourcePostCreate");
             DM_PROFILE_DYN(params.m_Filename, 0);
             uint64_t start = LoadProfileTime(&load->m_Profile);

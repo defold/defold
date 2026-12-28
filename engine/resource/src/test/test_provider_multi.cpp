@@ -228,7 +228,7 @@ TEST_F(ArchiveProvidersMulti, ReadFile)
 
         ASSERT_ARRAY_EQ_LEN(raw_file, resource, resource_size);
 
-        AlignedFree(raw_file);
+        dmMemory::AlignedFree(raw_file);
         delete[] resource;
     }
 }

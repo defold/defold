@@ -90,7 +90,7 @@ static void FreeReferenceFont(ReferenceFont* font)
     hb_blob_destroy(font->m_HBBlob);
     FontHarfbuzzDestroy(font->m_Harfbuzz);
     FontTrueTypeDestroy(font->m_TrueType);
-    AlignedFree(font->m_Data);
+    dmMemory::AlignedFree(font->m_Data);
 }
 
 static void CompareOutlineType(ReferenceFont* font, FontOutlineType expected)

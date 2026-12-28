@@ -13,7 +13,6 @@
 // specific language governing permissions and limitations under the License.
 
 #include <dlib/memory.h>
-#include <dlib/memprofile.h>
 #include <render/render.h>
 #include <render/render_private.h>
 #include <render/render_command.h>
@@ -44,7 +43,7 @@ HConstant NewConstant(dmhash_t name_hash)
 void DeleteConstant(HConstant constant)
 {
    if (constant->m_AllocatedValues)
-        AlignedFree(constant->m_Values);
+        dmMemory::AlignedFree(constant->m_Values);
     delete constant;
 }
 
@@ -58,13 +57,13 @@ Result SetConstantValues(HConstant constant, dmVMath::Vector4* values, uint32_t 
 {
     if (num_values > constant->m_NumValues)
     {
-        dmVMath::Vector4* newmem = (dmVMath::Vector4*)AlignedAlloc(16, num_values * sizeof(dmVMath::Vector4));
-        if (!newmem)
+        dmVMath::Vector4* newmem = 0;
+        if (dmMemory::RESULT_OK != dmMemory::AlignedMalloc((void**)&newmem, 16,  num_values * sizeof(dmVMath::Vector4)))
         {
             return RESULT_OUT_OF_RESOURCES;
         }
         if (constant->m_AllocatedValues)
-            AlignedFree(constant->m_Values);
+            dmMemory::AlignedFree(constant->m_Values);
         constant->m_Values = newmem;
     }
 
@@ -78,7 +77,7 @@ Result SetConstantValues(HConstant constant, dmVMath::Vector4* values, uint32_t 
 Result SetConstantValuesRef(HConstant constant, dmVMath::Vector4* values, uint32_t num_values)
 {
    if (constant->m_AllocatedValues)
-        AlignedFree(constant->m_Values);
+        dmMemory::AlignedFree(constant->m_Values);
 
     constant->m_AllocatedValues = 0;
     constant->m_NumValues = num_values;
@@ -187,7 +186,6 @@ static inline NamedConstantBuffer::Constant* FindNamedConstant(HNamedConstantBuf
 
 HNamedConstantBuffer NewNamedConstantBuffer()
 {
-    DM_MEMORY_SCOPE("Constants");
     HNamedConstantBuffer buffer = new NamedConstantBuffer();
     buffer->m_Constants.SetCapacity(16);
     return buffer;
@@ -284,7 +282,6 @@ Result SetNamedConstantAtIndex(HNamedConstantBuffer buffer, dmhash_t name_hash, 
 
         if (buffer->m_Values.Remaining() < value_size)
         {
-            DM_MEMORY_SCOPE("Constants");
             buffer->m_Values.OffsetCapacity(value_size - buffer->m_Values.Remaining());
         }
 
@@ -311,7 +308,6 @@ Result SetNamedConstantAtIndex(HNamedConstantBuffer buffer, dmhash_t name_hash, 
 
         if (buffer->m_Values.Remaining() < num_values_expand)
         {
-            DM_MEMORY_SCOPE("Constants");
             buffer->m_Values.OffsetCapacity(num_values_expand);
         }
 
@@ -361,10 +357,7 @@ void SetNamedConstant(HNamedConstantBuffer buffer, dmhash_t name_hash, dmVMath::
             constants.OffsetCapacity(8);
 
         if (buffer->m_Values.Remaining() < num_values)
-        {
-            DM_MEMORY_SCOPE("Constants");
             buffer->m_Values.OffsetCapacity(num_values - buffer->m_Values.Remaining());
-        }
 
         uint32_t values_index = buffer->m_Values.Size();
 

@@ -143,7 +143,9 @@ union SaveLoadBuffer
     {
         if (required_size > MAX_BUFFER_SIZE)
         {
-            return (char*)AlignedAlloc(16, required_size);
+            char* buffer = 0;
+            dmMemory::AlignedMalloc((void**)&buffer, 16, required_size);
+            return buffer;
         }
         else
         {
@@ -155,7 +157,7 @@ union SaveLoadBuffer
     {
         if (buffer != g_saveload.m_buffer)
         {
-            AlignedFree(buffer);
+            dmMemory::AlignedFree(buffer);
         }
     }
 
@@ -1391,7 +1393,7 @@ union SaveLoadBuffer
     {
         if (buffer->m_External)
         {
-            AlignedFree(buffer->m_External);
+            dmMemory::AlignedFree(buffer->m_External);
             buffer->m_External = 0;
             buffer->m_Capacity = 0;
         }
@@ -1413,8 +1415,7 @@ union SaveLoadBuffer
         lua_setmetatable(L, -2);
         if (large)
         {
-            buffer->m_External = AlignedAlloc(SERIALIZE_BUFFER_ALIGNMENT, capacity);
-            if (!buffer->m_External)
+            if (dmMemory::AlignedMalloc(&buffer->m_External, SERIALIZE_BUFFER_ALIGNMENT, capacity) != dmMemory::RESULT_OK)
             {
                 luaL_error(L, "Could not allocate %d bytes for table serialization.", capacity);
             }

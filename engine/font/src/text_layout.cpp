@@ -19,7 +19,6 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include <dlib/memprofile.h>
 #include <dmsdk/dlib/hash.h>
 #include <dmsdk/dlib/log.h>
 #include <dmsdk/dlib/utf8.h>
@@ -1758,7 +1757,6 @@ TextResult TextLayoutCreate(HFontCollection collection,
                             uint32_t* codepoints, uint32_t num_codepoints,
                             TextLayoutSettings* settings, HTextLayout* outlayout)
 {
-    DM_MEMORY_SCOPE("Font/Layout");
 #if defined(FONT_USE_SKRIBIDI)
     TextLayoutType layout_type = FontCollectionGetLayoutType(collection);
     if (layout_type == TEXT_LAYOUT_TYPE_FULL)
@@ -1772,7 +1770,6 @@ TextResult TextLayoutCreate(HFontCollection collection,
 TextResult TextLayoutCreateMarkup(HFontCollection collection, HMarkup markup,
                                   TextLayoutSettings* settings, HTextLayout* outlayout)
 {
-    DM_MEMORY_SCOPE("Font/Layout");
 #if defined(FONT_USE_SKRIBIDI)
     if (FontCollectionGetLayoutType(collection) == TEXT_LAYOUT_TYPE_FULL)
     {

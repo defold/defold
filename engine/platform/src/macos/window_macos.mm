@@ -17,7 +17,6 @@
 #import <QuartzCore/CAMetalLayer.h>
 #include "../platform_window_osx.h"
 #include <dlib/log.h>
-#include <dlib/memprofile.h>
 #include <math.h>
 #include <string.h>
 #include <new>
@@ -244,7 +243,6 @@ namespace dmPlatform
 
     HWindow NewWindow()
     {
-        DM_MEMORY_SCOPE("Platform/Window");
         @autoreleasepool
         {
             if (![NSThread isMainThread])
@@ -451,7 +449,6 @@ namespace dmPlatform
 
     WindowResult OpenWindow(HWindow window, const WindowCreateParams& params)
     {
-        DM_MEMORY_SCOPE("Platform/Window");
         @autoreleasepool
         {
             if (window->m_Window)
@@ -662,13 +659,10 @@ namespace dmPlatform
 
             DispatchPendingWindowFocus();
 
+            NSEvent* event;
+            while ((event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES]))
             {
-                DM_MEMORY_SCOPE("Platform/Events");
-                NSEvent* event;
-                while ((event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES]))
-                {
-                    [NSApp sendEvent:event];
-                }
+                [NSApp sendEvent:event];
             }
 
             for (NSWindow* native in windows)

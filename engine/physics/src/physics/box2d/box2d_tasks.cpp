@@ -22,7 +22,6 @@
 #include <dlib/condition_variable.h>
 #include <dlib/dstrings.h>
 #include <dlib/mutex.h>
-#include <dlib/memprofile.h>
 #include <dlib/time.h>
 
 namespace dmPhysics
@@ -97,7 +96,6 @@ namespace dmPhysics
 
     static void Worker(void* user_context)
     {
-        DM_MEMORY_SCOPE("Box2Dv3");
         Box2DTaskContext* context = (Box2DTaskContext*)user_context;
         while (!dmAtomicLoadAcquire32(&context->m_Stop))
         {

@@ -220,19 +220,17 @@ namespace dmDDF
 
         if (HasFixedLayout(desc))
         {
+            char* message_buffer = 0;
             uint32_t allocation_size = desc->m_Size > 0 ? desc->m_Size : 1;
-            char* message_buffer = (char*)AlignedAlloc(16, allocation_size);
-            if (!message_buffer)
-            {
+            if (dmMemory::AlignedMalloc((void**) &message_buffer, 16, allocation_size) != dmMemory::RESULT_OK)
                 return RESULT_INTERNAL_ERROR;
-            }
 
             LoadContext load_context(message_buffer, allocation_size, false, options);
             Message message = load_context.AllocMessage(desc);
             Result e = DoLoadMessage(&load_context, &input_buffer, desc, &message);
             if (e != RESULT_OK)
             {
-                AlignedFree(message_buffer);
+                dmMemory::AlignedFree(message_buffer);
                 *out_message = 0;
                 return e;
             }
@@ -257,12 +255,10 @@ namespace dmDDF
 
         int aligned_base_memory = DM_ALIGN(load_context.GetMemoryUsage(), 16);
         int message_buffer_size = aligned_base_memory + load_context.GetDynamicTypeMemorySize();
-        char* message_buffer = (char*)AlignedAlloc(16, message_buffer_size);
-        if (!message_buffer)
-        {
-            return RESULT_INTERNAL_ERROR;
-        }
+        char* message_buffer = 0;
 
+        dmMemory::AlignedMalloc((void**)&message_buffer, 16, message_buffer_size);
+        assert(message_buffer);
         load_context.SetMemoryBuffer(message_buffer, message_buffer_size, false, aligned_base_memory);
 
         Message message = load_context.AllocMessage(desc);
@@ -279,7 +275,7 @@ namespace dmDDF
         }
         else
         {
-            AlignedFree(message_buffer);
+            dmMemory::AlignedFree((void*) message_buffer);
             *out_message = 0;
         }
         return e;
@@ -304,23 +300,18 @@ namespace dmDDF
                 return RESULT_IO_ERROR;
             }
 
-            void* buffer = AlignedAlloc(16, size);
-            if (!buffer)
-            {
-                fclose(f);
-                return RESULT_INTERNAL_ERROR;
-            }
-
+            void* buffer = 0;
+            assert(dmMemory::RESULT_OK == dmMemory::AlignedMalloc(&buffer, 16, size));
             if ( fread(buffer, 1, size, f) != (size_t) size )
             {
-                AlignedFree(buffer);
+                dmMemory::AlignedFree(buffer);
                 fclose(f);
                 return RESULT_IO_ERROR;
             }
 
             Result e = LoadMessage(buffer, (uint32_t) size, desc, message);
             fclose(f);
-            AlignedFree(buffer);
+            dmMemory::AlignedFree(buffer);
             return e;
         }
         else
@@ -454,7 +445,7 @@ namespace dmDDF
     void FreeMessage(void* message)
     {
         assert(message);
-        AlignedFree(message);
+        dmMemory::AlignedFree(message);
     }
 
     #undef DDF_CHECK_RESULT

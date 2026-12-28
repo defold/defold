@@ -107,7 +107,7 @@ TEST(FontVector, ColorBoundsWithoutBaseOutline)
         TextLayoutRelease(layout);
         FontCollectionDestroy(collection);
         FontDestroy(font);
-        AlignedFree(data);
+        dmMemory::AlignedFree(data);
     }
 }
 

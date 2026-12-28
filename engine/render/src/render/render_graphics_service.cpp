@@ -190,8 +190,8 @@ namespace dmRender
         void* payload = 0;
         if (payload_size)
         {
-            payload = AlignedAlloc(16, payload_size);
-            if (!payload)
+            dmMemory::Result result = dmMemory::AlignedMalloc(&payload, 16, payload_size);
+            if (result != dmMemory::RESULT_OK)
             {
                 return GRAPHICS_SERVICE_OUT_OF_MEMORY;
             }
@@ -388,7 +388,7 @@ namespace dmRender
                 request.m_Complete(request.m_CompleteContext, request.m_Result, request.m_Payload, request.m_PayloadSize);
             }
 
-            AlignedFree(request.m_Payload);
+            dmMemory::AlignedFree(request.m_Payload);
 
             {
                 DM_MUTEX_OPTIONAL_SCOPED_LOCK(service->m_Mutex);

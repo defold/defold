@@ -47,7 +47,6 @@ dmExtension::Result InitializeTest(dmExtension::Params* params)
 
 dmExtension::Result UpdateTest(dmExtension::Params* params)
 {
-    DM_MEMORY_SCOPE("Update");
     float before = -1.0f;
     g_TestCustomEventDTValid &= dmExtension::ParamsGetFloat(params, dmExtension::PARAM_DT, &before);
     uint32_t value = 42;
@@ -59,7 +58,6 @@ dmExtension::Result UpdateTest(dmExtension::Params* params)
 
 void OnEventTest(dmExtension::Params* params, dmhash_t event_id, const void* data, uint32_t data_size)
 {
-    DM_MEMORY_SCOPE_DYN(event_id == dmEngine::EVENT_WINDOW ? "Window" : "Custom");
     if (event_id == dmEngine::EVENT_WINDOW && data && data_size == sizeof(dmEngine::WindowEvent))
     {
         const dmEngine::WindowEvent* event = (const dmEngine::WindowEvent*)data;

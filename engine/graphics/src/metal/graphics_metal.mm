@@ -24,7 +24,6 @@
 #endif
 
 #include <dlib/math.h>
-#include <dlib/memprofile.h>
 #include <dlib/dstrings.h>
 #include <dlib/profile.h>
 #include <dlib/log.h>
@@ -215,40 +214,18 @@ namespace dmGraphics
         }
     }
 
-    // Count only owned storage. The drawable and the main target's aliases
-    // are borrowed. A retired resource stays live until the frame releases it.
-    static void TrackMetalAllocation(MetalContext* context, MTL::Resource* resource, MemoryType type)
-    {
-        MemoryTracker& memory = context->m_BaseContext.m_Memory;
-        if (memory.m_Enabled && resource)
-        {
-            memory.Add(type, (int64_t) resource->allocatedSize());
-        }
-    }
-
-    static void ReleaseMetalAllocation(MetalContext* context, MTL::Resource* resource, MemoryType type)
-    {
-        MemoryTracker& memory = context->m_BaseContext.m_Memory;
-        if (memory.m_Enabled)
-        {
-            memory.Add(type, -(int64_t) resource->allocatedSize());
-        }
-
-        resource->release();
-    }
-
-    static void ReleaseMetalDeviceBuffer(MetalContext* context, MetalDeviceBuffer* device_buffer)
+    static void ReleaseMetalDeviceBuffer(MetalDeviceBuffer* device_buffer)
     {
         if (device_buffer->m_Buffer)
         {
-            ReleaseMetalAllocation(context, device_buffer->m_Buffer, device_buffer->m_MemoryType);
+            device_buffer->m_Buffer->release();
             device_buffer->m_Buffer = 0;
         }
         device_buffer->m_Base.m_Size = 0;
         device_buffer->m_Destroyed = 0;
     }
 
-    static void ReleaseMetalTexture(MetalContext* context, MetalTexture*& texture)
+    static void ReleaseMetalTexture(MetalTexture*& texture)
     {
         if (!texture)
         {
@@ -256,7 +233,7 @@ namespace dmGraphics
         }
         if (texture->m_Texture)
         {
-            ReleaseMetalAllocation(context, texture->m_Texture, texture->m_MemoryType);
+            texture->m_Texture->release();
             texture->m_Texture = 0;
         }
         delete texture;
@@ -268,7 +245,6 @@ namespace dmGraphics
         if (!g_MetalContext)
         {
             g_MetalContext = new MetalContext(params);
-            g_MetalContext->m_BaseContext.m_Memory.Initialize();
 
             if (MetalInitialize(g_MetalContext))
             {
@@ -303,14 +279,13 @@ namespace dmGraphics
             return;
         }
 
-        MetalResourceToDestroy resource_to_destroy = {};
+        MetalResourceToDestroy resource_to_destroy;
         resource_to_destroy.m_ResourceType = resource->GetType();
 
         switch(resource_to_destroy.m_ResourceType)
         {
             case RESOURCE_TYPE_DEVICE_BUFFER:
                 {
-                    resource_to_destroy.m_MemoryType = ((MetalDeviceBuffer*) resource)->m_MemoryType;
                     resource_to_destroy.m_DeviceBuffer = ((MetalDeviceBuffer*) resource)->m_Buffer;
                     if (resource_to_destroy.m_DeviceBuffer == 0x0)
                     {
@@ -319,7 +294,6 @@ namespace dmGraphics
                 } break;
             case RESOURCE_TYPE_TEXTURE:
                 {
-                    resource_to_destroy.m_MemoryType = ((MetalTexture*) resource)->m_MemoryType;
                     resource_to_destroy.m_Texture = ((MetalTexture*) resource)->m_Texture;
                     if (resource_to_destroy.m_Texture == 0x0)
                     {
@@ -340,7 +314,7 @@ namespace dmGraphics
         resource->m_Destroyed = 1;
     }
 
-    void MetalFlushResourcesToDestroy(MetalContext* context, MetalResourcesToDestroyList* resource_list)
+    static void FlushResourcesToDestroy(MetalContext* context, MetalResourcesToDestroyList* resource_list)
     {
         // Synchronize the completion thread's snapshot access with TakePending().
         DM_MUTEX_SCOPED_LOCK(context->m_ResourceRetirementQueue->m_Mutex);
@@ -351,10 +325,10 @@ namespace dmGraphics
                 switch(resource_list->Begin()[i].m_ResourceType)
                 {
                     case RESOURCE_TYPE_DEVICE_BUFFER:
-                        ReleaseMetalAllocation(context, resource_list->Begin()[i].m_DeviceBuffer, resource_list->Begin()[i].m_MemoryType);
+                        resource_list->Begin()[i].m_DeviceBuffer->release();
                         break;
                     case RESOURCE_TYPE_TEXTURE:
-                        ReleaseMetalAllocation(context, resource_list->Begin()[i].m_Texture, resource_list->Begin()[i].m_MemoryType);
+                        resource_list->Begin()[i].m_Texture->release();
                         break;
                     case RESOURCE_TYPE_PROGRAM:
                     case RESOURCE_TYPE_RENDER_TARGET:
@@ -468,11 +442,11 @@ namespace dmGraphics
             {
                 MetalFrameResource& frame = context->m_FrameResources[i];
 
-                MetalFlushResourcesToDestroy(context, frame.m_ResourcesToDestroy);
-                ReleaseMetalDeviceBuffer(context, &frame.m_ConstantScratchBuffer.m_DeviceBuffer);
+                FlushResourcesToDestroy(context, frame.m_ResourcesToDestroy);
+                ReleaseMetalDeviceBuffer(&frame.m_ConstantScratchBuffer.m_DeviceBuffer);
                 for (uint32_t j = 0; j < frame.m_ArgumentBufferPool.m_ScratchBufferPool.Size(); ++j)
                 {
-                    ReleaseMetalDeviceBuffer(context, &frame.m_ArgumentBufferPool.m_ScratchBufferPool[j].m_DeviceBuffer);
+                    ReleaseMetalDeviceBuffer(&frame.m_ArgumentBufferPool.m_ScratchBufferPool[j].m_DeviceBuffer);
                 }
 
                 if (frame.m_RenderCommandEncoder)
@@ -494,14 +468,9 @@ namespace dmGraphics
                 }
 
                 if (frame.m_MSAAColorTexture)
-                {
-                    ReleaseMetalAllocation(context, frame.m_MSAAColorTexture, MEMORY_TYPE_RENDER_TARGET);
-                }
-
+                    frame.m_MSAAColorTexture->release();
                 if (frame.m_MSAADepthTexture)
-                {
-                    ReleaseMetalAllocation(context, frame.m_MSAADepthTexture, MEMORY_TYPE_RENDER_TARGET);
-                }
+                    frame.m_MSAADepthTexture->release();
 
                 delete frame.m_ResourcesToDestroy;
                 frame.m_ResourcesToDestroy = 0;
@@ -523,7 +492,7 @@ namespace dmGraphics
             // still need releasing even though no further frame will be submitted.
             MetalResourcesToDestroyList pending_resources;
             context->m_ResourceRetirementQueue->TakePending(pending_resources);
-            MetalFlushResourcesToDestroy(context, &pending_resources);
+            FlushResourcesToDestroy(context, &pending_resources);
             delete context->m_ResourceRetirementQueue;
             if (context->m_FrameBoundarySemaphore)
             {
@@ -556,12 +525,12 @@ namespace dmGraphics
                 }
             }
 
-            ReleaseMetalTexture(context, context->m_DefaultTexture2D);
-            ReleaseMetalTexture(context, context->m_DefaultTexture3D);
-            ReleaseMetalTexture(context, context->m_DefaultTexture2DArray);
-            ReleaseMetalTexture(context, context->m_DefaultTextureCubeMap);
-            ReleaseMetalTexture(context, context->m_DefaultTexture2D32UI);
-            ReleaseMetalTexture(context, context->m_DefaultStorageImage2D);
+            ReleaseMetalTexture(context->m_DefaultTexture2D);
+            ReleaseMetalTexture(context->m_DefaultTexture3D);
+            ReleaseMetalTexture(context->m_DefaultTexture2DArray);
+            ReleaseMetalTexture(context->m_DefaultTextureCubeMap);
+            ReleaseMetalTexture(context->m_DefaultTexture2D32UI);
+            ReleaseMetalTexture(context->m_DefaultStorageImage2D);
 
             for (uint32_t i = 0; i < context->m_TextureSamplers.Size(); ++i)
             {
@@ -574,7 +543,7 @@ namespace dmGraphics
 
             if (context->m_MainDepthStencilTexture)
             {
-                ReleaseMetalAllocation(context, context->m_MainDepthStencilTexture, MEMORY_TYPE_RENDER_TARGET);
+                context->m_MainDepthStencilTexture->release();
                 context->m_MainDepthStencilTexture = 0;
             }
 
@@ -644,7 +613,6 @@ namespace dmGraphics
             {
                 return false;
             }
-            TrackMetalAllocation(context, device_buffer->m_Buffer, device_buffer->m_MemoryType);
             device_buffer->m_Base.m_Size = size;
             device_buffer->m_Destroyed = 0;
         }
@@ -687,7 +655,6 @@ namespace dmGraphics
     {
         MetalConstantScratchBuffer buffer = {};
         buffer.m_DeviceBuffer.m_StorageMode = MTL::StorageModeShared;
-        buffer.m_DeviceBuffer.m_MemoryType = MEMORY_TYPE_UNIFORM_BUFFER;
         buffer.EnsureSize(context, m_SizePerBuffer);
         m_ScratchBufferPool.OffsetCapacity(1);
         m_ScratchBufferPool.Push(buffer);
@@ -861,7 +828,6 @@ namespace dmGraphics
         desc->setUsage(MTL::TextureUsageRenderTarget);
 
         MTL::Texture* t = ctx->m_Device->newTexture(desc);
-        TrackMetalAllocation(ctx, t, MEMORY_TYPE_RENDER_TARGET);
         desc->release();
         return t;
     }
@@ -878,7 +844,6 @@ namespace dmGraphics
         desc->setStorageMode(MTL::StorageModePrivate);
         desc->setUsage(MTL::TextureUsageRenderTarget);
         MTL::Texture* texture = context->m_Device->newTexture(desc);
-        TrackMetalAllocation(context, texture, MEMORY_TYPE_RENDER_TARGET);
         return texture;
     }
 
@@ -986,7 +951,7 @@ namespace dmGraphics
         {
             if (context->m_MainDepthStencilTexture)
             {
-                ReleaseMetalAllocation(context, context->m_MainDepthStencilTexture, MEMORY_TYPE_RENDER_TARGET);
+                context->m_MainDepthStencilTexture->release();
             }
 
             context->m_MainDepthStencilTexture = CreateMainDepthStencilTexture(context, width, height);
@@ -999,11 +964,11 @@ namespace dmGraphics
                 MetalFrameResource& frame = context->m_FrameResources[i];
                 if (frame.m_MSAAColorTexture)
                 {
-                    ReleaseMetalAllocation(context, frame.m_MSAAColorTexture, MEMORY_TYPE_RENDER_TARGET);
+                    frame.m_MSAAColorTexture->release();
                 }
                 if (frame.m_MSAADepthTexture)
                 {
-                    ReleaseMetalAllocation(context, frame.m_MSAADepthTexture, MEMORY_TYPE_RENDER_TARGET);
+                    frame.m_MSAADepthTexture->release();
                 }
                 frame.m_MSAAColorTexture = CreateMSAATexture(context, width, height, MTL::PixelFormatBGRA8Unorm, context->m_MSAASampleCount);
                 if (!context->m_BaseContext.m_DisableDepthStencil)
@@ -1429,7 +1394,6 @@ namespace dmGraphics
         newSampler.m_MaxLod = maxLod;
         newSampler.m_MaxAnisotropy = maxAnisotropy;
 
-        DM_MEMORY_SCOPE("Samplers");
         uint32_t samplerIndex = context->m_TextureSamplers.Size();
         if (context->m_TextureSamplers.Full())
             context->m_TextureSamplers.OffsetCapacity(1);
@@ -1549,7 +1513,6 @@ namespace dmGraphics
             // the buffer can grow as needed.
             const uint32_t constant_buffer_size = 1024 * 8;
             context->m_FrameResources[i].m_ConstantScratchBuffer.m_DeviceBuffer.m_StorageMode = MTL::StorageModeShared;
-            context->m_FrameResources[i].m_ConstantScratchBuffer.m_DeviceBuffer.m_MemoryType = MEMORY_TYPE_UNIFORM_BUFFER;
             DeviceBufferUploadHelper(context, 0, constant_buffer_size, 0, &context->m_FrameResources[i].m_ConstantScratchBuffer.m_DeviceBuffer);
 
             // This is a fixed size per buffer in the pool
@@ -1983,7 +1946,6 @@ namespace dmGraphics
 
         // Create a render encoder for this render target. renderCommandEncoder() returns
         // an autoreleased object, so retain it before draining the local pool.
-        DM_MEMORY_SCOPE("Frame");
         NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
         MTL::RenderCommandEncoder* encoder = commandBuffer->renderCommandEncoder(rpDesc);
         if (encoder)
@@ -2056,7 +2018,6 @@ namespace dmGraphics
     static void MetalBeginFrame(HContext _context)
     {
         MetalContext* context = (MetalContext*) _context;
-        DM_MEMORY_SCOPE("Frame");
         dispatch_semaphore_wait(context->m_FrameBoundarySemaphore, DISPATCH_TIME_FOREVER);
 
         MetalFrameResource& frame = GetCurrentFrameResource(context);
@@ -2131,7 +2092,7 @@ namespace dmGraphics
     {
         MetalFrameResource& frame = context->m_FrameResources[frame_index];
 
-        MetalFlushResourcesToDestroy(context, frame.m_ResourcesToDestroy);
+        FlushResourcesToDestroy(context, frame.m_ResourcesToDestroy);
 
         if (frame.m_CommandBuffer)
         {
@@ -2331,7 +2292,6 @@ namespace dmGraphics
         MetalContext* context = (MetalContext*) _context;
         MetalDeviceBuffer* buffer = new MetalDeviceBuffer();
         memset(buffer, 0, sizeof(MetalDeviceBuffer));
-        buffer->m_MemoryType = MEMORY_TYPE_VERTEX_BUFFER;
 
         /*
         switch (buffer_usage)
@@ -2390,7 +2350,6 @@ namespace dmGraphics
         ubo->m_BaseUniformBuffer.m_BoundSet     = UNUSED_BINDING_OR_SET;
         ubo->m_BaseUniformBuffer.m_BoundBinding = UNUSED_BINDING_OR_SET;
         ubo->m_DeviceBuffer.m_StorageMode       = MTL::StorageModeShared;
-        ubo->m_DeviceBuffer.m_MemoryType = MEMORY_TYPE_UNIFORM_BUFFER;
 
         if (size > 0)
         {
@@ -2479,7 +2438,6 @@ namespace dmGraphics
         buffer->m_Base.m_Size = size;
         buffer->m_Base.m_Usage = buffer_usage;
         buffer->m_DeviceBuffer.m_StorageMode = MTL::StorageModeShared;
-        buffer->m_DeviceBuffer.m_MemoryType = MEMORY_TYPE_STORAGE_BUFFER;
         if (!DeviceBufferUploadHelper(context, data, size, 0, &buffer->m_DeviceBuffer))
         {
             delete buffer;
@@ -2523,7 +2481,6 @@ namespace dmGraphics
         MetalStorageBuffer* buffer = (MetalStorageBuffer*) storage_buffer;
         MetalDeviceBuffer   replacement = {};
         replacement.m_StorageMode = buffer->m_DeviceBuffer.m_StorageMode;
-        replacement.m_MemoryType = buffer->m_DeviceBuffer.m_MemoryType;
         if (!DeviceBufferUploadHelper(context, data, size, 0, &replacement))
         {
             return;
@@ -2605,7 +2562,6 @@ namespace dmGraphics
         MetalContext* context = (MetalContext*) _context;
         MetalDeviceBuffer* buffer = new MetalDeviceBuffer();
         memset(buffer, 0, sizeof(MetalDeviceBuffer));
-        buffer->m_MemoryType = MEMORY_TYPE_INDEX_BUFFER;
 
         /*
         switch (buffer_usage)
@@ -3193,7 +3149,6 @@ namespace dmGraphics
 
         if (!cached_pipeline)
         {
-            DM_MEMORY_SCOPE("Pipelines");
             MetalPipeline new_pipeline = {};
 
             if (!CreateComputePipeline(context, program, &new_pipeline))
@@ -3237,7 +3192,6 @@ namespace dmGraphics
 
         if (!cached_pipeline)
         {
-            DM_MEMORY_SCOPE("Pipelines");
             MetalPipeline new_pipeline = {};
 
             if (!CreatePipeline(context, rt, pipeline_state, program, vertexDeclaration, vertexDeclarationCount, &new_pipeline))
@@ -4542,8 +4496,6 @@ namespace dmGraphics
         }
 
         texture->m_Texture = native_texture;
-        texture->m_MemoryType = MEMORY_TYPE_RENDER_TARGET;
-        TrackMetalAllocation(context, native_texture, texture->m_MemoryType);
         texture->m_Destroyed = 0;
         if (native_texture->storageMode() != MTL::StorageModeMemoryless)
         {
@@ -4634,8 +4586,6 @@ namespace dmGraphics
             DestroyResourceDeferred(context, texture);
         }
         texture->m_Texture = context->m_Device->newTexture(desc);
-        texture->m_MemoryType = MEMORY_TYPE_TEXTURE;
-        TrackMetalAllocation(context, texture->m_Texture, texture->m_MemoryType);
         desc->release();
         texture->m_Destroyed = 0;
 
@@ -5583,7 +5533,6 @@ namespace dmGraphics
             return;
         }
 
-        DM_MEMORY_SCOPE("Texture");
         const TextureFormat format_orig = params.m_Format;
         TextureFormat format_upload = format_orig;
         TextureParams upload_params = params;
@@ -5741,8 +5690,6 @@ namespace dmGraphics
             return 0;
         }
 
-        // The job runs outside the scope that submitted the upload.
-        DM_MEMORY_SCOPE("Graphics");
         MetalUploadTextureData(context, tex, ap.m_Params);
 
         {
@@ -5826,7 +5773,7 @@ namespace dmGraphics
         }
         else
         {
-            MetalSetTexture(_context, texture, params);
+            SetTexture(_context, texture, params);
             if (callback)
             {
                 callback(texture, user_data);

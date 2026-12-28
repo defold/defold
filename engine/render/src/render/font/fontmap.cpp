@@ -19,7 +19,6 @@
 #include "font_renderer_private.h"
 
 #include <dlib/math.h>
-#include <dlib/memprofile.h>
 #include <dlib/mutex.h>
 #include <dlib/profile.h>
 #include <dlib/utf8.h>
@@ -618,7 +617,6 @@ namespace dmRender
             return FONT_RESULT_OK;
         }
 
-        DM_MEMORY_SCOPE("Font/Glyphs");
         FontResult r;
         FontType type = FontGetType(font);
 
