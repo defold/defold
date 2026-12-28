@@ -67,7 +67,7 @@ if(TARGET ddf)
 endif()
 
 file(GLOB FONT_SOURCES CONFIGURE_DEPENDS "${FONT_SRC_DIR}/*.cpp")
-list(FILTER FONT_SOURCES EXCLUDE REGEX "/fontgen(_.*)?\\.cpp$")
+list(FILTER FONT_SOURCES EXCLUDE REGEX "/fontgen(_[^/]*)?\\.cpp$")
 list(FILTER FONT_SOURCES EXCLUDE REGEX "/markup(_null)?\\.cpp$")
 list(FILTER FONT_SOURCES EXCLUDE REGEX "/text_layout_markup\\.cpp$")
 list(APPEND FONT_SOURCES
