@@ -106,6 +106,8 @@ add_subdirectory("${DEFOLD_HOME}/engine/sdk/src/test" sdk)
                 installed = root / 'build/installed/sdk/include/dmsdk'
                 installed.mkdir(parents=True)
                 (installed / 'public.h').write_text('#pragma once\n' if partial else '#error stale_header\n')
+                (installed / 'vectormath').mkdir()
+                (installed / 'vectormath/package.h').write_text('#error retired_package\n')
                 target = self.configure_target(root, 'test_sdk_includes_cpp', TARGET_PLATFORM='x86_64-linux',
                                                PARTIAL_SDK='ON' if partial else 'OFF')
                 dependencies = {dep['id'].split('::')[0] for dep in target['dependencies']}

@@ -241,7 +241,7 @@ endif()
 defold_register_test_target(test_sdk ON "${SDK_ROOT}")
 
 # SIMD backends require register types selected by the public entry headers.
-set(_sdk_exclude_dirs external lua dlib/simd)
+set(_sdk_exclude_dirs vectormath external lua dlib/simd)
 set(_sdk_exclude_files sdk.h)
 set(_sdk_exclude_endings
   _gen.hpp
