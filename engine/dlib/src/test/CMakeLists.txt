@@ -165,7 +165,7 @@ endif()
 dlib_add_test(test_socket DEFINES ${_dlib_test_socket_defines})
 
 if(TARGET_PLATFORM STREQUAL HOST_PLATFORM AND TARGET_PLATFORM MATCHES "macos$" AND NOT DLIB_USE_MBEDTLS)
-  # Exercise CFStream with a local CA even where the Java HTTP suite is disabled.
+  # Exercise CFStream with a local certificate even where the Java HTTP suite is disabled.
   dlib_add_test(test_sslsocket SKIP_RUN)
   _defold_find_python(_ssl_python)
   set(_ssl_command "${_ssl_python}" "${DLIB_ROOT}/scripts/run_test_sslsocket.py"
@@ -204,9 +204,6 @@ dlib_add_test(test_dstrings)
 if(NOT DLIB_TEST_SKIP_HTTP)
   dlib_add_test(test_http C SKIP_RUN)
   dlib_add_test(test_httpclient SKIP_RUN)
-  if("${DLIB_CORE_DIR}/sslsocket_mbedtls.cpp" IN_LIST DLIB_SOURCES)
-    target_compile_definitions(test_httpclient PRIVATE DM_TEST_MBEDTLS)
-  endif()
   if(NOT DLIB_TEST_SKIP_HTTP_RUN AND TARGET_PLATFORM STREQUAL HOST_PLATFORM)
     # The C HTTP tests use endpoints provided by dlib's Java server.
     set(_http_server_classes "${CMAKE_CURRENT_BINARY_DIR}/http_server")

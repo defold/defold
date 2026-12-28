@@ -174,8 +174,7 @@ static int RecvTimeout(void* _ctx, unsigned char* buf, size_t len, uint32_t time
 
     if (timeout == 0 && ctx->m_Timeout != 0)
     {
-        // A positive timeout below one millisecond must not become an unlimited wait.
-        timeout = dmMath::Max(1U, (uint32_t)(ctx->m_Timeout / 1000));
+        timeout = ctx->m_Timeout / 1000;
     }
 
     dmFileDescriptor::Poller poller;
@@ -344,12 +343,6 @@ Result Delete(Socket socket)
         free(socket);
     }
     return RESULT_OK;
-}
-
-Result New(dmSocket::Socket socket, const char* host, uint64_t timeout, int* cancelflag, Socket* sslsocket)
-{
-    (void)cancelflag;
-    return New(socket, host, timeout, sslsocket);
 }
 
 Result New(dmSocket::Socket socket, const char* host, uint64_t timeout, Socket* sslsocket)
