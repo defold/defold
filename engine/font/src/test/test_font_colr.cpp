@@ -576,7 +576,7 @@ TEST(FontColr, NotoEmojiLayersAndBounds)
     // Any previously working graph becoming unsupported fails this check.
     ASSERT_EQ(9974027943221373762ULL, support_hash);
     FontTrueTypeDestroy(font);
-    dmMemory::AlignedFree(data);
+    AlignedFree(data);
 }
 
 int main(int argc, char** argv)

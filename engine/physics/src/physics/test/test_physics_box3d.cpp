@@ -588,14 +588,12 @@ static uint32_t g_HullAllocations;
 static void* CountHullAllocation(size_t size, int alignment)
 {
     ++g_HullAllocations;
-    void* memory = 0;
-    dmMemory::AlignedMalloc(&memory, alignment, size);
-    return memory;
+    return AlignedAlloc(alignment, size);
 }
 
 static void FreeHullAllocation(void* memory, size_t)
 {
-    dmMemory::AlignedFree(memory);
+    AlignedFree(memory);
 }
 
 static void CheckOffOriginIdentityHull(float width)

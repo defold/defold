@@ -20,6 +20,7 @@
 #include <dlib/dalloca.h>
 #include <dlib/hash.h>
 #include <dlib/log.h>
+#include <dlib/memprofile.h>
 
 #include <string.h>
 #include <setjmp.h>
@@ -31,6 +32,110 @@
 class ScriptTestLua : public dmScriptTest::ScriptTest
 {
 };
+
+#if defined(DM_MEMORY_SCOPES)
+// Lua owns its state and userdata even inside a resource scope. GC and close must release both.
+TEST(ScriptLuaMemory, HeapLifetime)
+{
+    using namespace dmMemProfile;
+    const HScope lua_heap = RegisterScope(RegisterScope(0, "Lua"), "Heap");
+    const HScope resource = RegisterScope(0, "Resource");
+    ScopeStats before[MAX_SCOPES], created[MAX_SCOPES], live[MAX_SCOPES], collected[MAX_SCOPES], closed[MAX_SCOPES];
+    ASSERT_TRUE(AreScopesEnabled());
+    GetScopeStats(before);
+    dmScript::ContextParams params = {};
+    dmScript::HContext context = dmScript::NewContext(params);
+    lua_State* L = dmScript::GetLuaState(context);
+    GetScopeStats(created);
+
+    const size_t size = 64 * 1024;
+    {
+        DM_MEMORY_SCOPE("Resource");
+        lua_newuserdata(L, size);
+        GetScopeStats(live);
+    }
+    lua_pop(L, 1);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    GetScopeStats(collected);
+    dmScript::DeleteContext(context);
+    GetScopeStats(closed);
+
+    ASSERT_GT(created[lua_heap].m_LiveBytes, before[lua_heap].m_LiveBytes);
+    ASSERT_GE(live[lua_heap].m_LiveBytes, created[lua_heap].m_LiveBytes + size);
+    ASSERT_EQ(created[resource].m_TotalCount, live[resource].m_TotalCount);
+    ASSERT_GE(live[lua_heap].m_LiveBytes, collected[lua_heap].m_LiveBytes + size);
+    ASSERT_EQ(before[lua_heap].m_LiveBytes, closed[lua_heap].m_LiveBytes);
+    ASSERT_EQ(before[lua_heap].m_LiveCount, closed[lua_heap].m_LiveCount);
+}
+
+// Check requested bytes against the VM and keep other states alive when a state closes.
+TEST(ScriptLuaMemory, MultipleHeaps)
+{
+    using namespace dmMemProfile;
+    const HScope lua_heap = RegisterScope(RegisterScope(0, "Lua"), "Heap");
+    ScopeStats before[MAX_SCOPES], both[MAX_SCOPES], remaining[MAX_SCOPES], closed[MAX_SCOPES];
+    ASSERT_TRUE(AreScopesEnabled());
+    GetScopeStats(before);
+    dmScript::ContextParams params = {};
+    dmScript::HContext first = dmScript::NewContext(params);
+    dmScript::HContext second = dmScript::NewContext(params);
+    lua_State* a = dmScript::GetLuaState(first);
+    lua_State* b = dmScript::GetLuaState(second);
+    lua_newuserdata(a, 1024);
+    lua_newuserdata(b, 8192);
+    uint64_t first_bytes = (uint64_t)lua_gc(a, LUA_GCCOUNT, 0) * 1024 + lua_gc(a, LUA_GCCOUNTB, 0);
+    uint64_t second_bytes = (uint64_t)lua_gc(b, LUA_GCCOUNT, 0) * 1024 + lua_gc(b, LUA_GCCOUNTB, 0);
+    GetScopeStats(both);
+    dmScript::DeleteContext(first);
+    GetScopeStats(remaining);
+    dmScript::DeleteContext(second);
+    GetScopeStats(closed);
+
+    ASSERT_EQ(first_bytes + second_bytes, both[lua_heap].m_LiveBytes - before[lua_heap].m_LiveBytes);
+    ASSERT_EQ(second_bytes, remaining[lua_heap].m_LiveBytes - before[lua_heap].m_LiveBytes);
+    ASSERT_EQ(before[lua_heap].m_LiveBytes, closed[lua_heap].m_LiveBytes);
+    ASSERT_EQ(before[lua_heap].m_LiveCount, closed[lua_heap].m_LiveCount);
+    // FinalizeSys can intern a registry key while closing a state. Those
+    // allocations belong in the cumulative total even after the heap is gone.
+    ASSERT_GE(remaining[lua_heap].m_TotalBytes, both[lua_heap].m_TotalBytes);
+    ASSERT_GE(closed[lua_heap].m_TotalBytes, remaining[lua_heap].m_TotalBytes);
+}
+
+// Grow and shrink one block through the actual Lua allocator without adding entries to the native heap.
+TEST_F(ScriptTestLua, AllocatorResizes)
+{
+    using namespace dmMemProfile;
+    const HScope lua_heap = RegisterScope(RegisterScope(0, "Lua"), "Heap");
+    void* data;
+    lua_Alloc allocate = lua_getallocf(L, &data);
+    const HScope resource = RegisterScope(0, "Resource");
+    ScopeStats before[MAX_SCOPES], live[MAX_SCOPES], after[MAX_SCOPES];
+    ASSERT_TRUE(AreScopesEnabled());
+    GetScopeStats(before);
+    {
+        DM_MEMORY_SCOPE("Resource");
+        void* ptr = allocate(data, 0, 0, 75);
+        ASSERT_NE((void*)0, ptr);
+        ptr = allocate(data, ptr, 75, 1207);
+        ASSERT_NE((void*)0, ptr);
+        // LuaJIT rejects oversized growth before touching the original block.
+        ASSERT_EQ((void*)0, allocate(data, ptr, 1207, SIZE_MAX));
+        ptr = allocate(data, ptr, 1207, 42);
+        ASSERT_NE((void*)0, ptr);
+        GetScopeStats(live);
+        ASSERT_EQ((void*)0, allocate(data, ptr, 42, 0));
+    }
+    GetScopeStats(after);
+    ASSERT_EQ(42U, live[lua_heap].m_LiveBytes - before[lua_heap].m_LiveBytes);
+    ASSERT_EQ(1U, live[lua_heap].m_LiveCount - before[lua_heap].m_LiveCount);
+    ASSERT_EQ(3U, live[lua_heap].m_TotalCount - before[lua_heap].m_TotalCount);
+    ASSERT_EQ(75U + 1207U + 42U, live[lua_heap].m_TotalBytes - before[lua_heap].m_TotalBytes);
+    ASSERT_GE(live[lua_heap].m_PeakBytes, before[lua_heap].m_LiveBytes + 1207U);
+    ASSERT_EQ(before[lua_heap].m_LiveBytes, after[lua_heap].m_LiveBytes);
+    ASSERT_EQ(before[lua_heap].m_LiveCount, after[lua_heap].m_LiveCount);
+    ASSERT_EQ(before[resource].m_TotalCount, after[resource].m_TotalCount);
+}
+#endif
 
 static const char* RemoveTableAddresses(char* str)
 {
@@ -1743,6 +1848,13 @@ int main(int argc, char **argv)
 {
     dmExportedSymbols();
     TestMainPlatformInit();
+#if defined(DM_MEMORY_SCOPES)
+    dmMemProfile::Initialize();
+#endif
     jc_test_init(&argc, argv);
-    return jc_test_run_all();
+    int result = jc_test_run_all();
+#if defined(DM_MEMORY_SCOPES)
+    dmMemProfile::Finalize();
+#endif
+    return result;
 }

@@ -24,8 +24,10 @@
 #include <font/font.h>
 #include <font/fontcollection.h>
 #include <font/font_glyphbank.h>
+#include <font/text_layout.h>
 #include <platform/window.hpp>
 #include <render/render.h>
+#include <render/render_private.h>
 #include <render/font/fontmap.h>
 
 #include "../profiler_render.h"
@@ -222,6 +224,27 @@ protected:
         dmRender::SetProjectionMatrix(m_Context, Matrix4::orthographic(0.0f, WIDTH, 0.0f, HEIGHT, 1.0f, -1.0f));
     }
 
+    void GetQueuedText(char* text, size_t capacity)
+    {
+        size_t offset = 0;
+        for (uint32_t i = 0; i < m_Context->m_TextContext.m_TextEntries.Size(); ++i)
+        {
+            HTextLayout layout = m_Context->m_TextContext.m_TextEntries[i].m_TextLayout;
+            ASSERT_NE((HTextLayout)0, layout);
+            const uint32_t count = TextLayoutGetGlyphCount(layout);
+            const TextGlyph* glyphs = TextLayoutGetGlyphs(layout);
+            ASSERT_LT(offset + count + 1, capacity);
+            for (uint32_t j = 0; j < count; ++j)
+            {
+                text[offset++] = (char) glyphs[j].m_Codepoint;
+            }
+
+            text[offset++] = '\n';
+        }
+
+        text[offset] = 0;
+    }
+
     void DeleteRenderContext()
     {
         ASSERT_FALSE(m_RenderContextDeleted);
@@ -230,6 +253,163 @@ protected:
         m_Context = 0;
     }
 };
+
+// Toggling a section on a frozen frame must hide only its rows and preserve them for redisplay.
+TEST_F(ProfilerRenderTest, IndependentMemoryAndProperties)
+{
+    using namespace dmProfileRender;
+    HRenderProfile profile = NewRenderProfile(60.0f);
+    ProfilerFrame* frame = CreateProfilerFrame();
+    ProfilePropertyValue value = {};
+    value.m_U32 = 12;
+    AddProperty(frame, dmHashString32("rmtp_Memory"), PROFILE_PROPERTY_TYPE_GROUP, value, 0, true);
+    AddProperty(frame, dmHashString32("rmtp_Current"), PROFILE_PROPERTY_TYPE_U32, value, 1, true);
+    AddProperty(frame, dmHashString32("rmtp_Lua"), PROFILE_PROPERTY_TYPE_U32, value, 2, true);
+    AddProperty(frame, dmHashString32("rmtp_DrawCalls"), PROFILE_PROPERTY_TYPE_U32, value, 0, false);
+    UpdateRenderProfile(profile, frame);
+    DeleteProfilerFrame(frame);
+    SetMode(profile, PROFILER_MODE_PAUSE);
+
+    QueueProfiler(profile);
+    uint32_t both = m_Context->m_TextContext.m_TextEntries.Size();
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+
+    // Each number has a label and a value, plus one heading per section.
+    SetPropertiesVisible(profile, false);
+    QueueProfiler(profile);
+    ASSERT_EQ(both - 3, m_Context->m_TextContext.m_TextEntries.Size());
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+
+    SetMemoryVisible(profile, false);
+    QueueProfiler(profile);
+    ASSERT_EQ(both - 8, m_Context->m_TextContext.m_TextEntries.Size());
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+
+    SetPropertiesVisible(profile, true);
+    QueueProfiler(profile);
+    ASSERT_EQ(both - 5, m_Context->m_TextContext.m_TextEntries.Size());
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+
+    SetMemoryVisible(profile, true);
+    QueueProfiler(profile);
+    ASSERT_EQ(both, m_Context->m_TextContext.m_TextEntries.Size());
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+    DeleteRenderProfile(profile);
+}
+
+// Full mode converts memory to Mb without rounding a 1 Kb scope to zero or scaling ordinary counters.
+TEST_F(ProfilerRenderTest, FullMemoryUnits)
+{
+    using namespace dmProfileRender;
+    HRenderProfile profile = NewRenderProfile(60.0f);
+    ProfilerFrame* frame = CreateProfilerFrame();
+    ProfilePropertyValue value = {};
+    value.m_U32 = 98765;
+    AddProperty(frame, dmHashString32("rmtp_Current"), PROFILE_PROPERTY_TYPE_U32, value, 1, true);
+    value.m_U32 = 1;
+    AddProperty(frame, dmHashString32("rmtp_Lua"), PROFILE_PROPERTY_TYPE_U32, value, 2, true);
+    value.m_U32 = 131072;
+    AddProperty(frame, dmHashString32("rmtp_Peak"), PROFILE_PROPERTY_TYPE_U32, value, 1, true);
+    value.m_U32 = 16384;
+    AddProperty(frame, dmHashString32("rmtp_GraphicsEstimated"), PROFILE_PROPERTY_TYPE_U32, value, 1, true);
+    value.m_U32 = 10240;
+    AddProperty(frame, dmHashString32("rmtp_Tracked"), PROFILE_PROPERTY_TYPE_U32, value, 1, true);
+    value.m_U32 = 23;
+    AddProperty(frame, dmHashString32("rmtp_DrawCalls"), PROFILE_PROPERTY_TYPE_U32, value, 0, false);
+    value.m_Bool = true;
+    AddProperty(frame, dmHashString32("rmtp_Visible"), PROFILE_PROPERTY_TYPE_BOOL, value, 0, false);
+    UpdateRenderProfile(profile, frame);
+    DeleteProfilerFrame(frame);
+    QueueProfiler(profile);
+
+    char text[512] = {};
+    GetQueuedText(text, sizeof(text));
+    ASSERT_NE((char*)0, strstr(text, "Memory (Mb)\n"));
+#if defined(__EMSCRIPTEN__)
+    ASSERT_NE((char*)0, strstr(text, "Wasm Memory\n96.45\n"));
+    ASSERT_NE((char*)0, strstr(text, "Peak Wasm Memory\n128.00\n"));
+#else
+    ASSERT_NE((char*)0, strstr(text, "Resident\n96.45\n"));
+    ASSERT_NE((char*)0, strstr(text, "Peak Resident\n128.00\n"));
+#endif
+    ASSERT_NE((char*)0, strstr(text, "Graphics\n16.00\n"));
+    const char* heap = strstr(text, "Heap\n10.00\n");
+    ASSERT_NE((const char*)0, heap);
+    ASSERT_NE((const char*)0, strstr(heap, "\n0.001\n"));
+    ASSERT_NE((char*)0, strstr(text, "\n23\n"));
+    ASSERT_NE((char*)0, strstr(text, "\nTrue\n"));
+
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+    DeleteRenderProfile(profile);
+}
+
+// Minimized playback must show the recorded memory readings after DrawCalls,
+// honor the Memory toggle and keep both detail panels hidden.
+TEST_F(ProfilerRenderTest, MinimizedMemory)
+{
+    using namespace dmProfileRender;
+    HRenderProfile profile = NewRenderProfile(60.0f);
+    ProfilerFrame* frame = CreateProfilerFrame();
+    ProfilePropertyValue value = {};
+    value.m_U32 = 23;
+    AddProperty(frame, dmHashString32("rmtp_DrawCalls"), PROFILE_PROPERTY_TYPE_U32, value, 0, false);
+    AddProperty(frame, dmHashString32("rmtp_Current"), PROFILE_PROPERTY_TYPE_U32, value, 1, false);
+    value.m_U32 = 98765;
+    AddProperty(frame, dmHashString32("rmtp_Current"), PROFILE_PROPERTY_TYPE_U32, value, 1, true);
+    value.m_U32 = 123456;
+    AddProperty(frame, dmHashString32("rmtp_Peak"), PROFILE_PROPERTY_TYPE_U32, value, 1, true);
+    value.m_U32 = 16384;
+    AddProperty(frame, dmHashString32("rmtp_GraphicsEstimated"), PROFILE_PROPERTY_TYPE_U32, value, 1, true);
+    value.m_U32 = 10240;
+    AddProperty(frame, dmHashString32("rmtp_Tracked"), PROFILE_PROPERTY_TYPE_U32, value, 1, true);
+    UpdateRenderProfile(profile, frame);
+    DeleteProfilerFrame(frame);
+    SetMode(profile, PROFILER_MODE_PAUSE);
+    SetViewMode(profile, PROFILER_VIEW_MODE_MINIMIZED);
+    SetPropertiesVisible(profile, false);
+
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        QueueProfiler(profile);
+        ASSERT_EQ(1u, m_Context->m_TextContext.m_TextEntries.Size());
+        char header[256] = {};
+        GetQueuedText(header, sizeof(header));
+
+        const char* draw_calls = strstr(header, "DrawCalls:");
+        ASSERT_NE((const char*)0, draw_calls);
+        ASSERT_NE((const char*)0, strstr(draw_calls, "23"));
+        ASSERT_NE((char*)0, strstr(header, "(Paused)"));
+        if (i == 0)
+        {
+#if defined(__EMSCRIPTEN__)
+            ASSERT_NE((const char*)0, strstr(draw_calls, "Wasm: 96.45 Mb"));
+#else
+            ASSERT_NE((const char*)0, strstr(draw_calls, "RSS: 96.45 Mb"));
+#endif
+            ASSERT_EQ((const char*)0, strstr(draw_calls, "Heap:"));
+            dmGraphics::SetWindowSize(m_GraphicsContext, 1280, HEIGHT);
+        }
+        else if (i == 1)
+        {
+#if defined(__EMSCRIPTEN__)
+            ASSERT_NE((const char*)0, strstr(draw_calls, "Wasm Memory: 96.45 Mb Peak Wasm Memory: 120.56 Mb"));
+#else
+            ASSERT_NE((const char*)0, strstr(draw_calls, "Resident: 96.45 Mb Peak Resident: 120.56 Mb"));
+#endif
+            ASSERT_NE((const char*)0, strstr(draw_calls, "Graphics: 16.00 Mb"));
+            ASSERT_NE((const char*)0, strstr(draw_calls, "Heap: 10.00 Mb"));
+            SetMemoryVisible(profile, false);
+        }
+        else
+        {
+            ASSERT_EQ((char*)0, strstr(header, " Mb"));
+        }
+
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_Context));
+    }
+
+    DeleteRenderProfile(profile);
+}
 
 TEST_F(ProfilerRenderTest, TransientLayoutsSurviveProfilerClearBeforeDraw)
 {

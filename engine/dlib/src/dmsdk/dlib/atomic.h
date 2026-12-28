@@ -146,4 +146,34 @@ inline int32_t dmAtomicGet32(int32_atomic_t *ptr)
     return dmAtomicAdd32(ptr, 0);
 }
 
+/*# load an integer with acquire ordering
+ * Observes data published by a matching dmAtomicStoreRelease32.
+ * @name dmAtomicLoadAcquire32
+ * @param ptr [type:int32_atomic_t*] Address to read.
+ * @return value [type:int32_t] Current value.
+ */
+static inline int32_t dmAtomicLoadAcquire32(int32_atomic_t* ptr)
+{
+#if defined(_MSC_VER)
+    return InterlockedCompareExchange((volatile long*)ptr, 0, 0);
+#else
+    return __atomic_load_n(ptr, __ATOMIC_ACQUIRE);
+#endif
+}
+
+/*# store an integer with release ordering
+ * Publishes preceding writes to readers using dmAtomicLoadAcquire32.
+ * @name dmAtomicStoreRelease32
+ * @param ptr [type:int32_atomic_t*] Address to update.
+ * @param value [type:int32_t] Value to store.
+ */
+static inline void dmAtomicStoreRelease32(int32_atomic_t* ptr, int32_t value)
+{
+#if defined(_MSC_VER)
+    InterlockedExchange((volatile long*)ptr, (long)value);
+#else
+    __atomic_store_n(ptr, value, __ATOMIC_RELEASE);
+#endif
+}
+
 #endif //DMSDK_ATOMIC_H
