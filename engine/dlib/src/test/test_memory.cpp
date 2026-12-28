@@ -26,16 +26,18 @@ TEST(dmMemory, Malloc)
 }
 
 // Container elements can have a smaller alignment than the platform allocator accepts.
-TEST(dmMemory, SmallAlignments)
+TEST(dmMemory, AlignedAlloc)
 {
-    for (unsigned alignment = 1; alignment <= 4; alignment *= 2)
+    for (unsigned alignment = 1; alignment <= 32; alignment *= 2)
     {
-        void* data = 0;
-        ASSERT_EQ(dmMemory::RESULT_OK, dmMemory::AlignedMalloc(&data, alignment, 3 * alignment));
+        void* data = AlignedAlloc(alignment, 3 * alignment);
         ASSERT_NE((void*)0, data);
         ASSERT_EQ(0u, (uintptr_t)data % alignment);
-        dmMemory::AlignedFree(data);
+        AlignedFree(data);
     }
+
+    ASSERT_EQ((void*)0, AlignedAlloc(0, 16));
+    ASSERT_EQ((void*)0, AlignedAlloc(6, 16));
 }
 
 TEST(dmMemory, AlignedMalloc)

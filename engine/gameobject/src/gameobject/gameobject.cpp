@@ -352,7 +352,7 @@ namespace dmGameObject
 
     Prototype::~Prototype()
     {
-        dmMemory::AlignedFree(m_Components);
+        AlignedFree(m_Components);
     }
 
     InputAction::InputAction()

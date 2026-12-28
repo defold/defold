@@ -55,13 +55,11 @@ namespace dmGameObject
             return dmResource::RESULT_OK;
         }
 
-        void* storage = 0;
-        if (dmMemory::AlignedMalloc(&storage, alignof(Prototype::Component), sizeof(Prototype::Component) * proto_desc->m_Components.m_Count) != dmMemory::RESULT_OK)
+        proto->m_Components = (Prototype::Component*)AlignedAlloc(alignof(Prototype::Component), sizeof(Prototype::Component) * proto_desc->m_Components.m_Count);
+        if (!proto->m_Components)
         {
             return dmResource::RESULT_OUT_OF_RESOURCES;
         }
-
-        proto->m_Components = (Prototype::Component*)storage;
 
         for (uint32_t i = 0; i < proto_desc->m_Components.m_Count; ++i)
         {

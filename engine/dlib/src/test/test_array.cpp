@@ -51,6 +51,7 @@ TEST(dmArray, TransferredStorage)
     data[0] = 42;
     owned.Set(data, 1, 2, false);
     owned.Swap(borrowed);
+    borrowed.SetCapacity(2);
     ASSERT_EQ(data, borrowed.Begin());
     borrowed.SetCapacity(3);
     ASSERT_EQ(42, borrowed[0]);

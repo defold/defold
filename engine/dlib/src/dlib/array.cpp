@@ -14,28 +14,45 @@
 
 #include "array.h"
 
-#include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace dmArrayUtil
 {
     void SetCapacity(uint32_t capacity, uint32_t type_size, uintptr_t* first, uintptr_t* last, uintptr_t* end)
     {
+        // Older SDKs allocate and release the backing array with new[] and delete[].
+        uintptr_t previous = *first;
+        SetCapacity(capacity, type_size, 0, first, last, end);
+        if (previous != *first)
+        {
+            delete[] (uint8_t*)previous;
+        }
+    }
+
+    void SetCapacity(uint32_t capacity, uint32_t type_size, size_t alignment, uintptr_t* first, uintptr_t* last, uintptr_t* end)
+    {
         uintptr_t old_capacity = (*last - *first) / type_size;
         // early-out for now change
         if (capacity == old_capacity)
+        {
             return;
+        }
 
-        // new backing storage
-        uint8_t *new_storage;
+        if (capacity > SIZE_MAX / type_size)
+        {
+            abort();
+        }
+
+        size_t bytes = (size_t)capacity * type_size;
+        uint8_t* new_storage = 0;
         if (capacity)
         {
-            new_storage = new uint8_t[capacity * type_size];
-            assert (new_storage != 0 && "SetCapacity could not allocate memory");
-        }
-        else
-        {
-            new_storage = 0;
+            new_storage = alignment ? (uint8_t*)AlignedAlloc(alignment, bytes) : new uint8_t[bytes];
+            if (!new_storage)
+            {
+                abort();
+            }
         }
 
         uintptr_t old_size = (*end - *first) / type_size;
@@ -43,16 +60,14 @@ namespace dmArrayUtil
         uintptr_t new_size = old_size < capacity ? old_size : capacity;
 
         // copy content if any
-        if (old_capacity)
+        if (new_size)
         {
-            if (new_size)
-                memcpy(new_storage, (void *)*first, (size_t)(type_size * (size_t)new_size));
-            delete[] (uint8_t*) *first;
+            memcpy(new_storage, (void*)*first, type_size * new_size);
         }
 
         *first = (uintptr_t)new_storage;
         *end   = (uintptr_t)new_storage + (new_size * type_size);
-        *last  = (uintptr_t)new_storage + (capacity * type_size);
+        *last  = (uintptr_t)new_storage + bytes;
     }
 }
 

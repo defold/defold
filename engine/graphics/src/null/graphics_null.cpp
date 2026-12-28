@@ -555,8 +555,15 @@ namespace dmGraphics
         {
             return 0;
         }
+
+        char* buffer = (char*)AlignedAlloc(alignof(Vector4), size ? size : 1);
+        if (!buffer)
+        {
+            return 0;
+        }
+
         VertexBuffer* vb = new VertexBuffer();
-        dmMemory::AlignedMalloc((void**)&vb->m_Buffer, alignof(Vector4), size);
+        vb->m_Buffer = buffer;
         vb->m_Copy = 0x0;
         vb->m_Base.m_Size = size;
         vb->m_DataSetCount = 0;
@@ -574,7 +581,7 @@ namespace dmGraphics
             return;
         VertexBuffer* vb = (VertexBuffer*)buffer;
         assert(vb->m_Copy == 0x0);
-        dmMemory::AlignedFree(vb->m_Buffer);
+        AlignedFree(vb->m_Buffer);
         delete vb;
     }
 
@@ -582,13 +589,22 @@ namespace dmGraphics
     {
         VertexBuffer* vb = (VertexBuffer*)buffer;
         assert(vb->m_Copy == 0x0);
+        char* new_buffer = (char*)AlignedAlloc(alignof(Vector4), size ? size : 1);
+        if (!new_buffer)
+        {
+            return;
+        }
+
+        if (data)
+        {
+            memcpy(new_buffer, data, size);
+        }
+
         ++vb->m_DataSetCount;
         vb->m_DataSetBytes += size;
-        dmMemory::AlignedFree(vb->m_Buffer);
-        dmMemory::AlignedMalloc((void**)&vb->m_Buffer, alignof(Vector4), size);
+        AlignedFree(vb->m_Buffer);
+        vb->m_Buffer = new_buffer;
         vb->m_Base.m_Size = size;
-        if (data != 0x0)
-            memcpy(vb->m_Buffer, data, size);
     }
 
     static void NullSetVertexBufferSubData(HVertexBuffer buffer, uint32_t offset, uint32_t size, const void* data)
@@ -2156,7 +2172,12 @@ namespace dmGraphics
     void* MapVertexBuffer(HContext context, HVertexBuffer buffer, BufferAccess access)
     {
         VertexBuffer* vb = (VertexBuffer*)buffer;
-        dmMemory::AlignedMalloc((void**)&vb->m_Copy, alignof(Vector4), vb->m_Base.m_Size);
+        vb->m_Copy = (char*)AlignedAlloc(alignof(Vector4), vb->m_Base.m_Size ? vb->m_Base.m_Size : 1);
+        if (!vb->m_Copy)
+        {
+            return 0;
+        }
+
         memcpy(vb->m_Copy, vb->m_Buffer, vb->m_Base.m_Size);
         return vb->m_Copy;
     }
@@ -2165,7 +2186,7 @@ namespace dmGraphics
     {
         VertexBuffer* vb = (VertexBuffer*)buffer;
         memcpy(vb->m_Buffer, vb->m_Copy, vb->m_Base.m_Size);
-        dmMemory::AlignedFree(vb->m_Copy);
+        AlignedFree(vb->m_Copy);
         vb->m_Copy = 0x0;
         return true;
     }

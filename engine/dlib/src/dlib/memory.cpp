@@ -15,62 +15,62 @@
 #include "memory.h"
 #include "dalloca.h"
 #include <stdlib.h>
-#include <errno.h>
 #if defined(__ANDROID__) || defined(_MSC_VER)
 #include <malloc.h>
 #endif
 
-namespace dmMemory
+static bool IsValidAlignment(size_t alignment)
 {
+    return alignment && !(alignment & (alignment - 1));
+}
 
-    Result AlignedMalloc(void **memptr, unsigned alignment, unsigned size)
+void* AlignedAlloc(size_t alignment, size_t size)
+{
+    if (!IsValidAlignment(alignment))
     {
-        int error = 0;
+        return 0;
+    }
 
-        if (alignment == 0 || (alignment & (alignment - 1)) != 0)
-        {
-            return RESULT_INVAL;
-        }
-
-        // posix_memalign requires a multiple of sizeof(void*) even for byte arrays.
-        if (alignment < sizeof(void*))
-        {
-            alignment = sizeof(void*);
-        }
+    // posix_memalign requires a multiple of sizeof(void*) even for byte arrays.
+    if (alignment < sizeof(void*))
+    {
+        alignment = sizeof(void*);
+    }
 
 #if defined(__ANDROID__)
-        *(memptr) = memalign(alignment, size);
-        if (*(memptr) == 0) {
-            error = errno;
-        }
-#elif defined(__GNUC__)
-        error = posix_memalign(memptr, alignment, size);
+    return memalign(alignment, size);
 #elif defined(_MSC_VER)
-        *(memptr) = _aligned_malloc(size, alignment);
-        if (*(memptr) == 0) {
-            error = errno;
-        }
+    return _aligned_malloc(size, alignment);
 #else
-        #error "dmMemory::AlignedMalloc not implemented for this platform."
+    void* ptr;
+    return posix_memalign(&ptr, alignment, size) == 0 ? ptr : 0;
 #endif
+}
 
-        if (error == EINVAL) {
+void AlignedFree(void* ptr)
+{
+#if defined(_MSC_VER)
+    _aligned_free(ptr);
+#else
+    free(ptr);
+#endif
+}
+
+namespace dmMemory
+{
+    Result AlignedMalloc(void** memptr, unsigned alignment, unsigned size)
+    {
+        if (!IsValidAlignment(alignment))
+        {
             return RESULT_INVAL;
-        } else if (error == ENOMEM) {
-            return RESULT_NOMEM;
         }
 
-        return RESULT_OK;
+        *memptr = AlignedAlloc(alignment, size);
+        return *memptr ? RESULT_OK : RESULT_NOMEM;
     }
 
     void AlignedFree(void* memptr)
     {
-#if defined(__GNUC__)
-        free(memptr);
-#elif defined(_MSC_VER)
-        _aligned_free(memptr);
-#else
-        #error "dmMemory::AlignedFree not implemented for this platform."
-#endif
+        ::AlignedFree(memptr);
     }
 }

@@ -437,15 +437,12 @@ namespace dmGameObject
                     return UPDATE_RESULT_OK;
                 }
 
-                uint32_t new_message_size = sizeof(dmMessage::Message) + payload_message_size;
-                void* storage = 0;
-                if (dmMemory::AlignedMalloc(&storage, alignof(dmMessage::Message), new_message_size) != dmMemory::RESULT_OK)
+                message = (dmMessage::Message*)AlignedAlloc(alignof(dmMessage::Message), sizeof(dmMessage::Message) + payload_message_size);
+                if (!message)
                 {
                     dmDDF::FreeMessage(payload_message);
                     return UPDATE_RESULT_UNKNOWN_ERROR;
                 }
-
-                message = (dmMessage::Message*)storage;
 
                 message->m_Sender       = params.m_Message->m_Sender;
                 message->m_Receiver     = params.m_Message->m_Receiver;
@@ -502,7 +499,7 @@ namespace dmGameObject
         if (payload_message)
         {
             dmDDF::FreeMessage(payload_message);
-            dmMemory::AlignedFree(message);
+            AlignedFree(message);
         }
 
         return result;

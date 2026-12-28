@@ -24,8 +24,7 @@
 /*# Templatized array
  * Templatized array with bounds checking.
  *
- * Auto-allocated storage respects the alignment of T. User-provided storage
- * must also be aligned for T.
+ * The backing storage is either auto-allocated (dynamically allocated) or user-allocated (supplied by user).
  * With exception of changing the size and capacity, all operations are guaranteed to be O(1).
  *
  * ```cpp
@@ -53,6 +52,7 @@ namespace dmArrayUtil
      * @param end pointer to a pointer containing the end array element
      */
     void SetCapacity(uint32_t capacity, uint32_t type_size, uintptr_t* first, uintptr_t* last, uintptr_t* end);
+    void SetCapacity(uint32_t capacity, uint32_t type_size, size_t alignment, uintptr_t* first, uintptr_t* last, uintptr_t* end);
 };
 
 
@@ -105,7 +105,7 @@ public:
 
     /*# array destructor
      *
-     * Frees owned storage, including arrays transferred with Set().
+     * Only frees memory when auto-allocated.
      *
      * @name ~dmArray
      */
@@ -302,7 +302,7 @@ public:
      * @param user_array [type:T*] User-allocated array to be used as storage.
      * @param size [type:uint32_t] Initial size
      * @param capacity [type:uint32_t] Initial capacity
-     * @param user_allocated [type:bool] If false, transfer ownership of a buffer allocated with new T[] to the dmArray.
+     * @param user_allocated [type:bool] If false, the ownership is transferred to the dmArray
      */
     void Set(T* user_array, uint32_t size, uint32_t capacity, bool user_allocated);
 
@@ -379,18 +379,12 @@ public:
     void Map(void (*fn)(T* value, void* ctx), void* ctx);
 
 private:
-    enum Storage
-    {
-        STORAGE_ALIGNED,
-        STORAGE_BORROWED,
-        STORAGE_NEW_ARRAY
-    };
-
-    void Release();
-
     T *m_Front, *m_End;
     T *m_Back;
-    uint16_t m_Storage : 2;
+    uint16_t m_UserAllocated : 1;
+    uint16_t m_OwnsNewArray : 1;
+
+    void Release(T* data);
 
     // Restrict copy-construction etc.
     dmArray(const dmArray<T>&) {}
@@ -414,19 +408,19 @@ dmArray<T>::dmArray(T *user_array, uint32_t size, uint32_t capacity)
 template <typename T>
 dmArray<T>::~dmArray()
 {
-    Release();
+    Release(m_Front);
 }
 
 template <typename T>
-void dmArray<T>::Release()
+void dmArray<T>::Release(T* data)
 {
-    if (m_Storage == STORAGE_ALIGNED && m_Front)
+    if (m_OwnsNewArray)
     {
-        dmMemory::AlignedFree(m_Front);
+        delete[] data;
     }
-    else if (m_Storage == STORAGE_NEW_ARRAY)
+    else if (!m_UserAllocated && data)
     {
-        delete[] m_Front;
+        AlignedFree(data);
     }
 }
 
@@ -529,29 +523,14 @@ const T& dmArray<T>::operator[](uint32_t i) const
 template <typename T>
 void dmArray<T>::SetCapacity(uint32_t capacity)
 {
-    assert(m_Storage != STORAGE_BORROWED && "SetCapacity is not allowed for user-allocated arrays");
-    if (capacity == Capacity())
+    assert(!m_UserAllocated && "SetCapacity is not allowed for user-allocated arrays");
+    T* previous = m_Front;
+    dmArrayUtil::SetCapacity(capacity, sizeof(T), alignof(T), (uintptr_t*)&m_Front, (uintptr_t*)&m_Back, (uintptr_t*)&m_End);
+    if (previous != m_Front)
     {
-        return;
+        Release(previous);
+        m_OwnsNewArray = false;
     }
-
-    void* storage = 0;
-    if (capacity)
-    {
-        dmMemory::AlignedMalloc(&storage, alignof(T), sizeof(T) * capacity);
-    }
-
-    uint32_t size = Size() < capacity ? Size() : capacity;
-    if (size)
-    {
-        memcpy(storage, m_Front, sizeof(T) * size);
-    }
-
-    Release();
-    m_Front = (T*)storage;
-    m_End = m_Front + size;
-    m_Back = m_Front + capacity;
-    m_Storage = STORAGE_ALIGNED;
 }
 
 template <typename T>
@@ -583,11 +562,12 @@ void dmArray<T>::Set(T* user_array, uint32_t size, uint32_t capacity, bool user_
     assert(user_array != 0);
     assert(size  <= capacity);
 
-    Release();
+    Release(m_Front);
     m_Front = user_array;
     m_End = user_array + size;
     m_Back = user_array + capacity;
-    m_Storage = user_allocated ? STORAGE_BORROWED : STORAGE_NEW_ARRAY;
+    m_UserAllocated = user_allocated;
+    m_OwnsNewArray = !user_allocated;
 }
 
 template <typename T>
@@ -649,7 +629,8 @@ void dmArray<T>::Swap(dmArray<T>& rhs)
     SWAP(T*, m_Front, rhs.m_Front);
     SWAP(T*, m_End, rhs.m_End);
     SWAP(T*, m_Back, rhs.m_Back);
-    SWAP(uint16_t, m_Storage, rhs.m_Storage);
+    SWAP(uint16_t, m_UserAllocated, rhs.m_UserAllocated);
+    SWAP(uint16_t, m_OwnsNewArray, rhs.m_OwnsNewArray);
 }
 
 #undef SWAP
