@@ -246,6 +246,40 @@ TEST_F(MetalRenderTargetTest, GraphicsMemoryFollowsRetirement)
     ASSERT_EQ(0u, stats.GetTotalBytes());
 }
 
+// Replacing a storage buffer must keep both allocations under Storage Buffers until the old one retires.
+TEST_F(MetalRenderTargetTest, StorageBufferReplacementMemory)
+{
+    using namespace dmGraphics;
+    HContext context = (HContext) m_Context;
+    SetContextFeatureSupported(&m_Context->m_BaseContext, CONTEXT_FEATURE_STORAGE_BUFFER);
+    m_Context->m_BaseContext.m_Limits.m_MaxStorageBufferRange = m_Context->m_Device->maxBufferLength();
+    MemoryTracker& memory = m_Context->m_BaseContext.m_Memory;
+    memory.m_Enabled = true;
+    const uint32_t size = 8192;
+    HStorageBuffer buffer = NewStorageBuffer(context, size, 0, BUFFER_USAGE_DYNAMIC_DRAW);
+    ASSERT_NE((HStorageBuffer)0, buffer);
+    MemoryStats stats;
+    memory.Snapshot(&stats, 0, 0);
+    uint64_t original = stats.m_Bytes[MEMORY_TYPE_STORAGE_BUFFER];
+    ASSERT_GT(original, 0u);
+
+    SetStorageBufferData(context, buffer, size, 0, BUFFER_USAGE_DYNAMIC_DRAW);
+    memory.Snapshot(&stats, 0, 0);
+    EXPECT_EQ(original * 2, stats.m_Bytes[MEMORY_TYPE_STORAGE_BUFFER]);
+    MetalResourcesToDestroyList retired;
+    m_Context->m_ResourceRetirementQueue->TakePending(retired);
+    MetalFlushResourcesToDestroy(m_Context, &retired);
+    memory.Snapshot(&stats, 0, 0);
+    EXPECT_EQ(original, stats.m_Bytes[MEMORY_TYPE_STORAGE_BUFFER]);
+    EXPECT_EQ(0u, stats.m_Bytes[MEMORY_TYPE_TEXTURE]);
+
+    DeleteStorageBuffer(context, buffer);
+    m_Context->m_ResourceRetirementQueue->TakePending(retired);
+    MetalFlushResourcesToDestroy(m_Context, &retired);
+    memory.Snapshot(&stats, 0, 0);
+    EXPECT_EQ(0u, stats.GetTotalBytes());
+}
+
 // Sparse attachments must retain their own load/store operations and clear values after packing.
 TEST_F(MetalRenderTargetTest, SparseAttachmentOperations)
 {

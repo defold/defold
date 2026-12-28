@@ -222,6 +222,8 @@ void InitializeMemoryProfiler(bool enabled)
     if (enabled)
     {
         dmMemProfile::Initialize();
+        // Extensions can fill the scope registry before the first Lua VM is created.
+        dmMemProfile::RegisterScopePath("Lua/Heap");
         // The overlay callback can first run after the first frame's scope snapshot.
         dmMemProfile::RegisterScopePath("Profiler/Overlay");
     }

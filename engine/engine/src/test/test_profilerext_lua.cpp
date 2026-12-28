@@ -45,7 +45,11 @@ TEST(ProfilerMemory, ProjectLifetime)
     {
         dmProfiler::InitializeMemoryProfiler(true);
         ASSERT_TRUE(AreScopesEnabled());
-        HScope lua_heap = RegisterScope(RegisterScope(0, "Lua"), "Heap");
+        // Extensions can fill every remaining slot before the first script context starts.
+        uint32_t initial_count = GetScopeStats(stats);
+        HScope lua_heap = RegisterScopePath("Lua/Heap");
+        EXPECT_NE(0U, lua_heap);
+        EXPECT_LT(lua_heap, initial_count);
         HScope script_context = RegisterScope(RegisterScope(0, "Script"), "Context");
         GetScopeStats(stats);
         ASSERT_EQ(0U, stats[lua_heap].m_TotalBytes);

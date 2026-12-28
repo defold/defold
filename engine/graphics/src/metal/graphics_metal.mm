@@ -2523,6 +2523,7 @@ namespace dmGraphics
         MetalStorageBuffer* buffer = (MetalStorageBuffer*) storage_buffer;
         MetalDeviceBuffer   replacement = {};
         replacement.m_StorageMode = buffer->m_DeviceBuffer.m_StorageMode;
+        replacement.m_MemoryType = buffer->m_DeviceBuffer.m_MemoryType;
         if (!DeviceBufferUploadHelper(context, data, size, 0, &replacement))
         {
             return;
