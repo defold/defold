@@ -35,6 +35,10 @@
  * the device or its context is deleted. Enumerate each device type from index
  * zero until the first invalid handle. Removing a device can change indices.
  *
+ * Virtual devices copy their UTF-8 names at creation. Names may be shared and
+ * are truncated at a character boundary to fit in dmHID::MAX_DEVICE_NAME_LENGTH
+ * bytes including the terminating zero. Use handles to identify devices.
+ *
  * @document
  * @name Hid
  * @namespace dmHID
@@ -173,11 +177,16 @@ namespace dmHID
      * @name dmHID::MAX_GAMEPAD_GUID_LENGTH
      */
     const uint8_t MAX_GAMEPAD_GUID_LENGTH = 32;
-    /*# max number of characters for a guid
+    /*# Device name buffer size in bytes including the terminating zero.
      * @constant
-     * @name dmHID::MAX_GAMEPAD_GUID_LENGTH
+     * @name dmHID::MAX_DEVICE_NAME_LENGTH
      */
-    const uint8_t MAX_GAMEPAD_NAME_LENGTH = 128;
+    const uint8_t MAX_DEVICE_NAME_LENGTH = 128;
+    /*# Gamepad name buffer size in bytes including the terminating zero.
+     * @constant
+     * @name dmHID::MAX_GAMEPAD_NAME_LENGTH
+     */
+    const uint8_t MAX_GAMEPAD_NAME_LENGTH = MAX_DEVICE_NAME_LENGTH;
 
     /*# touch phase enumeration
      * @note By convention the enumeration corresponds to the iOS values
@@ -647,25 +656,28 @@ namespace dmHID
      * Use `dmHID::SetKey` to press or release keys on this keyboard.
      * @name NewVirtualKeyboard
      * @param context [type: dmHID::HContext] owning HID context
+     * @param name [type: const char*] device name. Pass 0 or an empty string for "Virtual Keyboard".
      * @return keyboard [type: dmHID::HKeyboard] virtual keyboard handle
      */
-    HKeyboard NewVirtualKeyboard(HContext context);
+    HKeyboard NewVirtualKeyboard(HContext context, const char* name);
 
     /*# Creates a virtual mouse with its own cursor, buttons and wheel.
      * @name NewVirtualMouse
      * @param context [type: dmHID::HContext] owning HID context
+     * @param name [type: const char*] device name. Pass 0 or an empty string for "Virtual Mouse".
      * @return mouse [type: dmHID::HMouse] virtual mouse handle
      */
-    HMouse NewVirtualMouse(HContext context);
+    HMouse NewVirtualMouse(HContext context, const char* name);
 
     /*# Creates a virtual gamepad with raw buttons, axes and hats.
      * The first packet reports a connection. Virtual gamepads have no hardware
      * GUID, platform user or driver mapping and do not trigger native connection callbacks.
      * @name NewVirtualGamepad
      * @param context [type: dmHID::HContext] owning HID context
+     * @param name [type: const char*] device name. Pass 0 or an empty string for "Virtual Gamepad".
      * @return gamepad [type: dmHID::HGamepad] virtual gamepad handle
      */
-    HGamepad NewVirtualGamepad(HContext context);
+    HGamepad NewVirtualGamepad(HContext context, const char* name);
 
     /*# Gets a virtual keyboard by index.
      * @name GetVirtualKeyboard
@@ -725,8 +737,24 @@ namespace dmHID
      */
     bool GetGamepadUserId(HContext context, HGamepad gamepad, uint32_t* out);
 
+    /*# Gets the name of a virtual keyboard or an empty string for a native keyboard.
+     * @name GetKeyboardDeviceName
+     * @param context [type: dmHID::HContext] owning HID context
+     * @param keyboard [type: dmHID::HKeyboard] keyboard handle
+     * @param device_name [type: char*] output buffer of size dmHID::MAX_DEVICE_NAME_LENGTH
+     */
+    void GetKeyboardDeviceName(HContext context, HKeyboard keyboard, char device_name[MAX_DEVICE_NAME_LENGTH]);
+
+    /*# Gets the name of a virtual mouse or an empty string for a native mouse.
+     * @name GetMouseDeviceName
+     * @param context [type: dmHID::HContext] owning HID context
+     * @param mouse [type: dmHID::HMouse] mouse handle
+     * @param device_name [type: char*] output buffer of size dmHID::MAX_DEVICE_NAME_LENGTH
+     */
+    void GetMouseDeviceName(HContext context, HMouse mouse, char device_name[MAX_DEVICE_NAME_LENGTH]);
+
     /*#
-     * Retrieves the platform-specific device name of a given gamepad.
+     * Gets the name of a virtual gamepad or the platform-specific name of a native gamepad.
      *
      * @name GetGamepadDeviceName
      * @param context [type: dmHID::HContext] context in which to find the gamepad

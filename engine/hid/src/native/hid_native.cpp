@@ -380,7 +380,7 @@ namespace dmHID
         GamepadDriver* driver = GetGamepadDriver(context, gamepad);
         if (!driver)
         {
-            dmStrlCpy(name, IsVirtualGamepad(gamepad) ? VIRTUAL_GAMEPAD_NAME : "", MAX_GAMEPAD_NAME_LENGTH);
+            dmStrlCpy(name, GetVirtualGamepadName(gamepad, ""), MAX_GAMEPAD_NAME_LENGTH);
             return;
         }
 

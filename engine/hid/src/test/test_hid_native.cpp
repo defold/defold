@@ -139,8 +139,8 @@ TEST_F(HIDNative, VirtualKeyboardAndMouse)
 {
     dmHID::HKeyboard native_keyboard = dmHID::GetKeyboard(m_Context, 0);
     dmHID::HMouse native_mouse = dmHID::GetMouse(m_Context, 0);
-    dmHID::HKeyboard keyboard = dmHID::NewVirtualKeyboard(m_Context);
-    dmHID::HMouse mouse = dmHID::NewVirtualMouse(m_Context);
+    dmHID::HKeyboard keyboard = dmHID::NewVirtualKeyboard(m_Context, "Automation");
+    dmHID::HMouse mouse = dmHID::NewVirtualMouse(m_Context, "Remote Player");
     dmHID::SetKey(keyboard, dmHID::KEY_A, true);
     dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_LEFT, true);
     dmHID::SetMousePosition(mouse, 100, 200);
@@ -152,6 +152,16 @@ TEST_F(HIDNative, VirtualKeyboardAndMouse)
         dmHID::SetMouseButton(native_mouse, dmHID::MOUSE_BUTTON_LEFT, true);
         dmHID::SetMousePosition(native_mouse, 10, 20);
         ASSERT_EQ(i == 0, dmHID::Update(m_Context));
+
+        char name[dmHID::MAX_DEVICE_NAME_LENGTH];
+        dmHID::GetKeyboardDeviceName(m_Context, keyboard, name);
+        ASSERT_STREQ("Automation", name);
+        dmHID::GetKeyboardDeviceName(m_Context, native_keyboard, name);
+        ASSERT_STREQ("", name);
+        dmHID::GetMouseDeviceName(m_Context, mouse, name);
+        ASSERT_STREQ("Remote Player", name);
+        dmHID::GetMouseDeviceName(m_Context, native_mouse, name);
+        ASSERT_STREQ("", name);
 
         dmHID::KeyboardPacket keys;
         dmHID::MousePacket cursor;
@@ -176,7 +186,7 @@ TEST_F(HIDNative, VirtualGamepadDriverLookup)
 {
     dmHID::HGamepad native = dmHID::GetGamepad(m_Context, 0);
     dmHID::HGamepad unused = dmHID::GetGamepad(m_Context, 1);
-    dmHID::HGamepad pad = dmHID::NewVirtualGamepad(m_Context);
+    dmHID::HGamepad pad = dmHID::NewVirtualGamepad(m_Context, "Steam Input");
     dmHID::SetGamepadAxis(pad, 0, -0.5f);
     ASSERT_TRUE(dmHID::Update(m_Context));
     ASSERT_EQ(1U, m_Calls.m_Polls);
@@ -203,7 +213,7 @@ TEST_F(HIDNative, VirtualGamepadDriverLookup)
     ASSERT_EQ(1U, m_Calls.m_Mappings);
 
     dmHID::GetGamepadDeviceName(m_Context, pad, name);
-    ASSERT_STREQ("Virtual Gamepad", name);
+    ASSERT_STREQ("Steam Input", name);
     ASSERT_FALSE(dmHID::GetGamepadDeviceGuid(m_Context, pad, &guid));
     ASSERT_EQ((uint32_t)dmHID::GAMEPAD_MAPPING_SUPPORT_NONE, dmHID::GetGamepadMappingSupport(m_Context, pad));
     dmHID::SetGamepadMapping(m_Context, pad, 0);
