@@ -626,7 +626,8 @@ static void WebGPUSetTextureInternal(WebGPUTexture* texture, const TextureParams
     if (texture->m_Base.m_MipMapCount == 1 && params.m_MipMap > 0)
         return;
 
-    if (WebGPUIsTextureStale(texture))
+    const bool restore = WebGPUIsTextureStale(texture);
+    if (restore)
     {
         // The sampler was released together with the lost device's sampler cache
         WebGPUReleaseTextureResources(texture);
@@ -687,8 +688,9 @@ static void WebGPUSetTextureInternal(WebGPUTexture* texture, const TextureParams
         texture->m_Base.m_Depth  = texture_depth;
     }
 
-    // A lower mip may be the first upload to allocate the texture.
-    if (base_upload || !texture->m_Texture)
+    // A lower mip may be the first upload to allocate the texture. After a device loss
+    // the texture keeps its format until a full base upload.
+    if (base_upload || (!texture->m_Texture && !restore))
     {
         texture->m_Base.m_Format    = params.m_Format;
         texture->m_Base.m_PageCount = texture_layer_count;

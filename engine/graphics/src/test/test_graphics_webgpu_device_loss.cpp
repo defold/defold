@@ -532,6 +532,64 @@ TEST_F(WebGPUDeviceLossTest, StaleTextureArrayDrawsDefault)
     DeleteRenderTarget(rt);
 }
 
+// The first page uploaded after a device loss allocates the texture array again. Verifies that the array keeps the
+// format it was created with when the page has another format with the same storage (RGB and RGBA), in both
+// directions. Guards against a readback that needs another buffer size after the restore.
+TEST_F(WebGPUDeviceLossTest, TextureArrayKeepsFormatAfterPageUpload)
+{
+    if (!m_HasDevice)
+    {
+        SKIP();
+    }
+
+    const dmGraphics::TextureFormat formats[2] = { dmGraphics::TEXTURE_FORMAT_RGB, dmGraphics::TEXTURE_FORMAT_RGBA };
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        const dmGraphics::TextureFormat format      = formats[i];
+        const dmGraphics::TextureFormat page_format = formats[1 - i];
+        const uint8_t pixels[8] = { 10, 20, 30, 40, 50, 60, 70, 80 };
+
+        dmGraphics::TextureCreationParams creation_params;
+        creation_params.m_Type       = dmGraphics::TEXTURE_TYPE_2D_ARRAY;
+        creation_params.m_Width      = 1;
+        creation_params.m_Height     = 1;
+        creation_params.m_LayerCount = 2;
+        dmGraphics::HTexture texture = WebGPUNewTexture(m_GraphicsContext, creation_params);
+
+        dmGraphics::TextureParams params;
+        params.m_Data       = pixels;
+        params.m_Width      = 1;
+        params.m_Height     = 1;
+        params.m_LayerCount = 2;
+        params.m_Format     = format;
+        WebGPUSetTexture(m_GraphicsContext, texture, params);
+
+        dmGraphics::TextureParams page = params;
+        page.m_LayerCount = 1;
+        page.m_Slice      = 1;
+        page.m_SubUpdate  = true;
+        page.m_Format     = page_format;
+
+        dmGraphics::ReadbackParams read;
+        read.m_Slice = 1;
+        const uint32_t size = dmGraphics::GetTextureReadbackSize(dmGraphics::GetTextureInfo(m_GraphicsContext, texture), read);
+        ASSERT_EQ(format == dmGraphics::TEXTURE_FORMAT_RGB ? 3u : 4u, size);
+        WebGPUSetTexture(m_GraphicsContext, texture, page);
+        ASSERT_EQ(size, dmGraphics::GetTextureReadbackSize(dmGraphics::GetTextureInfo(m_GraphicsContext, texture), read));
+
+        LoseAndRestoreDevice();
+        PushValidationScope();
+        WebGPURecreateGraphicsHandles(m_GraphicsContext);
+        WebGPUSetTexture(m_GraphicsContext, texture, page);
+        ASSERT_TRUE(WebGPUIsTextureBindable(GetTexture(m_Context, texture)));
+        ASSERT_EQ(format, GetTexture(m_Context, texture)->m_Base.m_Format);
+        ASSERT_EQ(size, dmGraphics::GetTextureReadbackSize(dmGraphics::GetTextureInfo(m_GraphicsContext, texture), read));
+        AssertNoValidationErrors();
+
+        WebGPUDeleteTexture(m_GraphicsContext, texture);
+    }
+}
+
 // A runtime storage texture of the lost device is replaced by the default storage texture until it is uploaded
 // again. Verifies that the default matches the storage texture format of the binding layout. Guards against the
 // restored device rejecting the bind group with a format mismatch.
