@@ -13,7 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include <dmsdk/dlib/configfile.h>
-#include <dmsdk/extension/extension.h>
+#include <extension.hpp>
 #include "../profiler_private.h"
 
 #include "dlib/array.h"
@@ -22,6 +22,7 @@
 #include "dlib/hashtable.h"
 #include "dlib/log.h"
 #include "dlib/math.h"
+#include <dlib/memprofile.h>
 #include "dlib/mutex.h"
 #include "dlib/thread.h"
 #include "dlib/time.h"
@@ -171,6 +172,7 @@ static Sample* AllocateNewSample(ThreadData* td)
     uint32_t page = td->m_SampleCount / g_SamplePageSize;
     if (page == td->m_SamplePages.Size())
     {
+        DM_MEMORY_SCOPE("Profiler/Basic");
         if (td->m_SamplePages.Full())
         {
             td->m_SamplePages.OffsetCapacity(4);
@@ -293,6 +295,7 @@ static uint32_t InternalizeName(const char* original, uint32_t* pname_hash)
 
     if (g_ProfileContext->m_Names.Full())
     {
+        DM_MEMORY_SCOPE("Profiler/Basic");
         uint32_t cap = g_ProfileContext->m_Names.Capacity() + 64;
         g_ProfileContext->m_Names.SetCapacity((cap * 2) / 3, cap);
     }
@@ -303,6 +306,7 @@ static uint32_t InternalizeName(const char* original, uint32_t* pname_hash)
         return name_hash;
     }
 
+    DM_MEMORY_SCOPE("Profiler/Basic");
     ProfileName name;
     name.m_Name = strdup(original);
     // Scope IDs may contain the low bits of a cached 64-bit hash.
@@ -417,6 +421,7 @@ static ThreadData* GetOrCreateThreadData(ProfileContext* ctx, int32_t thread_id)
     if (pdata)
         return *pdata;
 
+    DM_MEMORY_SCOPE("Profiler/Basic");
     ThreadData* td = new ThreadData(thread_id);
 
     if (ctx->m_ThreadData.Full())
@@ -434,6 +439,7 @@ static void IndexChild(ChildIndex* index, Sample* sample)
 {
     if (index->Full())
     {
+        DM_MEMORY_SCOPE("Profiler/Basic");
         uint32_t cap = index->Capacity();
         index->SetCapacity(cap ? cap * 2 : 32);
     }
@@ -496,6 +502,7 @@ static Sample* AllocateSample(ThreadData* td, uint32_t name_hash)
             {
                 if (!td->m_ChildIndex)
                 {
+                    DM_MEMORY_SCOPE("Profiler/Basic");
                     td->m_ChildIndex = new ChildIndex;
                 }
 
@@ -739,6 +746,7 @@ static ProfileResult ThreadExited(void* ctx)
 static void* CreateListener()
 {
     assert(!IsProfileInitialized());
+    DM_MEMORY_SCOPE("Profiler/Basic");
     g_ProfileContext = new ProfileContext;
 
     dmAtomicIncrement32(&g_ProfileInitialized);
@@ -936,12 +944,21 @@ static void SetupProperty(Property* prop, ProfileIdx idx, const char* name, cons
     prop->m_Sibling = PROFILE_PROPERTY_INVALID_IDX;
     prop->m_Parent = parentidx;
 
-    // TODO: append them last so that they'll render in the same order they were registered
     Property* parent = GetPropertyFromIdx(prop->m_Parent);
     if (parent)
     {
-        prop->m_Sibling = parent->m_FirstChild;
-        parent->m_FirstChild = idx;
+        // Basic prepends siblings. Append the Debug root once so later scopes stay ahead of it.
+        ProfileIdx* link = &parent->m_FirstChild;
+        if (strcmp(name, "Debug") == 0 && strcmp(parent->m_Name, "rmtp_Tracked") == 0)
+        {
+            while (*link != PROFILE_PROPERTY_INVALID_IDX)
+            {
+                link = &GetPropertyFromIdx(*link)->m_Sibling;
+            }
+        }
+
+        prop->m_Sibling = *link;
+        *link = idx;
     }
     if (prop->m_Parent == 0)
     {
@@ -1213,4 +1230,4 @@ static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
     return dmExtension::RESULT_OK;
 }
 
-DM_DECLARE_EXTENSION(ProfilerBasic, RegisterExtension, 0);
+DM_DECLARE_SCOPED_EXTENSION(ProfilerBasic, RegisterExtension, 0, "Profiler/Basic");

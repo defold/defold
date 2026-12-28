@@ -15,50 +15,72 @@
 #ifndef DMSDK_MEMORY_H
 #define DMSDK_MEMORY_H
 
-/*# Memory API documentation
- * Memory allocation functions
+#include <stddef.h>
+
+#if defined(__cplusplus)
+extern "C" {
+#endif
+
+/*# Memory allocation
+ * Allocations are attributed to the active memory scope when tracking is enabled.
+ * Release ordinary blocks with Free and aligned blocks with AlignedFree.
  *
  * @document
  * @name Memory
- * @namespace dmMemory
- * @language C++
+ * @language C
  */
 
-namespace dmMemory
-{
-    /*# aligned memory allocation result
-     *
-     * Aligned memory allocation result
-     *
-     * @enum
-     * @name Result
-     * @member dmMemory::RESULT_OK 0
-     * @member dmMemory::RESULT_INVAL -1
-     * @member dmMemory::RESULT_NOMEM -2
-     */
-    enum Result
-    {
-        RESULT_OK             = 0,
-        RESULT_INVAL          = -1,
-        RESULT_NOMEM          = -2,
-    };
+/*# allocate memory
+ * @name Alloc
+ * @param size [type:size_t] Number of bytes to allocate.
+ * @return ptr [type:void*] Uninitialized storage, or null on failure.
+ */
+void* Alloc(size_t size);
 
-    /*#
-     * Allocate size bytes of uninitialized storage whose alignment is specified by alignment.
-     * @name AlignedMalloc
-     * @param memptr [type: void**] Pointer to a void* where the allocated pointer address should be stored.
-     * @param alignment [type: uint32_t] The alignment value, which must be an integer power of 2.
-     * @param size [type: uint32_t] Size of the requested memory allocation.
-     * @return result [type: Result] Returns RESULT_OK on success, RESULT_INVAL if alignment is not a power of 2 and RESULT_NOMEM if out of memory.
-     */
-    Result AlignedMalloc(void** memptr, unsigned int alignment,  unsigned int size);
+/*# allocate zeroed memory
+ * @name Calloc
+ * @param count [type:size_t] Number of elements.
+ * @param size [type:size_t] Size of each element in bytes.
+ * @return ptr [type:void*] Zeroed storage, or null on overflow or allocation failure.
+ */
+void* Calloc(size_t count, size_t size);
 
-    /*#
-     * Frees a block of memory that was allocated with dmMemory::AlignedMalloc
-     * @name AlignedFree
-     * @param memptr [type: void*] A pointer to the memory block that was returned by dmMemory::AlignedMalloc
-     */
-    void AlignedFree(void* memptr);
+/*# resize an allocation
+ * The allocation keeps its original memory scope even if it moves.
+ * A failed resize to a nonzero size leaves the original block valid.
+ * @name Realloc
+ * @param ptr [type:void*] A block from Alloc, Calloc or Realloc, or null to allocate a new block.
+ * @param size [type:size_t] New size in bytes. Use Free to release the block.
+ * @return ptr [type:void*] Resized storage, or null on failure.
+ */
+void* Realloc(void* ptr, size_t size);
+
+/*# free memory
+ * @name Free
+ * @param ptr [type:void*] A block from Alloc, Calloc or Realloc. Null is allowed.
+ */
+void Free(void* ptr);
+
+/*# allocate aligned memory
+ * Release the returned block with AlignedFree.
+ * @name AlignedAlloc
+ * @param alignment [type:size_t] Power of two in bytes, at least the size of a pointer.
+ * @param size [type:size_t] Number of bytes to allocate.
+ * @return ptr [type:void*] Aligned storage, or null on failure.
+ */
+void* AlignedAlloc(size_t alignment, size_t size);
+
+/*# free aligned memory
+ * @name AlignedFree
+ * @param ptr [type:void*] A block from AlignedAlloc. Null is allowed.
+ */
+void AlignedFree(void* ptr);
+
+#if defined(__cplusplus)
 }
+
+// Keep the legacy aligned allocation API available to C++ clients of this header.
+#include <dmsdk/dlib/memory.hpp>
+#endif
 
 #endif // DMSDK_MEMORY_H

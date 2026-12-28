@@ -55,6 +55,15 @@ else()
 endif()
 
 defold_add_library(profilerext STATIC ${PROFILER_SOURCES})
+if(WITH_MEMORY_SCOPES)
+  # Include the hooks only in the real profiler. Standalone engines need no extra shared library.
+  set(_memory_hooks "${PROFILER_ROOT}/../dlib/src/dlib/memprofile.cpp")
+  target_sources(profilerext PRIVATE "${_memory_hooks}")
+  target_link_options(profilerext INTERFACE ${DEFOLD_MEMORY_LINK_FLAGS})
+  set_source_files_properties("${_memory_hooks}" PROPERTIES
+    COMPILE_DEFINITIONS DM_LIBMEMPROFILE
+    COMPILE_OPTIONS "${DEFOLD_MEMORY_COMPILE_FLAGS}")
+endif()
 target_include_directories(profilerext PUBLIC "${PROFILER_SRC_DIR}")
 target_compile_definitions(profilerext PRIVATE "DLIB_LOG_DOMAIN=\"PROFILER\"")
 defold_target_link_libraries(profilerext "${TARGET_PLATFORM}" SCOPE PUBLIC ${PROFILER_DEPENDENCIES})
@@ -63,6 +72,10 @@ if(TARGET_PLATFORM MATCHES "win32")
 endif()
 
 defold_add_library(profilerext_null STATIC "${PROFILER_SRC_DIR}/profiler_null.cpp")
+if(DEFOLD_MEMORY_LINK_FLAGS)
+  # Only extracted from the archive when a debug app manifest retains --wrap.
+  target_sources(profilerext_null PRIVATE "${PROFILER_SRC_DIR}/profiler_null_alloc.c")
+endif()
 target_include_directories(profilerext_null PUBLIC "${PROFILER_SRC_DIR}")
 target_compile_definitions(profilerext_null PRIVATE "DLIB_LOG_DOMAIN=\"PROFILER\"")
 defold_target_link_libraries(profilerext_null "${TARGET_PLATFORM}" SCOPE PUBLIC ${PROFILER_BASIC_DEPENDENCIES})

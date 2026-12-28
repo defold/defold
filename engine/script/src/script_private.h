@@ -17,6 +17,9 @@
 
 #include <dlib/hashtable.h>
 #include <dlib/index_pool.h>
+#if defined(DM_MEMORY_SCOPES)
+    #include <dlib/memprofile.h>
+#endif
 
 #define SCRIPT_MAIN_THREAD "__script_main_thread"
 #define SCRIPT_ERROR_HANDLER_VAR "__error_handler"
@@ -78,6 +81,11 @@ namespace dmScript
         dmHashTable64<HashReference> m_HashInstances;
         dmArray<HScriptExtension>    m_ScriptExtensions;
         lua_State*                   m_LuaState;
+#if defined(DM_MEMORY_SCOPES)
+        lua_Alloc                    m_LuaAllocator;
+        void*                        m_LuaAllocatorData;
+        dmMemProfile::Heap           m_LuaHeap;
+#endif
         int                          m_ContextTableRef;
         int                          m_ContextWeakTableRef;
         uint32_t                     m_RandomSeed;
