@@ -1930,7 +1930,7 @@ static bool AreEqual(const float* a, const float* b, uint32_t num_components, fl
     return true;
 }
 
-static void LoadChannel(NodeAnimation* node_animation, cgltf_animation_channel* channel)
+static void LoadChannel(Scene* scene, NodeAnimation* node_animation, cgltf_animation_channel* channel)
 {
     cgltf_accessor* accessor_times = channel->sampler->input;
     cgltf_accessor* accessor = channel->sampler->output;
@@ -1993,6 +1993,7 @@ static void LoadChannel(NodeAnimation* node_animation, cgltf_animation_channel* 
         if (!AllocArray(&times, key_count) || !AllocArray(&values, (size_t)key_count * morph_count))
         {
             dmMemory::AlignedFree(times);
+            SetLoadError(scene, "Failed to allocate glTF morph weight animation data.");
             return;
         }
 
@@ -2064,6 +2065,7 @@ static void LoadChannel(NodeAnimation* node_animation, cgltf_animation_channel* 
     KeyFrame* key_frames;
     if (!AllocArray(&key_frames, key_count))
     {
+        SetLoadError(scene, "Failed to allocate glTF animation keyframes.");
         return;
     }
 
@@ -2259,7 +2261,11 @@ static void LoadAnimations(Scene* scene, cgltf_data* gltf_data)
             NodeAnimation* node_animation = &animation->m_NodeAnimations[*node_index];
             node_animation->m_Node = node;
 
-            LoadChannel(node_animation, channel);
+            LoadChannel(scene, node_animation, channel);
+            if (scene->m_LoadError)
+            {
+                return;
+            }
 
             animation->m_Duration = dmMath::Max(animation->m_Duration, node_animation->m_EndTime);
         }
@@ -2448,6 +2454,10 @@ static void LoadScene(Scene* scene, cgltf_data* data, bool load_materials_only, 
     if (scene->m_LoadError)
         return;
     LoadAnimations(scene, data);
+    if (scene->m_LoadError)
+    {
+        return;
+    }
 
     FixupNonSkinnedModels(scene, data);
 
