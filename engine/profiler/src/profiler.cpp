@@ -64,7 +64,7 @@ namespace dmProfiler
  * @enum
  * @name profiler.VIEW_MODE
  * @member profiler.VIEW_MODE_FULL show all profiler details
- * @member profiler.VIEW_MODE_MINIMIZED show only the header with FPS counters and profiler mode
+ * @member profiler.VIEW_MODE_MINIMIZED hide the sample timeline and keep the profiler header visible
  */
 
 static uint32_t g_ProfilerPort = 0; // 0 means use the default port of the current library
@@ -75,6 +75,7 @@ static dmProfileRender::HRenderProfile gRenderProfile = 0;
 static uint32_t gUpdateFrequency = 60;
 
 static dmProfileRender::ProfilerFrame*  g_ProfilerCurrentFrame = 0;
+static uint64_t                         g_ProfilerFrameStart = 0;
 static dmMutex::HMutex                  g_ProfilerMutex = 0;
 static dmHashTable64<int>               g_ProfilerThreadSortOrder;
 static bool                             g_ProfilerDumpNextFrame = false;
@@ -319,6 +320,13 @@ struct ThreadSortPred
 
 HProfile BeginFrame()
 {
+    // RenderProfiler sees the previous Step's samples. This boundary ends its
+    // interval, including frame pacing but excluding work in the new Step.
+    if (g_ProfilerCurrentFrame)
+    {
+        g_ProfilerFrameStart = dmTime::GetMonotonicTime();
+    }
+
     return ProfileFrameBegin();
 }
 
@@ -339,12 +347,12 @@ void RenderProfiler(HProfile profile, dmGraphics::HContext graphics_context, dmR
         DM_PROFILE("RenderProfiler");
 
         {
-        DM_MUTEX_SCOPED_LOCK(g_ProfilerMutex);
+            DM_MUTEX_SCOPED_LOCK(g_ProfilerMutex);
 
-        // Make sure the main thread is at the front so it's picked by default
-        std::sort(g_ProfilerCurrentFrame->m_Threads.Begin(), g_ProfilerCurrentFrame->m_Threads.End(), ThreadSortPred(&g_ProfilerThreadSortOrder));
+            // Make sure the main thread is at the front so it's picked by default
+            std::sort(g_ProfilerCurrentFrame->m_Threads.Begin(), g_ProfilerCurrentFrame->m_Threads.End(), ThreadSortPred(&g_ProfilerThreadSortOrder));
 
-        dmProfileRender::UpdateRenderProfile(gRenderProfile, g_ProfilerCurrentFrame);
+            dmProfileRender::UpdateRenderProfile(gRenderProfile, g_ProfilerCurrentFrame, g_ProfilerFrameStart);
         }
 
         // Enable alpha blending
@@ -476,9 +484,10 @@ static int EnableProfiler(lua_State* L)
 /*# enables or disables the on-screen profiler ui
  * Creates and shows or hides and destroys the on-sceen profiler ui
  *
- * The profiler is a real-time tool that shows the numbers of milliseconds spent
- * in each scope per frame as well as counters. The profiler is very useful for
- * tracking down performance and resource problems.
+ * The profiler shows counters and the time spent in each scope per frame.
+ * The header reports frames per second (FPS) averaged over half-second intervals.
+ * Frame and Max show the current and peak sample durations in milliseconds.
+ * These durations can exclude time spent waiting between frames.
  *
  * @name profiler.enable_ui
  * @param enabled [type:boolean] true to enable, false to disable
@@ -585,9 +594,7 @@ static int SetProfilerUIViewMode(lua_State* L)
  * your game logic takes this time can dwarf the time in the game logic making it hard to
  * see details in the on-screen profiler graph and lists.
  *
- * Also, by hiding this the FPS times in the header show the time spent each time excuding the
- * time spent waiting for vsync. This shows you how long time your game is spending actively
- * working each frame.
+ * The FPS counter includes the time spent waiting between frames regardless of this setting.
  *
  * This setting also effects the display of recorded frames but does not affect the actual
  * recorded frames so it is possible to toggle this on and off when viewing recorded frames.
