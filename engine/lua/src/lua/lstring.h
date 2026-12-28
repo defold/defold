@@ -8,6 +8,8 @@
 #define lstring_h
 
 
+#include <stdint.h>
+
 #include "lgc.h"
 #include "lobject.h"
 #include "lstate.h"
@@ -15,7 +17,13 @@
 
 #define sizestring(s)	(sizeof(union TString)+((s)->len+1)*sizeof(char))
 
-#define sizeudata(u)	(sizeof(union Udata)+(u)->len)
+/* Defold: Lua allocators can return 8-byte aligned storage. Align the
+** payload for dmVMath without imposing 16-byte alignment on every GCObject.
+** The header already has natural alignment, so at most 16 - alignof(Udata)
+** bytes of padding are needed. Include them in allocation and collection. */
+#define UDATA_HEADER_SIZE (sizeof(Udata) + 16 - __alignof(Udata))
+#define udatamem(u) ((void *)(((uintptr_t)(u) + UDATA_HEADER_SIZE) & ~(uintptr_t)15))
+#define sizeudata(u) (UDATA_HEADER_SIZE + (u)->len)
 
 #define luaS_new(L, s)	(luaS_newlstr(L, s, strlen(s)))
 #define luaS_newliteral(L, s)	(luaS_newlstr(L, "" s, \

@@ -12,9 +12,9 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include <dlib/simd/simd_128.h>
-#include <dlib/simd/simd_256.h>
-#include <dlib/simd/simd_512.h>
+#include <dmsdk/dlib/simd_128.h>
+#include <dmsdk/dlib/simd_256.h>
+#include <dmsdk/dlib/simd_512.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

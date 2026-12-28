@@ -27,8 +27,15 @@ namespace dmMemory
     {
         int error = 0;
 
-        if (alignment == 0 || alignment % 2 != 0) {
+        if (alignment == 0 || (alignment & (alignment - 1)) != 0)
+        {
             return RESULT_INVAL;
+        }
+
+        // posix_memalign requires a multiple of sizeof(void*) even for byte arrays.
+        if (alignment < sizeof(void*))
+        {
+            alignment = sizeof(void*);
         }
 
 #if defined(__ANDROID__)

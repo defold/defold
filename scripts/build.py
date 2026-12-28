@@ -323,8 +323,6 @@ SDK_EXCLUDED_LIBS = {
     'utf8_validity',
 }
 
-DMSDK_PACKAGES_ALL="vectormathlibrary-r1649".split()
-
 EXT_PYTHON_PACKAGES = [
     'Markdown==3.3.7',
     'Pygments==2.12.0',
@@ -524,7 +522,6 @@ class Configuration(object):
         self.defold_home = os.path.normpath(join(os.path.dirname(__file__), '..'))
         self.dynamo_home = dynamo_home if dynamo_home else join(self.defold_home, 'tmp', 'dynamo_home')
         self.ext = join(self.dynamo_home, 'ext')
-        self.dmsdk = join(self.dynamo_home, 'sdk')
         self.defold = normpath(join(dirname(abspath(__file__)), '..'))
         self.defold_root = os.getcwd()
         self.host = get_host_platform()
@@ -1088,7 +1085,6 @@ class Configuration(object):
             return [make_private_package_path(platform, package) for package in packages]
 
         archives = [(path, self.ext) for path in make_package_paths(self.defold_root, 'common', PACKAGES_ALL)]
-        archives.extend((path, self.dmsdk) for path in make_package_paths(self.defold_root, 'common', DMSDK_PACKAGES_ALL))
 
         # TODO: Make sure the order of install does not affect the outcome!
 
@@ -1127,6 +1123,7 @@ class Configuration(object):
         archives.extend((path, self.ext) for path in target_package_paths if path not in scheduled_packages)
 
         with self.build_tracker.measure_step('Package extraction'):
+            self._remove_tree(join(self.dynamo_home, 'sdk', 'include', 'dmsdk', 'vectormath'))
             self._install_files('Installing packages', archives, extract=True)
 
         share_dir = join(self.dynamo_home, 'share')
@@ -1349,6 +1346,16 @@ class Configuration(object):
     def is_desktop_target(self):
         return self.target_platform in ['x86_64-linux', 'arm64-linux', 'x86_64-macos', 'arm64-macos', 'x86_64-win32']
 
+    def _sdk_include_files(self, is_header):
+        include_dir = join(self.dynamo_home, 'sdk', 'include')
+        includes = []
+        for root, dirs, files in os.walk(include_dir):
+            # Packaging can reuse an SDK without running install_ext first.
+            if root == join(include_dir, 'dmsdk') and 'vectormath' in dirs:
+                dirs.remove('vectormath')
+            includes.extend(join(root, name) for name in files if is_header(name))
+        return includes
+
     def _package_platform_sdk_headers(self, path):
         with open(path, 'wb') as outfile:
             zip = zipfile.ZipFile(outfile, 'w', zipfile.ZIP_DEFLATED)
@@ -1357,14 +1364,10 @@ class Configuration(object):
             topfolder = 'defoldsdk'
 
             def is_header(path):
-                return file.endswith('.h') or file.endswith('.hpp')
+                return path.endswith(('.h', '.hpp'))
 
             # Includes
-            includes = []
-            for root, dirs, files in os.walk(os.path.join(self.dynamo_home, "sdk/include")):
-                for file in files:
-                    if is_header(file):
-                        includes.append(os.path.join(root, file))
+            includes = self._sdk_include_files(is_header)
 
             # proto _ddf.h + "res_*.h"
             for root, dirs, files in os.walk(os.path.join(self.dynamo_home, "include")):
@@ -1410,11 +1413,7 @@ class Configuration(object):
                 return path.endswith(('.h', '.hpp'))
 
             # Includes
-            includes = []
-            for root, dirs, files in os.walk(os.path.join(self.dynamo_home, "sdk/include")):
-                for file in files:
-                    if is_header(file):
-                        includes.append(os.path.join(root, file))
+            includes = self._sdk_include_files(is_header)
 
             # proto _ddf.h + "res_*.h"
             for root, dirs, files in os.walk(os.path.join(self.dynamo_home, "include")):

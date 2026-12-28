@@ -106,6 +106,8 @@ add_subdirectory("${DEFOLD_HOME}/engine/sdk/src/test" sdk)
                 installed = root / 'build/installed/sdk/include/dmsdk'
                 installed.mkdir(parents=True)
                 (installed / 'public.h').write_text('#pragma once\n' if partial else '#error stale_header\n')
+                (installed / 'vectormath').mkdir()
+                (installed / 'vectormath/package.h').write_text('#error retired_package\n')
                 target = self.configure_target(root, 'test_sdk_includes_cpp', TARGET_PLATFORM='x86_64-linux',
                                                PARTIAL_SDK='ON' if partial else 'OFF')
                 dependencies = {dep['id'].split('::')[0] for dep in target['dependencies']}
@@ -124,14 +126,13 @@ add_subdirectory("${DEFOLD_HOME}/engine/sdk/src/test" sdk)
                 root = Path(directory)
                 self.write_sdk_header_project(root)
                 header = root / 'public.h'
-                header.write_text('#include <dmsdk/retired.h>\n#include <dmsdk/vectormath/package.h>\n')
+                header.write_text('#include <dmsdk/retired.h>\n')
                 retired = root / 'retired.h'
                 retired.write_text('#pragma once\n')
                 # Keep a staged header older than the inputs that trigger staging.
                 os.utime(header, (1, 1))
                 installed = root / 'build/installed/sdk/include/dmsdk'
-                (installed / 'vectormath').mkdir(parents=True)
-                (installed / 'vectormath/package.h').write_text('#pragma once\n')
+                installed.mkdir(parents=True)
                 (installed / 'retired.h').write_text(retired.read_text())
                 result = self.configure_project(root, generator=generator, TARGET_PLATFORM='x86_64-linux',
                                                 CMAKE_BUILD_TYPE='Debug')
@@ -153,7 +154,7 @@ add_subdirectory("${DEFOLD_HOME}/engine/sdk/src/test" sdk)
                 self.assertNotEqual(0, result.returncode, result.stdout)
                 self.assertIn('retired.h', result.stdout)
                 (root / 'replacement.h').write_text('#pragma once\n')
-                header.write_text('#include <dmsdk/replacement.h>\n#include <dmsdk/vectormath/package.h>\n')
+                header.write_text('#include <dmsdk/replacement.h>\n')
                 subprocess.check_output(command)
 
     # Ninja must recompile a changed header even when both source edits fall in the same second.

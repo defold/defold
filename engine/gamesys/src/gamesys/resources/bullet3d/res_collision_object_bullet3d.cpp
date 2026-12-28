@@ -135,8 +135,8 @@ range_error:
         if (embedded_shapes)
         {
             resource->m_Shapes3D = (dmPhysics::HCollisionShape3D*)malloc(sizeof(dmPhysics::HCollisionShape3D) * embedded_shape_count);
-            resource_base->m_ShapeTranslation = (dmVMath::Vector3*)malloc(sizeof(dmVMath::Vector3) * embedded_shape_count);
-            resource_base->m_ShapeRotation = (dmVMath::Quat*)malloc(sizeof(dmVMath::Quat) * embedded_shape_count);
+            resource_base->m_ShapeTranslation = new dmVMath::Vector3[embedded_shape_count];
+            resource_base->m_ShapeRotation = new dmVMath::Quat[embedded_shape_count];
             resource_base->m_ShapeTypes = (dmPhysicsDDF::CollisionShape::Type*)malloc(sizeof(dmPhysicsDDF::CollisionShape::Type) * embedded_shape_count);
 
             // Create embedded shapes
@@ -181,8 +181,8 @@ range_error:
                 dmPhysics::DeleteCollisionShape3D(resource->m_Shapes3D[i]);
             }
             free(resource->m_Shapes3D);
-            free(resource_base->m_ShapeTranslation);
-            free(resource_base->m_ShapeRotation);
+            delete[] resource_base->m_ShapeTranslation;
+            delete[] resource_base->m_ShapeRotation;
             free(resource_base->m_ShapeTypes);
         }
         if (resource_base->m_DDF)

@@ -148,6 +148,8 @@ static void AssertGltfLoadError(const char* json, const char* expected_error)
     ASSERT_NE((char*)0, scene->m_LoadError);
     ASSERT_NE((char*)0, strstr(scene->m_LoadError, expected_error));
     ASSERT_EQ(0U, scene->m_Models.Size());
+    ASSERT_FALSE(dmModelImporter::LoadFinalize(scene));
+    ASSERT_FALSE(dmModelImporter::Validate(scene));
     dmModelImporter::DestroyScene(scene);
 }
 
@@ -1106,6 +1108,7 @@ TEST(ModelGLTF, ResolvedBufferSizeIsBounded)
     ASSERT_NE((char*)0, strstr(scene->m_LoadError, "expected at least 4"));
     ASSERT_TRUE(dmModelImporter::NeedsResolve(scene));
     ASSERT_FALSE(dmModelImporter::LoadFinalize(scene));
+    ASSERT_FALSE(dmModelImporter::Validate(scene));
     dmModelImporter::DestroyScene(scene);
 
     scene = LoadGltfJson(json);

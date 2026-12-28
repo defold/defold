@@ -19,6 +19,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <dmsdk/dlib/memory.h>
+
 /*# Templatized array
  * Templatized array with bounds checking.
  *
@@ -45,11 +47,12 @@ namespace dmArrayUtil
     /** Set capacity of an array, given front, back and end array pointers
      * @param capacity new capacity
      * @param type_size size of array element
+     * @param alignment alignment of array element
      * @param first pointer to a pointer containing the first array element
      * @param last pointer to a pointer containing the last array element
      * @param end pointer to a pointer containing the end array element
      */
-    void SetCapacity(uint32_t capacity, uint32_t type_size, uintptr_t* first, uintptr_t* last, uintptr_t* end);
+    void SetCapacity(uint32_t capacity, uint32_t type_size, uint32_t alignment, uintptr_t* first, uintptr_t* last, uintptr_t* end);
 };
 
 
@@ -299,7 +302,7 @@ public:
      * @param user_array [type:T*] User-allocated array to be used as storage.
      * @param size [type:uint32_t] Initial size
      * @param capacity [type:uint32_t] Initial capacity
-     * @param user_allocated [type:bool] If false, the ownership is transferred to the dmArray
+     * @param user_allocated [type:bool] If false, dmArray takes ownership of storage allocated with dmMemory::AlignedMalloc.
      */
     void Set(T* user_array, uint32_t size, uint32_t capacity, bool user_allocated);
 
@@ -404,7 +407,7 @@ dmArray<T>::~dmArray()
 {
     if (!m_UserAllocated && m_Front)
     {
-        delete[] (uint8_t*) m_Front;
+        dmMemory::AlignedFree(m_Front);
     }
 }
 
@@ -508,7 +511,7 @@ template <typename T>
 void dmArray<T>::SetCapacity(uint32_t capacity)
 {
     assert(!m_UserAllocated && "SetCapacity is not allowed for user-allocated arrays");
-    dmArrayUtil::SetCapacity(capacity, sizeof(T), (uintptr_t*)&m_Front, (uintptr_t*)&m_Back, (uintptr_t*)&m_End);
+    dmArrayUtil::SetCapacity(capacity, sizeof(T), alignof(T), (uintptr_t*)&m_Front, (uintptr_t*)&m_Back, (uintptr_t*)&m_End);
 }
 
 template <typename T>
@@ -530,6 +533,10 @@ void dmArray<T>::EnsureSize(uint32_t size)
     if (Capacity() < size)
     {
         SetCapacity(size);
+        if (Capacity() < size)
+        {
+            return;
+        }
     }
     SetSize(size);
 }
@@ -542,7 +549,7 @@ void dmArray<T>::Set(T* user_array, uint32_t size, uint32_t capacity, bool user_
 
     if (!m_UserAllocated && m_Front)
     {
-        delete[] (uint8_t*) m_Front;
+        dmMemory::AlignedFree(m_Front);
     }
     m_Front = user_array;
     m_End = user_array + size;

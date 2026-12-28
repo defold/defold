@@ -803,7 +803,12 @@ Result LoadResourceToBufferWithOffset(HFactory factory, const char* path, const 
         }
 
         // Empty serialized resources still need a valid pointer for their decoder.
-        buffer->EnsureSize(dmMath::Max(bytes_to_read, 1u));
+        const uint32_t required_size = dmMath::Max(bytes_to_read, 1u);
+        buffer->EnsureSize(required_size);
+        if (buffer->Size() < required_size)
+        {
+            return RESULT_OUT_OF_MEMORY;
+        }
 
         // Only actually read the resource if we requested any bytes
         uint32_t nread = 0;

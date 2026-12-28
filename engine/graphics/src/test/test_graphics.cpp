@@ -538,7 +538,7 @@ TEST_F(dmGraphicsTest, IndexBuffer)
     void* copy = dmGraphics::MapIndexBuffer(m_Context, index_buffer, dmGraphics::BUFFER_ACCESS_READ_WRITE);
     memcpy(copy, data, sizeof(data));
     ASSERT_NE(0, memcmp(data, ib->m_Buffer, sizeof(data)));
-    ASSERT_TRUE(dmGraphics::UnmapVertexBuffer(m_Context, index_buffer));
+    ASSERT_TRUE(dmGraphics::UnmapIndexBuffer(m_Context, index_buffer));
     ASSERT_EQ(0, memcmp(data, ib->m_Buffer, sizeof(data)));
 
     // Smaller size

@@ -34,7 +34,7 @@ namespace dmMessage
     // Alignment of allocations
     const uint32_t DM_MESSAGE_ALIGNMENT = 16U;
 
-    struct MemoryPage
+    struct DM_ALIGNED(DM_MESSAGE_ALIGNMENT) MemoryPage
     {
         uint8_t     m_Memory[DM_MESSAGE_PAGE_SIZE];
         uint32_t    m_Current;

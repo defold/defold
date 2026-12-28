@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <dlib/dstrings.h>
 #include <dlib/log.h>
+#include <dlib/memory.h>
 #include <dlib/hashtable.h>
 #include <dlib/message.h>
 #include <dlib/hash.h>
@@ -351,7 +352,7 @@ namespace dmGameObject
 
     Prototype::~Prototype()
     {
-        free(m_Components);
+        dmMemory::AlignedFree(m_Components);
     }
 
     InputAction::InputAction()
