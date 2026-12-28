@@ -20,9 +20,7 @@
 #include <dmsdk/dlib/trig_lookup.h>
 
 /*# Vector Math API documentation
- * Vectors, points, quaternions and column-major matrices. Angles are in radians
- * unless specified otherwise. Use getX(), setX(), etc. or zero-based indexing
- * to access components. Matrix indices are ordered [column][row].
+ * Vector Math functions.
  * Arithmetic uses four-lane SIMD where available and scalar math on Emscripten.
  * All types require 16-byte alignment, including those stored in raw buffers.
  * Use memcpy when reading or writing an unaligned byte stream.
@@ -37,7 +35,7 @@
 namespace dmVMath
 {
     /*# 3-tuple
-     * A 3D position. Converting to Vector4 sets w to 1, so a matrix translates the point.
+     * A 3-tuple (with 4-th element always set to 1)
      * @struct
      * @name Point3
      * @note 16 byte aligned
@@ -51,7 +49,7 @@ namespace dmVMath
     struct Point3;
 
     /*# 3-tuple
-     * A 3D direction. Converting to Vector4 sets w to 0, so translation has no effect.
+     * A 3-tuple (with 4-th element always set to 0)
      * @struct
      * @name Vector3
      * @note 16 byte aligned
@@ -276,7 +274,7 @@ namespace dmVMath
     }
 
     /*# calculate squared length of a vector
-     * @name LengthSqr
+     * @name Length
      * @param v [type: Vector3] the vector
      * @return length [type: float] the squared length
      */
@@ -286,7 +284,7 @@ namespace dmVMath
     }
 
     /*# calculate squared length of a vector
-     * @name LengthSqr
+     * @name Length
      * @param v [type: Vector4] the vector
      * @return length [type: float] the squared length
      */
@@ -296,7 +294,7 @@ namespace dmVMath
     }
 
     /*# calculate squared length of a quaternion
-     * @name LengthSqr
+     * @name Length
      * @param v [type: Quat] the vector
      * @return length [type: float] the squared length
      */
@@ -317,7 +315,7 @@ namespace dmVMath
 
     /*# calculate length of a vector
      * @name Length
-     * @param v [type: Vector4] the vector
+     * @param v [type: Vector3] the vector
      * @return length [type: float] the length
      */
     inline float Length(Vector4 v)
@@ -403,13 +401,7 @@ namespace dmVMath
         return a + (b - a) * t;
     }
 
-    /*# Linear interpolation without normalization or clamping.
-     * @name Lerp
-     * @param t [type: float] interpolation factor
-     * @param a [type: Quat] start
-     * @param b [type: Quat] end
-     * @return q [type: Quat] interpolated quaternion
-     */
+    // Intentionally left undocumented for now since it's not as commonly used as Slerp
     inline Quat Lerp(float t, Quat a, Quat b)
     {
         return a + (b - a) * t;
@@ -440,7 +432,7 @@ namespace dmVMath
      * @param b [type: Vector3] the end vector (t == 1)
      * @return v [type: Vector3] the result vector
      * @note Does not clamp t to between 0 and 1
-     * @note Unpredictable results if a and b point in opposite direction
+     * @note Unpredicatable results if a and b point in opposite direction
      */
     inline Vector3 Slerp(float t, Vector3 a, Vector3 b)
     {
@@ -454,7 +446,7 @@ namespace dmVMath
      * @param b [type: Vector4] the end vector (t == 1)
      * @return v [type: Vector4] the result vector
      * @note Does not clamp t to between 0 and 1
-     * @note Unpredictable results if a and b point in opposite direction
+     * @note Unpredicatable results if a and b point in opposite direction
      */
     inline Vector4 Slerp(float t, Vector4 a, Vector4 b)
     {
@@ -480,7 +472,7 @@ namespace dmVMath
      * Divide two vectors per element: `Vector3(a.x/b.x, a.y/b.y, a.z/b.z)`
      * @name DivPerElem
      * @param a [type: Vector3] the operand
-     * @param b [type: Vector3] the second operand
+     * @param b [type: Vector3] the dividend
      * @return v [type: Vector3] the result vector
      */
     inline Vector3 DivPerElem(Vector3 a, Vector3 b)
@@ -491,10 +483,10 @@ namespace dmVMath
     }
 
     /*# divide two vectors per element
-     * Divide two vectors per element: `Vector4(a.x/b.x, a.y/b.y, a.z/b.z, a.w/b.w)`
+     * Divide two vectors per element: `Vector3(a.x/b.x, a.y/b.y, a.z/b.z, a.w/b.w)`
      * @name DivPerElem
      * @param a [type: Vector4] the operand
-     * @param b [type: Vector4] the second operand
+     * @param b [type: Vector4] the dividend
      * @return v [type: Vector4] the result vector
      */
     inline Vector4 DivPerElem(Vector4 a, Vector4 b)
@@ -515,7 +507,7 @@ namespace dmVMath
     }
 
     /*# multiply two vectors per element
-     * Multiply two vectors per element: `Vector4(a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w)`
+     * Multiply two vectors per element: `Vector3(a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w)`
      * @name MulPerElem
      * @param a [type: Vector4] the first vector
      * @param b [type: Vector4] the second vector
@@ -540,7 +532,7 @@ namespace dmVMath
 
     /*# abs value per element
      * Return absolute value per element: `Vector3(abs(v.x), abs(v.y), abs(v.z))`
-     * @name AbsPerElem
+     * @name MulPerElem
      * @param v [type: Vector3] the vector
      * @return r [type: Vector3] the result vector
      */
@@ -625,7 +617,7 @@ namespace dmVMath
     /*# cross product between two vectors
      * @name Cross
      * @param a [type: Vector3] the operand
-     * @param b [type: Vector3] the second operand
+     * @param b [type: Vector3] the dividend
      * @return v [type: Vector3] the result vector
      */
     inline Vector3 Cross(Vector3 a, Vector3 b)
@@ -634,9 +626,9 @@ namespace dmVMath
     }
 
     /*# conjugate of quaternion
-     * Returns the conjugate of the quaternion: `(-x, -y, -z, w)`
-     * @name Conjugate
-     * @param v [type: Quat] the quaternion
+     * Returns the conjugate of the quaternion: `conj = -q`
+     * @name MulPerElem
+     * @param q [type: Quat] the quaternions
      * @return r [type: Quat] the result
      */
     inline Quat Conjugate(Quat v)
@@ -665,7 +657,7 @@ namespace dmVMath
 
     /*# transpose matrix
      * @name Transpose
-     * @param m [type: Matrix3] the matrix
+     * @param m [type: Matrix3] the rotation
      * @return r [type: Matrix3] the transposed matrix
      */
     inline Matrix3 Transpose(Matrix3 m)
@@ -675,7 +667,7 @@ namespace dmVMath
 
     /*# transpose matrix
      * @name Transpose
-     * @param m [type: Matrix4] the matrix
+     * @param m [type: Matrix4] the rotation
      * @return r [type: Matrix4] the transposed matrix
      */
     inline Matrix4 Transpose(Matrix4 m)
@@ -707,8 +699,8 @@ namespace dmVMath
 
     /*# inverse matrix
      * @name Inverse
-     * @param m [type: Matrix3] the matrix
-     * @return r [type: Matrix3] the inverse matrix
+     * @param m [type: Matrix3] the rotation
+     * @return r [type: Matrix3] the transposed matrix
      */
     inline Matrix3 Inverse(Matrix3 m)
     {
@@ -793,8 +785,8 @@ namespace dmVMath
 
     /*# inverse matrix
      * @name Inverse
-     * @param m [type: Matrix4] the matrix
-     * @return r [type: Matrix4] the inverse matrix
+     * @param m [type: Matrix4] the rotation
+     * @return r [type: Matrix4] the transposed matrix
      */
     inline Matrix4 Inverse(const Matrix4& m)
     {
@@ -838,8 +830,8 @@ namespace dmVMath
     /*#
      * Compute the inverse of a 4x4 matrix, which is expected to be an affine matrix with an orthogonal upper-left 3x3 submatrix
      * @name OrthoInverse
-     * @param m [type: Matrix4] the matrix
-     * @return r [type: Matrix4] the inverse matrix
+     * @param m [type: Matrix4] the rotation
+     * @return r [type: Matrix4] the transposed matrix
      */
     inline Matrix4 OrthoInverse(Matrix4 m)
     {
@@ -851,7 +843,7 @@ namespace dmVMath
      * @name AppendScale
      * @param m [type: Matrix4] the matrix
      * @param v [type: Vector3] the scale vector
-     * @return r [type: Matrix4] the scaled matrix
+     * @return r [type: Matrix4] the scaled vector
      */
     inline Matrix4 AppendScale(Matrix4 m, Vector3 v)
     {
