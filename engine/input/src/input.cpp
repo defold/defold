@@ -971,7 +971,7 @@ namespace dmInput
 
     static void UpdateActionRepeat(Action* action, const Context* context, float dt)
     {
-        if (action->m_Value > 0.0f)
+        if (action->m_Value >= context->m_PressedThreshold)
         {
             if (action->m_Pressed)
             {

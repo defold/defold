@@ -1183,8 +1183,7 @@ TEST_F(InputTest, TestRepeat)
 }
 #endif // DM_HAVE_KEYBOARD_SUPPORT
 
-// Two stick directions bound to the same action must advance the gamepad's repeat timer only once per update.
-TEST_F(InputTest, GamepadRepeat)
+static dmInput::HBinding NewGamepadRepeatBinding(dmInput::HContext context)
 {
     dmInputDDF::GamepadTrigger triggers[] = {
         { dmInputDDF::GAMEPAD_LSTICK_UP, "up" },
@@ -1193,21 +1192,72 @@ TEST_F(InputTest, GamepadRepeat)
     dmInputDDF::InputBinding ddf = {};
     ddf.m_GamepadTrigger.m_Data = triggers;
     ddf.m_GamepadTrigger.m_Count = DM_ARRAY_SIZE(triggers);
-    dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+    dmInput::HBinding binding = dmInput::NewBinding(context);
     dmInput::SetBinding(binding, &ddf);
+    return binding;
+}
+
+static void SetLeftStickUp(dmInput::HBinding binding, float value)
+{
+    dmInput::GamepadConfig* map = GetGamepadConfigForLookup(binding->m_Context, dmHashString32("null_device"));
+    const uint32_t axis = map->m_Inputs[dmInputDDF::GAMEPAD_LSTICK_UP].m_Index;
+    dmHID::SetGamepadAxis(binding->m_GamepadBindings[0]->m_Gamepad, axis, value);
+    dmHID::Update(binding->m_Context->m_HidContext);
+}
+
+// Two stick directions bound to the same action must advance the gamepad's repeat timer only once per update.
+TEST_F(InputTest, GamepadRepeat)
+{
+    dmInput::HBinding binding = NewGamepadRepeatBinding(m_Context);
+    dmInput::HGamepadBinding gamepad = binding->m_GamepadBindings[0];
     dmInput::SetRepeat(m_Context, 0.05f, 0.1f);
-
-    dmInput::GamepadBinding* gamepad = binding->m_GamepadBindings[0];
-    dmInput::GamepadConfig* map = GetGamepadConfigForLookup(m_Context, dmHashString32("null_device"));
-    dmHID::SetGamepadAxis(gamepad->m_Gamepad, map->m_Inputs[dmInputDDF::GAMEPAD_LSTICK_UP].m_Index, 1.0f);
-    dmHID::Update(m_HidContext);
-
+    SetLeftStickUp(binding, 1.0f);
     const dmhash_t up = dmHashString64("up");
     for (uint32_t frame = 0; frame < 11; ++frame)
     {
         dmInput::UpdateBinding(binding, m_DT);
         ASSERT_EQ(frame == 3 || frame == 9, dmInput::Repeated(gamepad, up));
     }
+
+    dmInput::DeleteBinding(binding);
+}
+
+// A partial tilt must not trigger a repeat before the first press.
+TEST_F(InputTest, GamepadRepeatBeforePress)
+{
+    dmInput::HBinding binding = NewGamepadRepeatBinding(m_Context);
+    dmInput::HGamepadBinding gamepad = binding->m_GamepadBindings[0];
+    const dmhash_t up = dmHashString64("up");
+
+    SetLeftStickUp(binding, 0.5f);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_EQ(0.5f, dmInput::GetValue(gamepad, up));
+    ASSERT_FALSE(dmInput::Pressed(gamepad, up));
+    ASSERT_FALSE(dmInput::Repeated(gamepad, up));
+
+    dmInput::DeleteBinding(binding);
+}
+
+// Dropping below the press threshold when the first repeat is due must only release the action.
+TEST_F(InputTest, GamepadRepeatOnRelease)
+{
+    dmInput::HBinding binding = NewGamepadRepeatBinding(m_Context);
+    dmInput::HGamepadBinding gamepad = binding->m_GamepadBindings[0];
+    const dmhash_t up = dmHashString64("up");
+
+    SetLeftStickUp(binding, 1.0f);
+    for (uint32_t frame = 0; frame < 30; ++frame)
+    {
+        dmInput::UpdateBinding(binding, m_DT);
+        ASSERT_EQ(frame == 0, dmInput::Pressed(gamepad, up));
+        ASSERT_FALSE(dmInput::Repeated(gamepad, up));
+    }
+
+    SetLeftStickUp(binding, 0.5f);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_EQ(0.5f, dmInput::GetValue(gamepad, up));
+    ASSERT_TRUE(dmInput::Released(gamepad, up));
+    ASSERT_FALSE(dmInput::Repeated(gamepad, up));
 
     dmInput::DeleteBinding(binding);
 }
