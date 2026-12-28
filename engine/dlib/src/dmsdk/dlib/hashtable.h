@@ -142,7 +142,7 @@ public:
         {
             if (m_InitialEntries)
             {
-                dmMemory::AlignedFree(m_InitialEntries);
+                ::AlignedFree(m_InitialEntries);
             }
 
             if (m_HashTable)
@@ -188,8 +188,14 @@ public:
 
         if (m_InitialEntries == 0)
         {
-            if (capacity > UINT32_MAX / sizeof(Entry) ||
-                dmMemory::AlignedMalloc((void**)&m_InitialEntries, alignof(Entry), sizeof(Entry) * capacity) != dmMemory::RESULT_OK)
+            if (capacity > UINT32_MAX / sizeof(Entry))
+            {
+                return;
+            }
+
+            const size_t alignment = alignof(Entry) < sizeof(void*) ? sizeof(void*) : alignof(Entry);
+            m_InitialEntries = (Entry*)::AlignedAlloc(alignment, sizeof(Entry) * capacity);
+            if (!m_InitialEntries)
             {
                 return;
             }
@@ -214,7 +220,7 @@ public:
             this->Iterate<dmHashTable<KEY, T> >(&FillCallback<KEY, T>, &new_ht);
 
             free(m_HashTable);
-            dmMemory::AlignedFree(m_InitialEntries);
+            ::AlignedFree(m_InitialEntries);
             memcpy(this, &new_ht, sizeof(*this));
 
             // Avoid double free()

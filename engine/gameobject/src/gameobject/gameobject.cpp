@@ -754,6 +754,7 @@ namespace dmGameObject
                 params.m_MaxInstances = max_instances;
                 params.m_World = &collection->m_ComponentWorlds[i];
                 params.m_Collection = collection->m_HCollection;
+                DM_MEMORY_SCOPE_DYN(regist->m_ComponentTypes[i].m_MemoryScope);
                 regist->m_ComponentTypes[i].m_NewWorldFunction(params);
             }
 
@@ -785,6 +786,7 @@ namespace dmGameObject
         HRegister regist = collection->m_Register;
         for (uint32_t i = 0; i < collection->m_ComponentWorldsCreated; ++i)
         {
+            DM_MEMORY_SCOPE_DYN(regist->m_ComponentTypes[i].m_MemoryScope);
             DM_PROFILE_DYN(regist->m_ComponentTypes[i].m_Name, &regist->m_ComponentTypes[i].m_NameHash);
 
             ComponentDeleteWorldParams params;
@@ -858,6 +860,7 @@ namespace dmGameObject
                 FWorldReattached on_reattached = regist->m_ComponentTypes[i].m_OnWorldReattached;
                 if (on_reattached)
                 {
+                    DM_MEMORY_SCOPE_DYN(regist->m_ComponentTypes[i].m_MemoryScope);
                     on_reattached(collection->m_ComponentWorlds[i], collection->m_ComponentSocket);
                 }
             }
@@ -1145,6 +1148,14 @@ namespace dmGameObject
 
         regist->m_ComponentTypes[regist->m_ComponentTypeCount] = type;
         regist->m_ComponentTypes[regist->m_ComponentTypeCount].m_NameHash = dmHashString64(type.m_Name);
+#if defined(DM_MEMORY_SCOPES)
+        if (dmMemProfile::AreScopesEnabled())
+        {
+            dmMemProfile::HScope root = dmMemProfile::RegisterScope(0, "Component");
+            regist->m_ComponentTypes[regist->m_ComponentTypeCount].m_MemoryScope = dmMemProfile::RegisterScope(root, type.m_Name);
+        }
+
+#endif
         regist->m_ComponentTypesOrder[regist->m_ComponentTypeCount] = regist->m_ComponentTypeCount;
         regist->m_ComponentTypeCount++;
         return RESULT_OK;
@@ -1339,6 +1350,7 @@ namespace dmGameObject
             ComponentType* component_type = component->m_Type;
             assert(component_type);
 
+            DM_MEMORY_SCOPE_DYN(component_type->m_MemoryScope);
             DM_PROFILE_DYN(component_type->m_Name, &component_type->m_NameHash);
 
             uintptr_t* component_instance_data = 0;
@@ -1393,6 +1405,7 @@ namespace dmGameObject
                 params.m_World = collection->m_ComponentWorlds[component->m_TypeIndex];
                 params.m_Context = component_type->m_Context;
                 params.m_UserData = component_instance_data;
+                DM_MEMORY_SCOPE_DYN(component_type->m_MemoryScope);
                 component_type->m_DestroyFunction(params);
             }
         }
@@ -1410,6 +1423,7 @@ namespace dmGameObject
             Prototype::Component* component = &prototype->m_Components[i];
             ComponentType* component_type = component->m_Type;
 
+            DM_MEMORY_SCOPE_DYN(component_type->m_MemoryScope);
             DM_PROFILE_DYN(component_type->m_Name, &component_type->m_NameHash);
 
             uintptr_t* component_instance_data = 0;
@@ -1617,6 +1631,7 @@ namespace dmGameObject
                         params.m_World = collection->m_ComponentWorlds[component->m_TypeIndex];
                         params.m_Context = component_type->m_Context;
                         params.m_UserData = component_instance_data;
+                        DM_MEMORY_SCOPE_DYN(component_type->m_MemoryScope);
                         CreateResult result = component_type->m_AddToUpdateFunction(params);
                         if (result != CREATE_RESULT_OK)
                         {
@@ -1678,6 +1693,7 @@ namespace dmGameObject
 
                 params.m_PropertySet.m_GetPropertyCallback = PropertyContainerGetPropertyCallback;
                 params.m_PropertySet.m_FreeUserDataCallback = PropertyContainerDestroyCallback;
+                DM_MEMORY_SCOPE_DYN(component.m_Type->m_MemoryScope);
                 PropertyResult result = component.m_Type->m_SetPropertiesFunction(params);
                 if (result != PROPERTY_RESULT_OK)
                 {
@@ -2149,6 +2165,7 @@ namespace dmGameObject
                         uintptr_t* component_instance_data = &instance->m_ComponentInstanceUserData[component_instance_data_index];
                         params.m_UserData = component_instance_data;
 
+                        DM_MEMORY_SCOPE_DYN(type->m_MemoryScope);
                         PropertyResult r = type->m_SetPropertiesFunction(params);
                         if (r != PROPERTY_RESULT_OK)
                         {
@@ -2297,6 +2314,7 @@ namespace dmGameObject
                 params.m_World = collection->m_ComponentWorlds[component->m_TypeIndex];
                 params.m_Context = component_type->m_Context;
                 params.m_UserData = component_instance_data;
+                DM_MEMORY_SCOPE_DYN(component_type->m_MemoryScope);
                 CreateResult result = component_type->m_InitFunction(params);
                 if (result != CREATE_RESULT_OK)
                 {
@@ -2432,6 +2450,7 @@ namespace dmGameObject
                 params.m_World = collection->m_ComponentWorlds[component->m_TypeIndex];
                 params.m_Context = component_type->m_Context;
                 params.m_UserData = component_instance_data;
+                DM_MEMORY_SCOPE_DYN(component_type->m_MemoryScope);
                 CreateResult result = component_type->m_FinalFunction(params);
                 if (result != CREATE_RESULT_OK)
                 {
@@ -2808,6 +2827,7 @@ namespace dmGameObject
                 if (type->m_GetFunction)
                 {
                     ComponentGetParams params = {world, user_data};
+                    DM_MEMORY_SCOPE_DYN(type->m_MemoryScope);
                     *out_component = (dmGameObject::HComponent)type->m_GetFunction(params);
                 }
                 else
@@ -3122,6 +3142,7 @@ namespace dmGameObject
                     params.m_Context = component_type->m_Context;
                     params.m_UserData = component_instance_data;
                     params.m_Message = message;
+                    DM_MEMORY_SCOPE_DYN(component_type->m_MemoryScope);
                     UpdateResult res = component_type->m_OnMessageFunction(params);
                     if (res != UPDATE_RESULT_OK)
                         context->m_Success = false;
@@ -3157,6 +3178,7 @@ namespace dmGameObject
                         params.m_Context = component_type->m_Context;
                         params.m_UserData = component_instance_data;
                         params.m_Message = message;
+                        DM_MEMORY_SCOPE_DYN(component_type->m_MemoryScope);
                         UpdateResult res = component_type->m_OnMessageFunction(params);
                         if (res != UPDATE_RESULT_OK)
                             context->m_Success = false;
@@ -3345,6 +3367,7 @@ namespace dmGameObject
 
             if (func)
             {
+                DM_MEMORY_SCOPE_DYN(component_type->m_MemoryScope);
                 DM_PROFILE_DYN(component_type->m_Name, &component_type->m_NameHash);
                 update_params.m_World = collection->m_ComponentWorlds[update_index];
                 update_params.m_Context = component_type->m_Context;
@@ -3521,6 +3544,7 @@ namespace dmGameObject
             const ComponentWorldCallbacks& callbacks = collection->m_Register->m_ComponentWorldCallbacks;
             if (callbacks.m_Render || component_type->m_RenderFunction)
             {
+                DM_MEMORY_SCOPE_DYN(component_type->m_MemoryScope);
                 DM_PROFILE_DYN(component_type->m_Name, &component_type->m_NameHash);
                 ComponentsRenderParams params;
                 params.m_Collection = hcollection;
@@ -3567,6 +3591,7 @@ namespace dmGameObject
 
             if (component_type->m_PostUpdateFunction)
             {
+                DM_MEMORY_SCOPE_DYN(component_type->m_MemoryScope);
                 DM_PROFILE_DYN(component_type->m_Name, &component_type->m_NameHash);
                 ComponentsPostUpdateParams params;
                 params.m_Collection = collection->m_HCollection;
@@ -3705,6 +3730,7 @@ namespace dmGameObject
                         params.m_InputAction = &input_action;
                         params.m_Context = component_type->m_Context;
                         params.m_UserData = component_instance_data;
+                        DM_MEMORY_SCOPE_DYN(component_type->m_MemoryScope);
                         InputResult comp_res = component_type->m_OnInputFunction(params);
                         if (comp_res == INPUT_RESULT_CONSUMED)
                         {
@@ -4493,6 +4519,7 @@ namespace dmGameObject
                     p.m_Options = &options;
                     p.m_UserData = user_data;
                     PropertyDesc prop_desc;
+                    DM_MEMORY_SCOPE_DYN(type->m_MemoryScope);
                     PropertyResult result = type->m_GetPropertyFunction(p, prop_desc);
                     if (result == PROPERTY_RESULT_OK)
                     {
@@ -4921,6 +4948,7 @@ namespace dmGameObject
                     p.m_UserData = user_data;
                     p.m_Value = value;
                     p.m_Options = &options;
+                    DM_MEMORY_SCOPE_DYN(type->m_MemoryScope);
                     return type->m_SetPropertyFunction(p);
                 }
                 else
@@ -5226,6 +5254,7 @@ namespace dmGameObject
                                 on_reload_params.m_World = collection->m_ComponentWorlds[component.m_TypeIndex];
                                 on_reload_params.m_Context = type->m_Context;
                                 on_reload_params.m_UserData = user_data;
+                                DM_MEMORY_SCOPE_DYN(type->m_MemoryScope);
                                 type->m_OnReloadFunction(on_reload_params);
                             }
                         }

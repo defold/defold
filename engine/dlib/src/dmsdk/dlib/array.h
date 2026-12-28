@@ -302,7 +302,7 @@ public:
      * @param user_array [type:T*] User-allocated array to be used as storage.
      * @param size [type:uint32_t] Initial size
      * @param capacity [type:uint32_t] Initial capacity
-     * @param user_allocated [type:bool] If false, dmArray takes ownership of storage allocated with dmMemory::AlignedMalloc.
+     * @param user_allocated [type:bool] If false, dmArray takes ownership of storage allocated with AlignedAlloc.
      */
     void Set(T* user_array, uint32_t size, uint32_t capacity, bool user_allocated);
 
@@ -407,7 +407,7 @@ dmArray<T>::~dmArray()
 {
     if (!m_UserAllocated && m_Front)
     {
-        dmMemory::AlignedFree(m_Front);
+        ::AlignedFree(m_Front);
     }
 }
 
@@ -549,7 +549,7 @@ void dmArray<T>::Set(T* user_array, uint32_t size, uint32_t capacity, bool user_
 
     if (!m_UserAllocated && m_Front)
     {
-        dmMemory::AlignedFree(m_Front);
+        ::AlignedFree(m_Front);
     }
     m_Front = user_array;
     m_End = user_array + size;

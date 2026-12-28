@@ -122,7 +122,6 @@ extern uint32_t      DEBUG_SPC_SIZE;
 #endif
 
 DM_PROPERTY_EXTERN(rmtp_Script);
-DM_PROPERTY_U32(rmtp_LuaMem, 0, PROFILE_PROPERTY_FRAME_RESET, "kb", &rmtp_Script); // kilo bytes
 DM_PROPERTY_U32(rmtp_LuaRefs, 0, PROFILE_PROPERTY_FRAME_RESET, "# Lua references", &rmtp_Script);
 
 namespace dmEngine
@@ -192,6 +191,7 @@ namespace dmEngine
 
     static void PopulateContextRegistry(HEngine engine)
     {
+        DM_MEMORY_SCOPE("Engine/ContextRegistry");
         ContextRegistrySet(engine->m_ContextRegistry, CONFIGFILE_CONTEXT_NAME, engine->m_Config);
         ContextRegistrySet(engine->m_ContextRegistry, DATASTORE_CONTEXT_NAME, engine->m_DataStore);
         dmWebServer::HServer webserver = dmEngineService::GetWebServer(engine->m_EngineService);
@@ -389,6 +389,7 @@ namespace dmEngine
 
     static void SetupComponentCreateContext(HEngine engine, dmGameObject::ComponentTypeCreateCtx& component_create_ctx, dmGameObject::ComponentTypeCreateCtxImpl& component_create_ctx_impl)
     {
+        DM_MEMORY_SCOPE("Engine");
         component_create_ctx_impl.m_ContextRegistry = engine->m_ContextRegistry;
         component_create_ctx.m_Impl = &component_create_ctx_impl;
         component_create_ctx.m_Config = engine->m_Config;
@@ -747,6 +748,7 @@ namespace dmEngine
         engine->m_DependenciesJsonSize = 0;
 
         delete engine;
+        dmProfiler::FinalizeMemoryProfiler();
     }
 
     dmGraphics::TextureFilter ConvertMinTextureFilter(const char* filter)
@@ -843,6 +845,7 @@ namespace dmEngine
 
     static bool LoadAndSetSslKeys(const char* ssl_keys_path)
     {
+        DM_MEMORY_SCOPE("Engine");
         if (!dmSys::ResourceExists(ssl_keys_path))
         {
             return false;
@@ -1182,6 +1185,7 @@ namespace dmEngine
 #endif
         }
 
+        dmProfiler::InitializeMemoryProfiler(dmConfigFile::GetInt(engine->m_Config, "profiler.track_detailed_memory", 0) == 1);
         PublishEngineState(engine);
 
         // Set minimum log level
@@ -1619,8 +1623,11 @@ namespace dmEngine
         extension_params.SetLuaContext(engine->m_ScriptContext);
         dmExtension::Initialize(extension_params);
 
-        module_script_contexts.SetCapacity(1);
-        module_script_contexts.Push(engine->m_ScriptContext);
+        {
+            DM_MEMORY_SCOPE("Engine");
+            module_script_contexts.SetCapacity(1);
+            module_script_contexts.Push(engine->m_ScriptContext);
+        }
 
         dmSound::InitializeParams sound_params;
         sound_params.m_OutputDevice = "default";
@@ -1910,6 +1917,7 @@ namespace dmEngine
         // I vote for removing it. /MAWE
         if (update_order)
         {
+            DM_MEMORY_SCOPE("Engine");
             char* tmp = strdup(update_order);
             char* s, *last;
             s = dmStrTok(tmp, ",", &last);
@@ -2291,7 +2299,6 @@ bail:
             } // Sim
 
             DM_PROPERTY_SET_U32(rmtp_LuaRefs, dmScript::GetLuaRefCount());
-            DM_PROPERTY_SET_U32(rmtp_LuaMem, dmScript::GetLuaGCCount(dmScript::GetLuaState(engine->m_ScriptContext)));
 
             if (dLib::IsDebugMode())
             {
@@ -2628,6 +2635,7 @@ bail:
 
     static void Reboot(HEngine engine, dmSystemDDF::Reboot* reboot)
     {
+        DM_MEMORY_SCOPE("Engine");
         engine->m_RunResult.Free();
         memset(engine->m_RunResult.m_Argv, 0, sizeof(engine->m_RunResult.m_Argv));
 
@@ -2858,7 +2866,6 @@ void dmEngineInitialize()
     dmDDF::RegisterAllTypes();
     dmSocket::Initialize();
     dmSSLSocket::Initialize();
-    dmMemProfile::Initialize();
     dmLog::LogParams params;
     dmLog::LogInitialize(&params);
 
@@ -2877,7 +2884,6 @@ void dmEngineFinalize()
     }
     dmGraphics::Finalize();
     dmLog::LogFinalize();
-    dmMemProfile::Finalize();
     dmSSLSocket::Finalize();
     dmSocket::Finalize();
 

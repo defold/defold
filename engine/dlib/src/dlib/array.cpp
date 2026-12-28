@@ -26,9 +26,15 @@ namespace dmArrayUtil
             return;
 
         // new backing storage
-        void* new_storage = 0;
-        if (capacity > UINT32_MAX / type_size ||
-            (capacity && dmMemory::AlignedMalloc(&new_storage, alignment, capacity * type_size) != dmMemory::RESULT_OK))
+        if (capacity > UINT32_MAX / type_size)
+        {
+            return;
+        }
+
+        const size_t storage_alignment = alignment < sizeof(void*) ? sizeof(void*) : alignment;
+        const size_t storage_size = (size_t)capacity * type_size;
+        void* new_storage = capacity ? AlignedAlloc(storage_alignment, storage_size) : 0;
+        if (capacity && !new_storage)
         {
             return;
         }
@@ -42,12 +48,12 @@ namespace dmArrayUtil
         {
             if (new_size)
                 memcpy(new_storage, (void *)*first, (size_t)(type_size * (size_t)new_size));
-            dmMemory::AlignedFree((void*) *first);
+            AlignedFree((void*)*first);
         }
 
         *first = (uintptr_t)new_storage;
         *end   = (uintptr_t)new_storage + (new_size * type_size);
-        *last  = (uintptr_t)new_storage + (capacity * type_size);
+        *last  = (uintptr_t)new_storage + storage_size;
     }
 }
 

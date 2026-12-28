@@ -62,9 +62,8 @@ TEST(dmArray, TransferredStorage)
     uint8_t bytes[] = { 7 };
     dmArray<uint8_t> borrowed(bytes, 1, 1);
     dmArray<uint8_t> owned;
-    void* storage;
-    ASSERT_EQ(dmMemory::RESULT_OK, dmMemory::AlignedMalloc(&storage, alignof(uint8_t), 2));
-    uint8_t* data = (uint8_t*)storage;
+    uint8_t* data = (uint8_t*)AlignedAlloc(sizeof(void*), 2);
+    ASSERT_NE((uint8_t*)0, data);
     data[0] = 42;
     owned.Set(data, 1, 2, false);
     owned.Swap(borrowed);
@@ -73,8 +72,9 @@ TEST(dmArray, TransferredStorage)
     borrowed.SetCapacity(3);
     ASSERT_EQ(42, borrowed[0]);
     ASSERT_EQ(7, owned[0]);
-    ASSERT_EQ(dmMemory::RESULT_OK, dmMemory::AlignedMalloc(&storage, alignof(uint8_t), 1));
-    borrowed.Set((uint8_t*)storage, 0, 1, false);
+    data = (uint8_t*)AlignedAlloc(sizeof(void*), 1);
+    ASSERT_NE((uint8_t*)0, data);
+    borrowed.Set(data, 0, 1, false);
 }
 
 // Empty appends and releasing all storage must not pass null pointers to memcpy.
