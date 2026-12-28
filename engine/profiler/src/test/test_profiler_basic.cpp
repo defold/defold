@@ -199,7 +199,7 @@ class ProfilerBasicTest : public jc_test_base_class
     void SetUp()
     {
         ProfileInitialize();
-        ProfileRegisterProfiler(g_ProfilerName, &g_Listener);
+        ProfileRegisterProfiler(g_ProfilerName, &g_Listener, SetPropertyU32Batch);
         m_Samples.m_Count = 0;
         m_Samples.m_Valid = true;
         dmProfiler::SetSampleTreeCallback(&m_Samples, CaptureSample);
@@ -217,6 +217,36 @@ class ProfilerBasicTest : public jc_test_base_class
 
     CapturedSamples m_Samples;
 };
+
+// Runtime counters must be visible immediately and reset to their defaults after the frame.
+TEST_F(ProfilerBasicTest, PropertyBatch)
+{
+    const uint32_t count = PROFILER_MAX_NUM_PROPERTIES > 335 ? 335 : 200;
+    ProfilePropertyU32 properties[count];
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        properties[i].m_Idx = ProfileCreatePropertyU32("Counter", "Kb", 7, PROFILE_PROPERTY_FRAME_RESET, 0);
+        ASSERT_NE((ProfileIdx)PROFILE_PROPERTY_INVALID_IDX, properties[i].m_Idx);
+        properties[i].m_Value = i;
+    }
+
+    HProfile frame = ProfileFrameBegin();
+    ProfilePropertySetU32Batch(properties, count);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        PropertyData* data = GetPropertyDataFromIdx(properties[i].m_Idx);
+        ASSERT_TRUE(data->m_Used);
+        ASSERT_EQ(i, data->m_Value.m_U32);
+    }
+
+    ASSERT_EQ(PROFILE_RESULT_OK, ProfileFrameEnd(frame));
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        PropertyData* data = GetPropertyDataFromIdx(properties[i].m_Idx);
+        ASSERT_FALSE(data->m_Used);
+        ASSERT_EQ(7U, data->m_Value.m_U32);
+    }
+}
 
 // Verifies automatic thread names and completed sample delivery before each
 // worker's pool and name are reclaimed, guarding against the growth in #13704.

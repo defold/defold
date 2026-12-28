@@ -15,6 +15,7 @@ function createProfiler(enableTimeline) {
     const context = {
         performance: {
             now: () => ++time,
+            mark: (name, options) => events.push([name, options.detail]),
             beginMeasure: name => events.push(["begin", name]),
             endMeasure: name => events.push(["end", name])
         },
@@ -205,6 +206,76 @@ function testProfilerShutdown() {
     assert.equal(threads.size, 0);
 }
 
+// Shared memory properties survive CPU sample resets, thread exit and late registration of graphics counters.
+function testFrameMemory() {
+    const { lib, names, events, threads } = createProfiler(true);
+    names.set(40, "Root");
+    names.set(50, "rmtp_Memory");
+    names.set(60, "rmtp_Current");
+    names.set(70, "rmtp_Lua");
+    names.set(80, "rmtp_Peak");
+    names.set(90, "rmtp_GraphicsEstimated");
+    names.set(100, "Textures");
+    lib.dmProfileJSCreatePropertyGroup(0, 40, 0, 0, -1);
+    lib.dmProfileJSCreatePropertyGroup(0, 50, 0, 1, 0);
+    lib.dmProfileJSCreatePropertyU32(3, 60, 0, 0, 1, 2, 1);
+    lib.dmProfileJSCreatePropertyU32(3, 70, 0, 0, 1, 3, 2);
+    lib.dmProfileJSCreatePropertyU32(3, 80, 0, 0, 1, 4, 1);
+    lib.dmProfileJSCreatePropertyU32(3, 90, 0, 0, 1, 5, 1);
+    lib.dmProfileJSSetPropertyU32(2, 4096);
+    lib.dmProfileJSSetPropertyU32(3, 128);
+    lib.dmProfileJSSetPropertyU32(4, 4096);
+    // Closing the outer sample resets the mark stack before ProfileFrameEnd.
+    lib.dmProfileJSReset(0);
+    lib.dmProfileJSEndFrame();
+    lib.dmProfileJSThreadExited(0);
+    lib.dmProfileJSCreatePropertyU32(3, 100, 0, 0, 1, 6, 5);
+    lib.dmProfileJSSetPropertyU32(2, 3072);
+    lib.dmProfileJSSetPropertyU32(3, 0);
+    lib.dmProfileJSSetPropertyU32(4, 4096);
+    lib.dmProfileJSSetPropertyU32(5, 1024);
+    lib.dmProfileJSSetPropertyU32(6, 768);
+    lib.dmProfileJSEndFrame();
+    lib.dmProfileJSEndFrame();
+    assert.equal(threads.size, 0);
+    assert.equal(events[0][0], "frame");
+    assert.equal(events[0][1].Root.rmtp_Memory.rmtp_Current.value, 4096);
+    assert.equal(events[0][1].Root.rmtp_Memory.rmtp_Current.rmtp_Lua, 128);
+    assert.equal(events[0][1].Root.rmtp_Memory.rmtp_GraphicsEstimated, undefined);
+    assert.equal(events[1][1].Root.rmtp_Memory.rmtp_Current.value, 3072);
+    assert.equal(events[1][1].Root.rmtp_Memory.rmtp_Current.rmtp_Lua, 0);
+    assert.equal(events[1][1].Root.rmtp_Memory.rmtp_Peak, 4096);
+    assert.equal(events[1][1].Root.rmtp_Memory.rmtp_GraphicsEstimated.value, 1024);
+    assert.equal(events[1][1].Root.rmtp_Memory.rmtp_GraphicsEstimated.Textures, 768);
+    assert.equal(events[2][1].Root.rmtp_Memory.rmtp_Current.value, 0);
+    assert.equal(events[2][1].Root.rmtp_Memory.rmtp_GraphicsEstimated.Textures, 0);
+}
+
+// Only frame-reset properties return to their defaults when a frame is published.
+function testPropertyLifetime() {
+    const { lib, events } = createProfiler(true);
+    lib.dmProfileJSCreatePropertyGroup(0, 10, 0, 0, -1);
+    lib.dmProfileJSCreatePropertyU32(3, 20, 0, 2, 1, 1, 0);
+    lib.dmProfileJSCreatePropertyU32(3, 30, 0, 3, 0, 2, 0);
+    lib.dmProfileJSAddPropertyU32(1, 8);
+    lib.dmProfileJSAddPropertyU32(2, 9);
+    lib.dmProfileJSEndFrame();
+    lib.dmProfileJSEndFrame();
+    assert.equal(events[0][1].Frame.Update, 10);
+    assert.equal(events[1][1].Frame.Update, 2);
+    assert.equal(events[1][1].Frame.Draw, 12);
+    lib.dmProfileJSResetProperty(2);
+    lib.dmProfileJSEndFrame();
+    assert.equal(events[2][1].Frame.Draw, 3);
+    lib.dmProfileJSFinalize();
+    assert.ok(lib.dmProfileJSInit(false));
+    assert.equal(lib.dmProfileJSFirstProperty(0), -1);
+    lib.dmProfileJSEndFrame();
+    assert.equal(events.length, 3);
+}
+
+testFrameMemory();
+testPropertyLifetime();
 testNestedScopesAcrossFrames();
 testMutableScopeNames();
 testPerThreadScopeLifetime();

@@ -3,17 +3,48 @@
  *  Profiler implementation that uses Performance API in browser.
  */
 var LibraryDmProfile = {
-    $DefoldProfiler__deps: ['free'],
+    $DefoldProfiler__deps: ['free', '$UTF8ToString'],
     $DefoldProfiler: {
         threads: new Map(),
-        enablePerformanceTimelineTimeline: false,
+        enablePerformanceTimeline: false,
+        // The shared property registry outlives individual CPU sample trees.
+        properties: [],
+        rootProperty: {},
+        createProperty: function(type, name, desc, defaultValue, flags, idx, parent_idx) {
+            const property = { idx, name, desc, type, defaultValue, flags, nameStr: UTF8ToString(name) };
+            this.properties[idx] = property;
+            const parent = parent_idx === -1 ? this.rootProperty : this.properties[parent_idx];
+            if(parent.lastChild)
+                parent.lastChild.nextSibling = property;
+            else
+                parent.firstChild = property;
+            parent.lastChild = property;
+            return idx;
+        },
+        addProperty: function(idx, v) {
+            const property = this.properties[idx];
+            property.value = (property.value === undefined ? property.defaultValue : property.value) + v;
+        },
+        snapshotProperties: function(parent) {
+            const result = {};
+            // A numeric property can also have children, e.g. Current and its Lua heap.
+            if(parent.value !== undefined)
+                result.value = parent.value;
+            for(let p = parent.firstChild; p; p = p.nextSibling) {
+                if(p.firstChild)
+                    result[p.nameStr] = this.snapshotProperties(p);
+                else if(p.value !== undefined)
+                    result[p.nameStr] = p.value;
+                if((p.flags & 1) && p.value !== undefined) // PROFILE_PROPERTY_FRAME_RESET
+                    p.value = p.defaultValue;
+            }
+            return result;
+        },
         getThread: function(thread_id) {
             let thread = this.threads.get(thread_id);
             if(!thread) {
                 const rootMark = { idx: 0, nameStr: "root" };
-                const rootProperty = { idx: 0, nameStr: "root" };
-                thread = { rootMark: rootMark, currentMark: rootMark, marks: [], idxMark: 0, firstMarkId: 1,
-                           rootProperty: rootProperty, properties: new Map(), idxProperty: 0 };
+                thread = { rootMark: rootMark, currentMark: rootMark, marks: [], idxMark: 0, firstMarkId: 1 };
                 this.threads.set(thread_id, thread);
             }
             return thread;
@@ -43,16 +74,6 @@ var LibraryDmProfile = {
             for(let mark = thread.currentMark; mark && mark != thread.rootMark; mark = mark.parent)
                 performance.endMeasure(mark.nameStr);
         }
-        const resetProperties = (p) => {
-            if(p.firstChild) {
-                for(let c = p.firstChild; c; c = c.nextSibling)
-                    resetProperties(c);
-            } else if(p.flags) {
-                p.value = undefined;
-            }
-        };
-        for(let c = thread.rootProperty.firstChild; c; c = c.nextSibling)
-            resetProperties(c);
         thread.currentMark = thread.rootMark;
         thread.rootMark.firstChild = thread.rootMark.lastChild = undefined;
         // Keep the last frame's slots for reuse. Mark ids still advance each frame.
@@ -74,27 +95,15 @@ var LibraryDmProfile = {
     dmProfileJSFinalize: function() {
         for(const thread_id of DefoldProfiler.threads.keys())
             _dmProfileJSThreadExited(thread_id);
+        DefoldProfiler.properties.length = 0;
+        DefoldProfiler.rootProperty = {};
     },
-    dmProfileJSEndFrame: function(thread_id) {
-        const thread = DefoldProfiler.getThread(thread_id);
-        let properties;
-        if(thread.rootProperty.firstChild) {
-            properties = {};
-            const addToProperties = (p, v) => {
-                if(p.firstChild) {
-                    const g = {};
-                    for(let c = p.firstChild; c; c = c.nextSibling)
-                        addToProperties(c, g);
-                    v[p.nameStr] = g;
-                } else {
-                    v[p.nameStr] = p.value;
-                }
-            };
-            for(let c = thread.rootProperty.firstChild; c; c = c.nextSibling)
-                addToProperties(c, properties);
-        }
-        if(DefoldProfiler.enablePerformanceTimeline)
-            performance.mark("frame", { detail: properties });
+    dmProfileJSEndFrame: function() {
+        if(!DefoldProfiler.enablePerformanceTimeline)
+            return;
+        const root = DefoldProfiler.rootProperty;
+        const detail = root.firstChild ? DefoldProfiler.snapshotProperties(root) : undefined;
+        performance.mark("frame", { detail });
     },
     dmProfileJSBeginMark: function(thread_id, name, hashLo, hashHi) {
         const thread = DefoldProfiler.getThread(thread_id);
@@ -228,248 +237,91 @@ var LibraryDmProfile = {
         return mark.calls;
     },
     dmProfileJSFirstProperty: function(idx) {
-        const thread = DefoldProfiler.getThread(0);
-        let property = (idx ? thread.properties.get(idx) : thread.rootProperty).firstChild;
-        while(property) { //find first with value
-            if(1 || property.value !== undefined)
-                return property.idx;
-            property = property.nextSibling;
-        }
-        return -1;
+        const child = (idx ? DefoldProfiler.properties[idx] : DefoldProfiler.rootProperty).firstChild;
+        return child ? child.idx : -1;
     },
     dmProfileJSNextProperty: function(idx) {
-        const thread = DefoldProfiler.getThread(0);
-        let property = thread.properties.get(idx).nextSibling;
-        while(property) { //find next with value
-            if(1 || property.value !== undefined)
-                return property.idx;
-            property = property.nextSibling;
-        }
-        return -1;
-    },
-    dmProfileJSGePropertyName: function(idx) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        var b = _malloc(property.name.length);
-        HEAPU8.set(property.name, b);
-        return b;
+        const sibling = DefoldProfiler.properties[idx].nextSibling;
+        return sibling ? sibling.idx : -1;
     },
     dmProfileJSGetPropertyDescription: function(idx) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        return property.desc;
+        return DefoldProfiler.properties[idx].desc;
     },
     dmProfileJSGetPropertyName: function(idx) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        return property.name;
+        return DefoldProfiler.properties[idx].name;
     },
     dmProfileJSGetPropertyType: function(idx) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        return property.type;
+        return DefoldProfiler.properties[idx].type;
     },
     dmProfileJSGetPropertyFlags: function(idx) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        return property.flags;
+        return DefoldProfiler.properties[idx].flags;
     },
     dmProfileJSCreatePropertyGroup: function(type, name, desc, idx, parent_idx) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = { idx: idx, name, desc, type, nameStr: UTF8ToString(name) };
-        thread.properties.set(property.idx, property);
-        const parent = parent_idx === -1 ? thread.rootProperty : thread.properties.get(parent_idx);
-        if(parent.firstChild)
-            parent.lastChild = parent.lastChild.nextSibling = property;
-        else
-            parent.firstChild = parent.lastChild = property;
-        return property.idx;
+        return DefoldProfiler.createProperty(type, name, desc, undefined, 0, idx, parent_idx);
     },
     dmProfileJSCreatePropertyBool: function(type, name, desc, v, flags, idx, parent_idx) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = { idx: idx, name, desc, type, defaultValue: v, nameStr: UTF8ToString(name) };
-        thread.properties.set(property.idx, property);
-
-        const parent = parent_idx === -1 ? thread.rootProperty : thread.properties.get(parent_idx);
-        if(parent.firstChild)
-            parent.lastChild = parent.lastChild.nextSibling = property;
-        else
-            parent.firstChild = parent.lastChild = property;
-        return property.idx;
+        return DefoldProfiler.createProperty(type, name, desc, v, flags, idx, parent_idx);
     },
     dmProfileJSCreatePropertyS32: function(type, name, desc, v, flags, idx, parent_idx) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = { idx: idx, name, desc, type, defaultValue: v, nameStr: UTF8ToString(name) };
-        thread.properties.set(property.idx, property);
-        const parent = parent_idx === -1 ? thread.rootProperty : thread.properties.get(parent_idx);
-        if(parent.firstChild)
-            parent.lastChild = parent.lastChild.nextSibling = property;
-        else
-            parent.firstChild = parent.lastChild = property;
-        return property.idx;
+        return DefoldProfiler.createProperty(type, name, desc, v, flags, idx, parent_idx);
     },
     dmProfileJSCreatePropertyU32: function(type, name, desc, v, flags, idx, parent_idx) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = { idx: idx, name, desc, type, defaultValue: v, nameStr: UTF8ToString(name) };
-        thread.properties.set(property.idx, property);
-        const parent = parent_idx === -1 ? thread.rootProperty : thread.properties.get(parent_idx);
-        if(parent.firstChild)
-            parent.lastChild = parent.lastChild.nextSibling = property;
-        else
-            parent.firstChild = parent.lastChild = property;
-        return property.idx;
+        return DefoldProfiler.createProperty(type, name, desc, v, flags, idx, parent_idx);
     },
     dmProfileJSCreatePropertyF32: function(type, name, desc, v, flags, idx, parent_idx) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = { idx: idx, name, desc, type, defaultValue: v, nameStr: UTF8ToString(name) };
-        thread.properties.set(property.idx, property);
-        const parent = parent_idx === -1 ? thread.rootProperty : thread.properties.get(parent_idx);
-        if(parent.firstChild)
-            parent.lastChild = parent.lastChild.nextSibling = property;
-        else
-            parent.firstChild = parent.lastChild = property;
-        return property.idx;
+        return DefoldProfiler.createProperty(type, name, desc, v, flags, idx, parent_idx);
     },
     dmProfileJSCreatePropertyS64: function(type, name, desc, v, flags, idx, parent_idx) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = { idx: idx, name, desc, type, defaultValue: v, nameStr: UTF8ToString(name) };
-        thread.properties.set(property.idx, property);
-        const parent = parent_idx === -1 ? thread.rootProperty : thread.properties.get(parent_idx);
-        if(parent.firstChild)
-            parent.lastChild = parent.lastChild.nextSibling = property;
-        else
-            parent.firstChild = parent.lastChild = property;
-        return property.idx;
+        return DefoldProfiler.createProperty(type, name, desc, v, flags, idx, parent_idx);
     },
     dmProfileJSCreatePropertyU64: function(type, name, desc, v, flags, idx, parent_idx) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = { idx: idx, name, desc, type, defaultValue: v, nameStr: UTF8ToString(name) };
-        thread.properties.set(property.idx, property);
-        const parent = parent_idx === -1 ? thread.rootProperty : thread.properties.get(parent_idx);
-        if(parent.firstChild)
-            parent.lastChild = parent.lastChild.nextSibling = property;
-        else
-            parent.firstChild = parent.lastChild = property;
-        return property.idx;
+        return DefoldProfiler.createProperty(type, name, desc, v, flags, idx, parent_idx);
     },
     dmProfileJSCreatePropertyF64: function(type, name, desc, v, flags, idx, parent_idx) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = { idx: idx, name, desc, type, defaultValue: v, nameStr: UTF8ToString(name) };
-        thread.properties.set(property.idx, property);
-        const parent = parent_idx === -1 ? thread.rootProperty : thread.properties.get(parent_idx);
-        if(parent.firstChild)
-            parent.lastChild = parent.lastChild.nextSibling = property;
-        else
-            parent.firstChild = parent.lastChild = property;
-        return property.idx;
+        return DefoldProfiler.createProperty(type, name, desc, v, flags, idx, parent_idx);
     },
     dmProfileJSSetPropertyBool: function(idx, v) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        property.value = v;
+        DefoldProfiler.properties[idx].value = v;
     },
     dmProfileJSSetPropertyS32: function(idx, v) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        property.value = v;
+        DefoldProfiler.properties[idx].value = v;
     },
     dmProfileJSSetPropertyU32: function(idx, v) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        property.value = v;
+        DefoldProfiler.properties[idx].value = v;
     },
     dmProfileJSSetPropertyF32: function(idx, v) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        property.value = v;
+        DefoldProfiler.properties[idx].value = v;
     },
     dmProfileJSSetPropertyS64: function(idx, v) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        property.value = v;
+        DefoldProfiler.properties[idx].value = v;
     },
     dmProfileJSSetPropertyU64: function(idx, v) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        property.value = v;
+        DefoldProfiler.properties[idx].value = v;
     },
     dmProfileJSSetPropertyF64: function(idx, v) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        property.value = v;
+        DefoldProfiler.properties[idx].value = v;
     },
     dmProfileJSAddPropertyS32: function(idx, v) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        if(property.value === undefined)
-            property.value = v;
-        else
-            property.value += v;
+        DefoldProfiler.addProperty(idx, v);
     },
     dmProfileJSAddPropertyU32: function(idx, v) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        if(property.value === undefined) {
-            if(property.defaultValue)
-                property.value = property.defaultValue + v;
-            else
-                property.value = v;
-        } else {
-            property.value += v;
-        }
+        DefoldProfiler.addProperty(idx, v);
     },
     dmProfileJSAddPropertyF32: function(idx, v) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        if(property.value === undefined) {
-            if(property.defaultValue)
-                property.value = property.defaultValue + v;
-            else
-                property.value = v;
-        } else {
-            property.value += v;
-        }
+        DefoldProfiler.addProperty(idx, v);
     },
     dmProfileJSAddPropertyS64: function(idx, v) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        if(property.value === undefined) {
-            if(property.defaultValue)
-                property.value = property.defaultValue + v;
-            else
-                property.value = v;
-        } else {
-            property.value += v;
-        }
+        DefoldProfiler.addProperty(idx, v);
     },
     dmProfileJSAddPropertyU64: function(idx, v) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        if(property.value === undefined) {
-            if(property.defaultValue)
-                property.value = property.defaultValue + v;
-            else
-                property.value = v;
-        } else {
-            property.value += v;
-        }
+        DefoldProfiler.addProperty(idx, v);
     },
     dmProfileJSAddPropertyF64: function(idx, v) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        if(property.value === undefined) {
-            if(property.defaultValue)
-                property.value = property.defaultValue + v;
-            else
-                property.value = v;
-        } else {
-            property.value += v;
-        }
+        DefoldProfiler.addProperty(idx, v);
     },
     dmProfileJSResetProperty: function(idx) {
-        const thread = DefoldProfiler.getThread(0);
-        const property = thread.properties.get(idx);
-        property.value = undefined;
+        const property = DefoldProfiler.properties[idx];
+        property.value = property.defaultValue;
     },
 };
 autoAddDeps(LibraryDmProfile, '$DefoldProfiler');
