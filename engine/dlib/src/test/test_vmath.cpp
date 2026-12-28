@@ -303,6 +303,62 @@ TEST(dmVMath, MatrixColumns)
     ASSERT_EQ(-6.0f, transpose(h).getElem(2, 1));
 }
 
+// Setting a row must preserve the other rows, even when the source is a column of the same matrix.
+TEST(dmVMath, MatrixRows)
+{
+    Matrix3 m = Matrix3::identity();
+    m.setRow(0, Vector3(1, 2, 3)).setRow(1, Vector3(4, 5, 6));
+    m.setRow(2, m[0]);
+    ASSERT_EQ(0.0f, LengthSqr(m.getRow(0) - Vector3(1, 2, 3)));
+    ASSERT_EQ(0.0f, LengthSqr(m.getRow(1) - Vector3(4, 5, 6)));
+    ASSERT_EQ(0.0f, LengthSqr(m.getRow(2) - Vector3(1, 4, 0)));
+
+    Matrix4 h = Matrix4::identity();
+    h.setRow(0, Vector4(1, 2, 3, 4)).setRow(3, h[0]);
+    ASSERT_EQ(0.0f, LengthSqr(h.getRow(0) - Vector4(1, 2, 3, 4)));
+    ASSERT_EQ(0.0f, LengthSqr(h.getRow(3) - Vector4(1, 0, 0, 0)));
+}
+
+// Matrix arithmetic acts on every column, including translation and the homogeneous row.
+TEST(dmVMath, MatrixArithmetic)
+{
+    Matrix3 m(Vector3(1, 2, 3), Vector3(4, 5, 6), Vector3(7, 8, 9));
+    Matrix4 h(Vector4(1, 2, 3, 4), Vector4(5, 6, 7, 8), Vector4(9, 10, 11, 12), Vector4(13, 14, 15, 16));
+    Matrix3 a = m;
+    Matrix4 b = h;
+    (a += a) *= -2.0f;
+    (b += b) *= -2.0f;
+    a -= m;
+    b -= h;
+    for (int i = 0; i < 3; ++i)
+    {
+        ASSERT_EQ(0.0f, LengthSqr(a[i] - m[i] * -5.0f));
+        ASSERT_EQ(0.0f, LengthSqr((-m + 2.0f * m - m)[i]));
+    }
+
+    for (int i = 0; i < 4; ++i)
+    {
+        ASSERT_EQ(0.0f, LengthSqr(b[i] - h[i] * -5.0f));
+        ASSERT_EQ(0.0f, LengthSqr((-h + 2.0f * h - h)[i]));
+    }
+}
+
+// Three nonzero angles distinguish ZYX composition from the other Euler orders.
+TEST(dmVMath, MatrixRotationZYX)
+{
+    Vector3 angles(0.3f, -0.7f, 1.2f);
+    Matrix3 expected = Matrix3::rotationZ(angles[2]) * Matrix3::rotationY(angles[1]) * Matrix3::rotationX(angles[0]);
+    Matrix3 m = Matrix3::rotationZYX(angles);
+    Matrix4 h = Matrix4::rotationZYX(angles);
+    for (int i = 0; i < 3; ++i)
+    {
+        ASSERT_NEAR(0.0f, Length(m[i] - expected[i]), epsilon);
+        ASSERT_NEAR(0.0f, Length(h[i] - Vector4(expected[i])), epsilon);
+    }
+
+    ASSERT_EQ(0.0f, LengthSqr(h[3] - Vector4::wAxis()));
+}
+
 // Positive quarter turns about X, Y and Z must map each following basis axis to the next.
 TEST(dmVMath, RotationConstructors)
 {

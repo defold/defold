@@ -849,6 +849,15 @@ namespace dmVMath
             return Vector3(m_Columns[0][row], m_Columns[1][row], m_Columns[2][row]);
         }
 
+        Matrix3& setRow(int row, const Vector3& v)
+        {
+            const Vector3 values = v;
+            m_Columns[0][row] = values[0];
+            m_Columns[1][row] = values[1];
+            m_Columns[2][row] = values[2];
+            return *this;
+        }
+
         Vector3 getCol(int column) const
         {
             return m_Columns[column];
@@ -898,6 +907,7 @@ namespace dmVMath
         static Matrix3 rotationX(float radians);
         static Matrix3 rotationY(float radians);
         static Matrix3 rotationZ(float radians);
+        static Matrix3 rotationZYX(const Vector3& radians_xyz);
         static Matrix3 rotation(float radians, const Vector3& axis);
         static Matrix3 rotation(const Quat& q)
         {
@@ -958,6 +968,16 @@ namespace dmVMath
         Vector4 getRow(int row) const
         {
             return Vector4(m_Columns[0][row], m_Columns[1][row], m_Columns[2][row], m_Columns[3][row]);
+        }
+
+        Matrix4& setRow(int row, const Vector4& v)
+        {
+            const Vector4 values = v;
+            m_Columns[0][row] = values[0];
+            m_Columns[1][row] = values[1];
+            m_Columns[2][row] = values[2];
+            m_Columns[3][row] = values[3];
+            return *this;
         }
 
         Vector4 getCol(int column) const
@@ -1037,6 +1057,7 @@ namespace dmVMath
         static Matrix4 rotationX(float radians);
         static Matrix4 rotationY(float radians);
         static Matrix4 rotationZ(float radians);
+        static Matrix4 rotationZYX(const Vector3& radians_xyz);
         static Matrix4 rotation(float radians, const Vector3& axis);
         static Matrix4 rotation(const Quat& q)
         {
@@ -1117,6 +1138,17 @@ namespace dmVMath
         return Matrix3(Vector3(c, s, 0), Vector3(-s, c, 0), Vector3::zAxis());
     }
 
+    inline Matrix3 Matrix3::rotationZYX(const Vector3& radians_xyz)
+    {
+        float sx = sinf(radians_xyz[0]), cx = cosf(radians_xyz[0]);
+        float sy = sinf(radians_xyz[1]), cy = cosf(radians_xyz[1]);
+        float sz = sinf(radians_xyz[2]), cz = cosf(radians_xyz[2]);
+        float zx = cz * sy, zy = sz * sy;
+        return Matrix3(Vector3(cz * cy, sz * cy, -sy),
+                       Vector3(zx * sx - sz * cx, zy * sx + cz * cx, cy * sx),
+                       Vector3(zx * cx + sz * sx, zy * cx - cz * sx, cy * cx));
+    }
+
     inline Matrix3 Matrix3::rotation(float radians, const Vector3& axis)
     {
         float s = sinf(radians), c = cosf(radians);
@@ -1168,6 +1200,11 @@ namespace dmVMath
         return Matrix4(Matrix3::rotationZ(radians), Vector3(0));
     }
 
+    inline Matrix4 Matrix4::rotationZYX(const Vector3& radians_xyz)
+    {
+        return Matrix4(Matrix3::rotationZYX(radians_xyz), Vector3(0));
+    }
+
     inline Matrix4 Matrix4::rotation(float radians, const Vector3& axis)
     {
         return Matrix4(Matrix3::rotation(radians, axis), Vector3(0));
@@ -1215,6 +1252,21 @@ namespace dmVMath
                        Vector4(-(right + left) * width, -(top + bottom) * height, (z_near + z_far) * depth, 1));
     }
 
+    inline Matrix3 operator+(const Matrix3& a, const Matrix3& b)
+    {
+        return Matrix3(a[0] + b[0], a[1] + b[1], a[2] + b[2]);
+    }
+
+    inline Matrix3 operator-(const Matrix3& a, const Matrix3& b)
+    {
+        return Matrix3(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    }
+
+    inline Matrix3 operator-(const Matrix3& m)
+    {
+        return Matrix3(-m[0], -m[1], -m[2]);
+    }
+
     inline Vector3 operator*(const Matrix3& m, const Vector3& v)
     {
         return m[0] * v[0] + m[1] * v[1] + m[2] * v[2];
@@ -1225,9 +1277,49 @@ namespace dmVMath
         return Matrix3(a * b[0], a * b[1], a * b[2]);
     }
 
+    inline Matrix3 operator*(const Matrix3& m, float s)
+    {
+        return Matrix3(m[0] * s, m[1] * s, m[2] * s);
+    }
+
+    inline Matrix3 operator*(float s, const Matrix3& m)
+    {
+        return m * s;
+    }
+
+    inline Matrix3& operator+=(Matrix3& a, const Matrix3& b)
+    {
+        return a = a + b;
+    }
+
+    inline Matrix3& operator-=(Matrix3& a, const Matrix3& b)
+    {
+        return a = a - b;
+    }
+
     inline Matrix3& operator*=(Matrix3& a, const Matrix3& b)
     {
         return a = a * b;
+    }
+
+    inline Matrix3& operator*=(Matrix3& a, float s)
+    {
+        return a = a * s;
+    }
+
+    inline Matrix4 operator+(const Matrix4& a, const Matrix4& b)
+    {
+        return Matrix4(a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]);
+    }
+
+    inline Matrix4 operator-(const Matrix4& a, const Matrix4& b)
+    {
+        return Matrix4(a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]);
+    }
+
+    inline Matrix4 operator-(const Matrix4& m)
+    {
+        return Matrix4(-m[0], -m[1], -m[2], -m[3]);
     }
 
     inline Vector4 operator*(const Matrix4& m, const Vector3& v)
@@ -1262,6 +1354,16 @@ namespace dmVMath
     inline Matrix4 operator*(float s, const Matrix4& m)
     {
         return m * s;
+    }
+
+    inline Matrix4& operator+=(Matrix4& a, const Matrix4& b)
+    {
+        return a = a + b;
+    }
+
+    inline Matrix4& operator-=(Matrix4& a, const Matrix4& b)
+    {
+        return a = a - b;
     }
 
     inline Matrix4& operator*=(Matrix4& a, const Matrix4& b)

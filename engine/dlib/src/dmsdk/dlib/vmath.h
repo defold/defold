@@ -97,6 +97,7 @@ namespace dmVMath
      * @note 16 byte aligned
      * @note Implemented as 3 x Vector3
      * @note Column major
+     * @note rotationZYX() takes (x, y, z) angles in radians and returns Rz * Ry * Rx.
      */
     struct Matrix3;
 
@@ -107,6 +108,7 @@ namespace dmVMath
      * @note 16 byte aligned
      * @note Implemented as 4 x Vector4
      * @note Column major
+     * @note rotationZYX() takes (x, y, z) angles in radians and returns Rz * Ry * Rx.
      */
     struct Matrix4;
 } // namespace dmVMath
