@@ -860,9 +860,25 @@ namespace dmHID
      */
     bool GetMouseButton(MousePacket* packet, MouseButton button);
 
+    /*# Copies the current key state of a native or virtual keyboard.
+     * @name GetKeyboardPacket
+     * @param keyboard [type: dmHID::HKeyboard] keyboard handle
+     * @param out_packet [type: dmHID::KeyboardPacket*] output packet, unchanged on failure
+     * @return success [type: bool] true if the keyboard is connected and the packet was copied
+     */
+    bool GetKeyboardPacket(HKeyboard keyboard, KeyboardPacket* out_packet);
+
+    /*# Checks whether a key was down when the keyboard packet was captured.
+     * @name GetKey
+     * @param packet [type: dmHID::KeyboardPacket*] packet from `dmHID::GetKeyboardPacket`
+     * @param key [type: dmHID::Key] key to check
+     * @return down [type: bool] true if the key was down
+     */
+    bool GetKey(KeyboardPacket* packet, Key key);
+
     /*# Sets the state of a key.
      * @name SetKey
-     * @param keyboard [type: dmHID::HKeyboard] context handle
+     * @param keyboard [type: dmHID::HKeyboard] keyboard handle
      * @param key [type: dmHID::Key] The requested key
      * @param value [type: bool] Key state
      */

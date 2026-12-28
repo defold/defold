@@ -309,7 +309,9 @@ foreach(_sdk_header IN LISTS _sdk_header_candidates)
 endforeach()
 
 if(_sdk_include_cpp_sources)
-  add_library(test_sdk_includes_cpp STATIC EXCLUDE_FROM_ALL ${_sdk_include_cpp_sources})
+  add_library(test_sdk_includes_cpp STATIC EXCLUDE_FROM_ALL
+    ${_sdk_include_cpp_sources}
+    "${SDK_TEST_ROOT}/test_hid_keyboard.cpp")
   sdk_apply_header_test_settings(test_sdk_includes_cpp)
   add_dependencies(build_tests test_sdk_includes_cpp)
 endif()
