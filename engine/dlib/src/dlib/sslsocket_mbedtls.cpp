@@ -174,7 +174,8 @@ static int RecvTimeout(void* _ctx, unsigned char* buf, size_t len, uint32_t time
 
     if (timeout == 0 && ctx->m_Timeout != 0)
     {
-        timeout = ctx->m_Timeout / 1000;
+        // A positive timeout below one millisecond must not become an unlimited wait.
+        timeout = dmMath::Max(1U, (uint32_t)(ctx->m_Timeout / 1000));
     }
 
     dmFileDescriptor::Poller poller;

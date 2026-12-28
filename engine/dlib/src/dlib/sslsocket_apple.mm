@@ -273,10 +273,11 @@ namespace dmSSLSocket
      *     clock, or 0 for an unlimited wait.
      * @param cancelflag [type:int*] Optional request flag read atomically. A nonzero value cancels
      *     the wait. Pass 0 to disable cancellation.
-     * @return RESULT_WOULDBLOCK on timeout or cancellation, or RESULT_OK when the run loop stops
-     *     or finishes. The caller must inspect the stream events and verify peer trust.
+     * @param events [type:const CFOptionFlags*] Stream event flags set by OnHandshakeEvent.
+     * @return RESULT_WOULDBLOCK on timeout or cancellation, or RESULT_OK when a stream event
+     *     arrives or the run loop stops or finishes. The caller must check the events and peer trust.
      */
-    static Result WaitForHandshake(CFRunLoopMode mode, uint64_t deadline, int* cancelflag)
+    static Result WaitForHandshake(CFRunLoopMode mode, uint64_t deadline, int* cancelflag, const CFOptionFlags* events)
     {
         // Setting the request's cancellation flag does not wake CFRunLoop.
         // Limit each wait only for callers that support cancellation.
@@ -300,7 +301,9 @@ namespace dmSSLSocket
                 seconds = cancel_interval;
             }
 
-            if (CFRunLoopRunInMode(mode, seconds, false) != kCFRunLoopRunTimedOut)
+            // CFRunLoop can report a poll timeout even when the callback stopped it.
+            // A ready stream may never signal again until we send the request.
+            if (CFRunLoopRunInMode(mode, seconds, false) != kCFRunLoopRunTimedOut || *events)
             {
                 return RESULT_OK;
             }
@@ -343,7 +346,7 @@ namespace dmSSLSocket
             result = OpenStreams(read_stream, write_stream);
             if (result == RESULT_OK)
             {
-                result = WaitForHandshake(mode, deadline, cancelflag);
+                result = WaitForHandshake(mode, deadline, cancelflag, &events);
             }
 
             UnscheduleStreams(read_stream, write_stream, run_loop, mode);

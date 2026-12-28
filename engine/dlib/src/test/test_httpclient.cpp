@@ -1950,6 +1950,29 @@ TEST(dmHttpClient, Tls13)
     TlsProtocolRequestOrDarwinUnsupported(g_HttpPortTLS13, "TLSv1.3");
 }
 
+#if defined(DM_TEST_MBEDTLS)
+// A proxy CONNECT can leave less than a millisecond for TLS. That must still
+// time out while the test server delays the handshake for ten seconds.
+TEST(dmHttpClient, TlsSubmillisecondHandshakeTimeout)
+{
+    dmSocket::Address address;
+    dmSocket::Socket socket;
+    ASSERT_EQ(dmSocket::RESULT_OK, dmSocket::GetHostByName(SERVER_IP, &address, true, false));
+    ASSERT_EQ(dmSocket::RESULT_OK, dmSocket::New(dmSocket::DOMAIN_IPV4, dmSocket::TYPE_STREAM, dmSocket::PROTOCOL_TCP, &socket));
+    ASSERT_EQ(dmSocket::RESULT_OK, dmSocket::Connect(socket, address, g_HttpPortTLSTest));
+
+    dmSSLSocket::Socket ssl_socket = dmSSLSocket::INVALID_SOCKET_HANDLE;
+    uint64_t start = dmTime::GetMonotonicTime();
+    dmSSLSocket::Result result = dmSSLSocket::New(socket, "localhost", 500, &ssl_socket);
+    uint64_t elapsed = dmTime::GetMonotonicTime() - start;
+    dmSSLSocket::Delete(ssl_socket);
+    dmSocket::Delete(socket);
+
+    EXPECT_EQ(dmSSLSocket::RESULT_WOULDBLOCK, result);
+    EXPECT_LT(elapsed, 5000000ULL);
+}
+#endif
+
 // Verifies that shutting down the pool interrupts the TLS handshake performed after an HTTP CONNECT proxy tunnel is established.
 TEST(dmHttpClient, ProxyHttpsThreadedShutdownDuringHandshake)
 {

@@ -74,20 +74,20 @@ struct SSLSocketTest : public jc_test_base_class
         ASSERT_EQ(dmSSLSocket::RESULT_OK, loaded);
     }
 
-    void Connect(const char* host, dmSSLSocket::Result expected, int port, uint64_t timeout)
+    void Connect(const char* host, dmSSLSocket::Result expected, int port, uint64_t timeout, int* cancelflag)
     {
         dmSocket::Address address;
         ASSERT_EQ(dmSocket::RESULT_OK, dmSocket::GetHostByName(g_HttpAddress, &address, true, false));
         ASSERT_EQ(dmSocket::RESULT_OK, dmSocket::New(dmSocket::DOMAIN_IPV4, dmSocket::TYPE_STREAM, dmSocket::PROTOCOL_TCP, &m_Socket));
         ASSERT_EQ(dmSocket::RESULT_OK, dmSocket::Connect(m_Socket, address, port));
 
-        EXPECT_EQ(expected, dmSSLSocket::New(m_Socket, host, timeout, &m_SSLSocket));
+        EXPECT_EQ(expected, dmSSLSocket::New(m_Socket, host, timeout, cancelflag, &m_SSLSocket));
         EXPECT_EQ(expected == dmSSLSocket::RESULT_OK, m_SSLSocket != dmSSLSocket::INVALID_SOCKET_HANDLE);
     }
 
     void Connect(const char* host, dmSSLSocket::Result expected)
     {
-        Connect(host, expected, g_HttpPortTLS, 5000000);
+        Connect(host, expected, g_HttpPortTLS, 5000000, 0);
     }
 
     dmHttpClient::HClient NewHttpsClient()
@@ -244,17 +244,43 @@ TEST_F(SSLSocketTest, RejectsWrongHostname)
 TEST_F(SSLSocketTest, HandshakeTimeout)
 {
     LoadAnchors(g_ServerCA);
-    Connect("localhost", dmSSLSocket::RESULT_WOULDBLOCK, g_StalledPortTLS, 100000);
+    Connect("localhost", dmSSLSocket::RESULT_WOULDBLOCK, g_StalledPortTLS, 100000, 0);
+}
+
+static CFRunLoopObserverRef ObserveHandshake(CFRunLoopActivity activity, bool repeat, CFRunLoopObserverCallBack callback, void* context)
+{
+    CFRunLoopObserverContext info = { 0, context, 0, 0, 0 };
+    CFRunLoopObserverRef observer = CFRunLoopObserverCreate(0, activity, repeat, 0, callback, &info);
+    CFRunLoopAddObserver(CFRunLoopGetCurrent(), observer, CFSTR("dmSSLSocketHandshake"));
+    return observer;
+}
+
+static void ExpireCancellationPoll(CFRunLoopObserverRef, CFRunLoopActivity, void* context)
+{
+    // Let the 50 ms poll expire before CFRunLoop dispatches any ready sources.
+    dmTime::Sleep(60000);
+    *(bool*)context = true;
+}
+
+// A readiness callback at the end of a cancellation poll must complete the handshake
+// even if CFRunLoop reports a timeout instead of reporting that the callback stopped it.
+TEST_F(SSLSocketTest, HandshakeReadyAtPollTimeout)
+{
+    LoadAnchors(g_ServerCA);
+    int cancelflag = 0;
+    bool poll_expired = false;
+    CFRunLoopObserverRef observer = ObserveHandshake(kCFRunLoopBeforeSources, true, ExpireCancellationPoll, &poll_expired);
+    Connect("localhost", dmSSLSocket::RESULT_OK, g_HttpPortTLS, 2000000, &cancelflag);
+    EXPECT_TRUE(poll_expired);
+    CFRunLoopObserverInvalidate(observer);
+    CFRelease(observer);
 }
 
 // Run once, after CFRunLoop has decided how the wait ended but before New
 // evaluates trust. This lets the tests expire a deadline at a known event.
 static CFRunLoopObserverRef ObserveHandshakeExit(CFRunLoopObserverCallBack callback, void* context)
 {
-    CFRunLoopObserverContext info = { 0, context, 0, 0, 0 };
-    CFRunLoopObserverRef observer = CFRunLoopObserverCreate(0, kCFRunLoopExit, false, 0, callback, &info);
-    CFRunLoopAddObserver(CFRunLoopGetCurrent(), observer, CFSTR("dmSSLSocketHandshake"));
-    return observer;
+    return ObserveHandshake(kCFRunLoopExit, false, callback, context);
 }
 
 static void ExhaustHandshakeTimeout(CFRunLoopObserverRef, CFRunLoopActivity, void* context)
@@ -270,7 +296,7 @@ TEST_F(SSLSocketTest, DeadlineAfterReadiness)
     LoadAnchors(g_ServerCA);
     uint32_t timeout = 100000;
     CFRunLoopObserverRef observer = ObserveHandshakeExit(ExhaustHandshakeTimeout, &timeout);
-    Connect("localhost", dmSSLSocket::RESULT_WOULDBLOCK, g_HttpPortTLS, timeout);
+    Connect("localhost", dmSSLSocket::RESULT_WOULDBLOCK, g_HttpPortTLS, timeout, 0);
     EXPECT_FALSE(CFRunLoopObserverIsValid(observer));
     CFRunLoopObserverInvalidate(observer);
     CFRelease(observer);

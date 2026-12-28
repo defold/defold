@@ -33,6 +33,7 @@ def server_context(workdir):
     openssl('x509', '-req', '-in', 'server.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key',
             '-CAcreateserial', '-days', '1', '-extfile', 'server.ext', '-out', 'server.pem')
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(workdir / 'server.pem', workdir / 'server.key')
     return context
 
