@@ -44,7 +44,7 @@
             [util.http-server :as http-server]
             [util.http-server.types :as http-server.types]
             [util.path :as path])
-  (:import [java.io BufferedReader ByteArrayInputStream ByteArrayOutputStream InputStreamReader OutputStream]
+  (:import [java.io BufferedReader ByteArrayInputStream ByteArrayOutputStream InputStream InputStreamReader OutputStream SequenceInputStream]
            [java.lang ProcessHandle]
            [java.nio.charset StandardCharsets]
            [javafx.scene Scene]
@@ -506,9 +506,23 @@
                   (is (= 403 (post! nil "unrelated")))
                   (is (= 403 (post! (:editor-log-token (bob/build-html5-bob-options project prefs)) "other launch")))
                   (is (= 413 (post! editor-log-token (byte-array 262145))))
+                  (testing "An interrupted upload discards the partial batch without an editor error"
+                    ;; Simulate a disconnect after one complete line.
+                    (let [handle-request (http-server/handler server)
+                          line (.getBytes "partial\n" StandardCharsets/UTF_8)
+                          partial (ByteArrayInputStream. line)
+                          closed (doto (InputStream/nullInputStream) (.close))
+
+                          response
+                          @(handle-request
+                             {:method "POST"
+                              :path "/console"
+                              :headers {"x-defold-log-token" editor-log-token}
+                              :body (SequenceInputStream. partial closed)})]
+                      (is (= 400 (:status response)))))
                   (let [stream-url (str url "/console/stream")
                         response @(http/request stream-url :as :input-stream)]
-                    (with-open [^java.io.InputStream body (:body response)]
+                    (with-open [^InputStream body (:body response)]
                       (let [^BufferedReader reader
                             (io/reader body :encoding "UTF-8")]
                         (is (= "Bob output" (deref (future (.readLine reader)) 2000 ::timeout)))

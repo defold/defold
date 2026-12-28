@@ -913,9 +913,15 @@
       (future/io
         ;; dmloader queues up to 64 Ki UTF-16 code units before UTF-8 encoding.
         (let [max-size (* 256 1024)
-              bytes (.readNBytes body (inc max-size))]
-          (if (> (alength bytes) max-size)
-            (http-server/response 413)
+
+              ^bytes bytes
+              (try
+                (.readNBytes body (inc max-size))
+                (catch IOException _ nil))]
+          (cond
+            (nil? bytes) (http-server/response 400)
+            (> (alength bytes) max-size) (http-server/response 413)
+            :else
             (let [text (String. bytes StandardCharsets/UTF_8)]
               (.forEach (.lines text) (make-remote-log-sink token))
               (http-server/response 204))))))))
