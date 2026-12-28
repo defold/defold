@@ -52,7 +52,7 @@ namespace dmArrayUtil
      * @param end pointer to a pointer containing the end array element
      */
     void SetCapacity(uint32_t capacity, uint32_t type_size, uintptr_t* first, uintptr_t* last, uintptr_t* end);
-    void SetCapacity(uint32_t capacity, uint32_t type_size, size_t alignment, uintptr_t* first, uintptr_t* last, uintptr_t* end);
+    void SetCapacity(uint32_t capacity, uint32_t type_size, uint32_t alignment, uintptr_t* first, uintptr_t* last, uintptr_t* end);
 };
 
 
@@ -420,7 +420,7 @@ void dmArray<T>::Release(T* data)
     }
     else if (!m_UserAllocated && data)
     {
-        AlignedFree(data);
+        dmMemory::AlignedFree(data);
     }
 }
 

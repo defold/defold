@@ -15,31 +15,6 @@
 #ifndef DMSDK_MEMORY_H
 #define DMSDK_MEMORY_H
 
-#include <stddef.h>
-
-#if defined(__cplusplus)
-extern "C" {
-#endif
-
-/*# allocate aligned memory
- * @name AlignedAlloc
- * @language C
- * @param alignment [type:size_t] Power of two in bytes.
- * @param size [type:size_t] Number of bytes to allocate.
- * @return ptr [type:void*] Aligned storage, or null on failure.
- */
-void* AlignedAlloc(size_t alignment, size_t size);
-
-/*# free aligned memory
- * @name AlignedFree
- * @language C
- * @param ptr [type:void*] A block from AlignedAlloc. Null is allowed.
- */
-void AlignedFree(void* ptr);
-
-#if defined(__cplusplus)
-}
-
 /*# Memory API documentation
  * Memory allocation functions
  *
@@ -85,6 +60,5 @@ namespace dmMemory
      */
     void AlignedFree(void* memptr);
 }
-#endif
 
 #endif // DMSDK_MEMORY_H

@@ -556,8 +556,8 @@ namespace dmGraphics
             return 0;
         }
 
-        char* buffer = (char*)AlignedAlloc(alignof(Vector4), size ? size : 1);
-        if (!buffer)
+        char* buffer;
+        if (dmMemory::AlignedMalloc((void**)&buffer, alignof(Vector4), size ? size : 1) != dmMemory::RESULT_OK)
         {
             return 0;
         }
@@ -581,7 +581,7 @@ namespace dmGraphics
             return;
         VertexBuffer* vb = (VertexBuffer*)buffer;
         assert(vb->m_Copy == 0x0);
-        AlignedFree(vb->m_Buffer);
+        dmMemory::AlignedFree(vb->m_Buffer);
         delete vb;
     }
 
@@ -589,8 +589,8 @@ namespace dmGraphics
     {
         VertexBuffer* vb = (VertexBuffer*)buffer;
         assert(vb->m_Copy == 0x0);
-        char* new_buffer = (char*)AlignedAlloc(alignof(Vector4), size ? size : 1);
-        if (!new_buffer)
+        char* new_buffer;
+        if (dmMemory::AlignedMalloc((void**)&new_buffer, alignof(Vector4), size ? size : 1) != dmMemory::RESULT_OK)
         {
             return;
         }
@@ -602,7 +602,7 @@ namespace dmGraphics
 
         ++vb->m_DataSetCount;
         vb->m_DataSetBytes += size;
-        AlignedFree(vb->m_Buffer);
+        dmMemory::AlignedFree(vb->m_Buffer);
         vb->m_Buffer = new_buffer;
         vb->m_Base.m_Size = size;
     }
@@ -2172,13 +2172,13 @@ namespace dmGraphics
     void* MapVertexBuffer(HContext context, HVertexBuffer buffer, BufferAccess access)
     {
         VertexBuffer* vb = (VertexBuffer*)buffer;
-        vb->m_Copy = (char*)AlignedAlloc(alignof(Vector4), vb->m_Base.m_Size ? vb->m_Base.m_Size : 1);
-        if (!vb->m_Copy)
+        uint32_t size = vb->m_Base.m_Size;
+        if (dmMemory::AlignedMalloc((void**)&vb->m_Copy, alignof(Vector4), size ? size : 1) != dmMemory::RESULT_OK)
         {
             return 0;
         }
 
-        memcpy(vb->m_Copy, vb->m_Buffer, vb->m_Base.m_Size);
+        memcpy(vb->m_Copy, vb->m_Buffer, size);
         return vb->m_Copy;
     }
 
@@ -2186,7 +2186,7 @@ namespace dmGraphics
     {
         VertexBuffer* vb = (VertexBuffer*)buffer;
         memcpy(vb->m_Buffer, vb->m_Copy, vb->m_Base.m_Size);
-        AlignedFree(vb->m_Copy);
+        dmMemory::AlignedFree(vb->m_Copy);
         vb->m_Copy = 0x0;
         return true;
     }

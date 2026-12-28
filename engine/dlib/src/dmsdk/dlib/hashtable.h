@@ -144,7 +144,7 @@ public:
         {
             if (m_InitialEntries)
             {
-                AlignedFree(m_InitialEntries);
+                dmMemory::AlignedFree(m_InitialEntries);
             }
 
             if (m_HashTable)
@@ -190,15 +190,15 @@ public:
 
         if (m_InitialEntries == 0)
         {
-            if (table_size > SIZE_MAX / sizeof(uint32_t) || capacity > SIZE_MAX / sizeof(Entry))
+            if (table_size > SIZE_MAX / sizeof(uint32_t) || capacity > UINT32_MAX / sizeof(Entry))
             {
                 abort();
             }
 
             m_HashTableSize = table_size;
             m_HashTable = (uint32_t*) malloc(sizeof(uint32_t) * table_size);
-            m_InitialEntries = (Entry*)AlignedAlloc(alignof(Entry), sizeof(Entry) * capacity);
-            if ((!m_HashTable && table_size) || (!m_InitialEntries && capacity))
+            dmMemory::Result result = dmMemory::AlignedMalloc((void**)&m_InitialEntries, alignof(Entry), sizeof(Entry) * capacity);
+            if ((!m_HashTable && table_size) || (result != dmMemory::RESULT_OK && capacity))
             {
                 abort();
             }
@@ -219,7 +219,7 @@ public:
             this->Iterate<dmHashTable<KEY, T> >(&FillCallback<KEY, T>, &new_ht);
 
             free(m_HashTable);
-            AlignedFree(m_InitialEntries);
+            dmMemory::AlignedFree(m_InitialEntries);
             memcpy(this, &new_ht, sizeof(*this));
 
             // Avoid double free()

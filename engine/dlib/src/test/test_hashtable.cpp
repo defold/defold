@@ -134,6 +134,14 @@ TEST(dmHashTable, VectorAlignment)
     ASSERT_LE(alignment.m_Entry + sizeof(Table::Entry), (uintptr_t)(storage + 1) + size);
 }
 
+// Reject a matrix table whose entry allocation would wrap to a few bytes.
+TEST(dmHashTable, CapacityOverflow)
+{
+    typedef dmHashTable<uint64_t, dmVMath::Matrix4> Table;
+    Table table;
+    ASSERT_DEATH(table.SetCapacity(32, UINT32_MAX / sizeof(Table::Entry) + 1), "");
+}
+
 TEST(dmHashTable, UserAllocatedSetCapacityDeath)
 {
     typedef dmHashTable<uint32_t, uint32_t> TableType;

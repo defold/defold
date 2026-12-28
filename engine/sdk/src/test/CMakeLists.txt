@@ -258,7 +258,6 @@ set(_sdk_c_includes
   extension.h
   configfile.h
   deprecated.h
-  memory.h
   resource.h
   simd.h
   simd_128.h

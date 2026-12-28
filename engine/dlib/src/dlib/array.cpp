@@ -30,7 +30,7 @@ namespace dmArrayUtil
         }
     }
 
-    void SetCapacity(uint32_t capacity, uint32_t type_size, size_t alignment, uintptr_t* first, uintptr_t* last, uintptr_t* end)
+    void SetCapacity(uint32_t capacity, uint32_t type_size, uint32_t alignment, uintptr_t* first, uintptr_t* last, uintptr_t* end)
     {
         uintptr_t old_capacity = (*last - *first) / type_size;
         // early-out for now change
@@ -39,17 +39,20 @@ namespace dmArrayUtil
             return;
         }
 
-        if (capacity > SIZE_MAX / type_size)
+        if (capacity > UINT32_MAX / type_size)
         {
             abort();
         }
 
-        size_t bytes = (size_t)capacity * type_size;
-        uint8_t* new_storage = 0;
+        uint32_t bytes = capacity * type_size;
+        void* new_storage = 0;
         if (capacity)
         {
-            new_storage = alignment ? (uint8_t*)AlignedAlloc(alignment, bytes) : new uint8_t[bytes];
-            if (!new_storage)
+            if (!alignment)
+            {
+                new_storage = new uint8_t[bytes];
+            }
+            else if (dmMemory::AlignedMalloc(&new_storage, alignment, bytes) != dmMemory::RESULT_OK)
             {
                 abort();
             }

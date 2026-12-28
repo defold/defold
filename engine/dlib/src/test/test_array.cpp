@@ -41,6 +41,13 @@ TEST(dmArray, MatrixAlignment)
     }
 }
 
+// Reject a byte count that would wrap to zero in the aligned allocator.
+TEST(dmArray, CapacityOverflow)
+{
+    dmArray<dmVMath::Matrix4> array;
+    ASSERT_DEATH(array.SetCapacity(UINT32_MAX / sizeof(dmVMath::Matrix4) + 1), "");
+}
+
 // Swapping and resizing must preserve ownership of borrowed and transferred new[] buffers.
 TEST(dmArray, TransferredStorage)
 {
