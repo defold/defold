@@ -69,6 +69,7 @@ foreach(_render_test IN ITEMS
   render_configure_test(${_render_test})
 endforeach()
 
+defold_target_link_libraries(test_render "${TARGET_PLATFORM}" font_gen)
 defold_test_run_on_pthread(test_render_execution)
 
 # Native GPU tests share culling/count/pixel coverage across enabled backends.
