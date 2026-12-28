@@ -20,6 +20,7 @@
 #include <testmain/testmain.h>
 
 #include <dlib/hash.h>
+#include <dlib/time.h>
 #include <script/script.h>
 #include <font/font.h>
 #include <font/fontcollection.h>
@@ -31,6 +32,21 @@
 #include <render/font/fontmap.h>
 
 #include "../profiler_render.h"
+
+// Control the clock at both frame start and render without changing the engine clock.
+namespace dmTestTime
+{
+    static uint64_t g_Now;
+
+    static uint64_t GetMonotonicTime()
+    {
+        return g_Now;
+    }
+}
+
+#define dmTime dmTestTime
+#include "../profiler.cpp"
+#undef dmTime
 
 static const uint32_t WIDTH = 640;
 static const uint32_t HEIGHT = 360;
@@ -192,6 +208,7 @@ protected:
         dmGraphics::ShaderDesc shader_desc = MakeDummyShaderDesc(shaders);
         m_FontProgram = dmGraphics::NewProgram(m_GraphicsContext, &shader_desc, 0, 0);
         m_FontMaterial = dmRender::NewMaterial(m_Context, m_FontProgram);
+        dmRender::SetMaterialTags(m_FontMaterial, 0, 0);
         dmRender::SetFontMapMaterial(m_SystemFontMap, m_FontMaterial);
     }
 
@@ -214,6 +231,16 @@ protected:
 
         dmPlatform::CloseWindow(m_Window);
         dmPlatform::DeleteWindow(m_Window);
+    }
+
+    void RenderFrame(uint64_t duration)
+    {
+        HProfile frame = dmProfiler::BeginFrame();
+        dmTestTime::g_Now += duration;
+        dmProfiler::RenderProfiler(frame, m_GraphicsContext, m_Context, m_SystemFontMap);
+        dmProfiler::EndFrame(frame);
+        // The engine delivers the Step sample only after rendering and ending the frame.
+        dmProfiler::g_ProfilerCurrentFrame->m_Threads[0]->m_SamplesTotalTime = duration;
     }
 
     void QueueProfiler(dmProfileRender::HRenderProfile render_profile)
@@ -335,6 +362,37 @@ TEST_F(ProfilerRenderTest, NarrowHeader)
     dmProfileRender::DeleteProfilerFrame(frame);
     dmProfileRender::DeleteRenderProfile(profile);
     dmHashEnableReverseHash(reverse_enabled);
+}
+
+// Verifies that recording and peak capture pair each completed sample with its own FPS,
+// even when the next frame takes twice or half as long to reach RenderProfiler.
+TEST_F(ProfilerRenderTest, FrameRateMatchesCompletedSample)
+{
+    dmProfiler::g_ProfilerMutex = dmMutex::New();
+    dmProfiler::g_ProfilerCurrentFrame = CreateProfilerFrame();
+    dmProfiler::ToggleProfiler();
+    dmProfileRender::HRenderProfile profile = dmProfiler::gRenderProfile;
+    dmProfileRender::SetMode(profile, dmProfileRender::PROFILER_MODE_RECORD);
+
+    dmTestTime::g_Now = 1000000;
+    RenderFrame(500000);
+    RenderFrame(1000000);
+    RenderFrame(500000);
+
+    dmProfileRender::SetMode(profile, dmProfileRender::PROFILER_MODE_SHOW_PEAK_FRAME);
+    RenderFrame(1000000);
+    AssertHeader(profile, "FPS:   1 Frame: 1000.000 ms Max: 1000.000 ms DrawCalls:     0 (Peak)");
+
+    dmProfileRender::ShowRecordedFrame(profile, 1);
+    AssertHeader(profile, "FPS:   2 Frame: 500.000 ms Max: 1000.000 ms DrawCalls:     0 (Show: 1)");
+    dmProfileRender::ShowRecordedFrame(profile, 2);
+    AssertHeader(profile, "FPS:   1 Frame: 1000.000 ms Max: 1000.000 ms DrawCalls:     0 (Show: 2)");
+
+    dmProfiler::ToggleProfiler();
+    dmProfileRender::DeleteProfilerFrame(dmProfiler::g_ProfilerCurrentFrame);
+    dmProfiler::g_ProfilerCurrentFrame = 0;
+    dmMutex::Delete(dmProfiler::g_ProfilerMutex);
+    dmProfiler::g_ProfilerMutex = 0;
 }
 
 // Verifies recorded and peak frames retain their original FPS when the live frame rate changes.

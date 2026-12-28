@@ -75,6 +75,7 @@ static dmProfileRender::HRenderProfile gRenderProfile = 0;
 static uint32_t gUpdateFrequency = 60;
 
 static dmProfileRender::ProfilerFrame*  g_ProfilerCurrentFrame = 0;
+static uint64_t                         g_ProfilerFrameStart = 0;
 static dmMutex::HMutex                  g_ProfilerMutex = 0;
 static dmHashTable64<int>               g_ProfilerThreadSortOrder;
 static bool                             g_ProfilerDumpNextFrame = false;
@@ -319,6 +320,13 @@ struct ThreadSortPred
 
 HProfile BeginFrame()
 {
+    // RenderProfiler sees the previous Step's samples. This boundary ends its
+    // interval, including frame pacing but excluding work in the new Step.
+    if (g_ProfilerCurrentFrame)
+    {
+        g_ProfilerFrameStart = dmTime::GetMonotonicTime();
+    }
+
     return ProfileFrameBegin();
 }
 
@@ -338,14 +346,13 @@ void RenderProfiler(HProfile profile, dmGraphics::HContext graphics_context, dmR
     {
         DM_PROFILE("RenderProfiler");
 
-        const uint64_t render_time = dmTime::GetMonotonicTime();
         {
             DM_MUTEX_SCOPED_LOCK(g_ProfilerMutex);
 
             // Make sure the main thread is at the front so it's picked by default
             std::sort(g_ProfilerCurrentFrame->m_Threads.Begin(), g_ProfilerCurrentFrame->m_Threads.End(), ThreadSortPred(&g_ProfilerThreadSortOrder));
 
-            dmProfileRender::UpdateRenderProfile(gRenderProfile, g_ProfilerCurrentFrame, render_time);
+            dmProfileRender::UpdateRenderProfile(gRenderProfile, g_ProfilerCurrentFrame, g_ProfilerFrameStart);
         }
 
         // Enable alpha blending

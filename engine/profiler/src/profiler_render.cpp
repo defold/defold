@@ -791,17 +791,17 @@ namespace dmProfileRender
         return frame->m_Threads[0];
     }
 
-    static float UpdateFrameRate(HRenderProfile render_profile, uint64_t render_time)
+    static float UpdateFrameRate(HRenderProfile render_profile, uint64_t frame_start)
     {
-        // Count intervals between renders so the measurement includes waits outside the sampled scopes.
+        // Count only rendered frames, using their start times to include waits outside the sampled scopes.
         const uint32_t intervals = render_profile->m_FPSFrameCount++;
         if (intervals == 0)
         {
-            render_profile->m_FPSWindowStart = render_time;
+            render_profile->m_FPSWindowStart = frame_start;
             return 0.0f;
         }
 
-        const uint64_t elapsed = render_time - render_profile->m_FPSWindowStart;
+        const uint64_t elapsed = frame_start - render_profile->m_FPSWindowStart;
         const bool window_complete = elapsed >= render_profile->m_TicksPerSecond / 2;
         if (elapsed == 0 || (!window_complete && render_profile->m_FPS > 0.0f))
         {
@@ -813,17 +813,17 @@ namespace dmProfileRender
         if (window_complete)
         {
             render_profile->m_FPS = fps;
-            render_profile->m_FPSWindowStart = render_time;
+            render_profile->m_FPSWindowStart = frame_start;
             render_profile->m_FPSFrameCount = 1;
         }
 
         return fps;
     }
 
-    void UpdateRenderProfile(HRenderProfile render_profile, const ProfilerFrame* current_frame, uint64_t render_time)
+    void UpdateRenderProfile(HRenderProfile render_profile, const ProfilerFrame* current_frame, uint64_t frame_start)
     {
         // Keep measuring live renders while the displayed frame is paused.
-        const float fps = UpdateFrameRate(render_profile, render_time);
+        const float fps = UpdateFrameRate(render_profile, frame_start);
         if (render_profile->m_Mode == PROFILER_MODE_PAUSE)
         {
             return;

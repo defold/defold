@@ -84,7 +84,7 @@ namespace dmProfileRender
 
 
     HRenderProfile NewRenderProfile(uint32_t update_frequency);
-    void UpdateRenderProfile(HRenderProfile render_profile, const ProfilerFrame* frame, uint64_t render_time);
+    void UpdateRenderProfile(HRenderProfile render_profile, const ProfilerFrame* frame, uint64_t frame_start);
     void SetMode(HRenderProfile render_profile, ProfilerMode mode);
     void SetViewMode(HRenderProfile render_profile, ProfilerViewMode view_mode);
     void SetWaitTime(HRenderProfile render_profile, bool include_wait_time);
