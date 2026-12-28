@@ -165,6 +165,20 @@ if(TARGET_PLATFORM MATCHES "^(wasm-web|wasm_pthread-web)$")
 endif()
 dlib_add_test(test_socket DEFINES ${_dlib_test_socket_defines})
 
+if(TARGET_PLATFORM STREQUAL HOST_PLATFORM AND TARGET_PLATFORM MATCHES "macos$" AND NOT DLIB_USE_MBEDTLS)
+  # Exercise CFStream with a local certificate even where the Java HTTP suite is disabled.
+  dlib_add_test(test_sslsocket SKIP_RUN)
+  _defold_find_python(_ssl_python)
+  set(_ssl_command "${_ssl_python}" "${DLIB_ROOT}/scripts/run_test_sslsocket.py"
+    "$<TARGET_FILE:test_sslsocket>" "${DLIB_ROOT}/../engine/content/builtins/ca-certificates/cacert.pem")
+  defold_test_run_settings(_ssl_runner _ssl_options shared)
+  add_custom_target(run_test_sslsocket
+    COMMAND ${_ssl_runner} ${_ssl_command}
+    DEPENDS test_sslsocket ${_ssl_options} VERBATIM)
+  defold_add_to_run_tests(run_test_sslsocket SEQUENTIAL_NAME test_sslsocket
+    COMMAND ${_ssl_command} DEPENDS test_sslsocket)
+endif()
+
 if(NOT DLIB_TEST_SKIP_THREADS)
   dlib_add_test(test_thread RUN_ON_PTHREAD)
   dlib_add_test(test_mutex RUN_ON_PTHREAD)
