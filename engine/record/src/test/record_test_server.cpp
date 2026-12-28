@@ -39,7 +39,7 @@
 
 // A controlled capture backend serves real HTTP without graphics, automation,
 // Lua, native capture permissions or time-dependent recording assumptions.
-namespace dmRecord
+namespace dmRecorder
 {
     static dmMutex::HMutex g_Mutex;
     static Status          g_Status;
@@ -157,7 +157,7 @@ namespace dmRecord
             ++g_LateFinalizes;
         }
     }
-} // namespace dmRecord
+} // namespace dmRecorder
 
 static bool                   g_Quit;
 static bool                   g_PauseUpdates;
@@ -173,7 +173,7 @@ static dmExtension::AppParams g_AppParams;
 static dmExtension::Params    g_Params;
 static void* TestNativeWindow()
 {
-    return dmRecord::g_NoWindow ? 0 : (void*)1;
+    return dmRecorder::g_NoWindow ? 0 : (void*)1;
 }
 
 namespace dmGraphics
@@ -197,7 +197,7 @@ namespace dmGraphics
 } // namespace dmGraphics
 
 #if defined(DM_PLATFORM_LINUX)
-namespace dmRecord
+namespace dmRecorder
 {
     void CaptureFrame() {}
 }
@@ -209,14 +209,14 @@ static void EngineDelete()
 {
     dmEngine::StateEvent event = { dmEngine::STATE_DELETE_BEGIN };
     dmExtension::BroadcastEvent(dmExtension::ParamsGetContextRegistry(&g_Params), dmEngine::EVENT_STATE, &event, sizeof(event));
-    DM_MUTEX_SCOPED_LOCK(dmRecord::g_Mutex);
-    dmRecord::g_Teardown = true;
+    DM_MUTEX_SCOPED_LOCK(dmRecorder::g_Mutex);
+    dmRecorder::g_Teardown = true;
 }
 
 static bool InitializeService()
 {
     // Retain test-owned storage when AppInitialize registers the same server.
-    return dmRecord::RegisterService(g_Server, TestNativeWindow, g_Directory) &&
+    return dmRecorder::RegisterService(g_Server, TestNativeWindow, g_Directory) &&
         dmExtension::AppInitialize(&g_AppParams) == dmExtension::RESULT_OK &&
         dmExtension::Initialize(&g_Params) == dmExtension::RESULT_OK;
 }
@@ -229,9 +229,9 @@ static void FinalizeExtensions()
 
 static void SendLifecycle(dmWebServer::Request* request)
 {
-    DM_MUTEX_SCOPED_LOCK(dmRecord::g_Mutex);
+    DM_MUTEX_SCOPED_LOCK(dmRecorder::g_Mutex);
     char body[128];
-    dmSnPrintf(body, sizeof(body), "{\"active\":%s,\"finalizes\":%u,\"late_finalizes\":%u}", dmRecord::g_Status.m_Active ? "true" : "false", dmRecord::g_Finalizes, dmRecord::g_LateFinalizes);
+    dmSnPrintf(body, sizeof(body), "{\"active\":%s,\"finalizes\":%u,\"late_finalizes\":%u}", dmRecorder::g_Status.m_Active ? "true" : "false", dmRecorder::g_Finalizes, dmRecorder::g_LateFinalizes);
     dmWebServer::Send(request, body, (uint32_t)strlen(body));
 }
 
@@ -281,23 +281,23 @@ static void TestHandler(void*, dmWebServer::Request* request)
     }
     else if (!strcmp(request->m_Resource, "/test/fail-start"))
     {
-        dmRecord::g_FailStart = true;
+        dmRecorder::g_FailStart = true;
     }
     else if (!strcmp(request->m_Resource, "/test/unsupported"))
     {
-        dmRecord::g_Supported = false;
+        dmRecorder::g_Supported = false;
     }
     else if (!strcmp(request->m_Resource, "/test/no-window"))
     {
-        dmRecord::g_NoWindow = true;
+        dmRecorder::g_NoWindow = true;
     }
     else if (!strcmp(request->m_Resource, "/test/audio-support"))
     {
-        dmRecord::g_AudioSupported = true;
+        dmRecorder::g_AudioSupported = true;
     }
     else if (!strcmp(request->m_Resource, "/test/large-recording"))
     {
-        dmRecord::g_LargeRecording = true;
+        dmRecorder::g_LargeRecording = true;
     }
     else if (!strcmp(request->m_Resource, "/test/large-response"))
     {
@@ -344,19 +344,19 @@ static void TestHandler(void*, dmWebServer::Request* request)
     {
         // A non-HTTP caller stops the service recording and immediately starts
         // its own, before another Update can consume the old receipt.
-        dmRecord::Status status;
-        bool stopped = dmRecord::Stop(&status);
+        dmRecorder::Status status;
+        bool stopped = dmRecorder::Stop(&status);
         uint64_t deadline = dmTime::GetMonotonicTime() + 5000000;
         while (status.m_Pending && dmTime::GetMonotonicTime() < deadline)
         {
-            dmRecord::GetStatus(&status);
+            dmRecorder::GetStatus(&status);
         }
         char path[1024];
         dmSnPrintf(path, sizeof(path), "%s/caller.mp4", g_Directory);
-        dmRecord::StartParams params;
+        dmRecorder::StartParams params;
         params.m_Window = TestNativeWindow();
         params.m_Path = path;
-        if (!stopped || status.m_Pending || !dmRecord::Start(&params, &status))
+        if (!stopped || status.m_Pending || !dmRecorder::Start(&params, &status))
         {
             dmWebServer::SetStatusCode(request, 500);
         }
@@ -365,15 +365,15 @@ static void TestHandler(void*, dmWebServer::Request* request)
     {
         EngineDelete();
         FinalizeExtensions();
-        memset(&dmRecord::g_Status, 0, sizeof(dmRecord::g_Status));
-        dmRecord::g_Supported = true;
-        dmRecord::g_FailStart = false;
-        dmRecord::g_NoWindow = false;
-        dmRecord::g_AudioSupported = false;
-        dmRecord::g_LargeRecording = false;
-        dmRecord::g_Teardown = false;
-        dmRecord::g_Finalizes = 0;
-        dmRecord::g_LateFinalizes = 0;
+        memset(&dmRecorder::g_Status, 0, sizeof(dmRecorder::g_Status));
+        dmRecorder::g_Supported = true;
+        dmRecorder::g_FailStart = false;
+        dmRecorder::g_NoWindow = false;
+        dmRecorder::g_AudioSupported = false;
+        dmRecorder::g_LargeRecording = false;
+        dmRecorder::g_Teardown = false;
+        dmRecorder::g_Finalizes = 0;
+        dmRecorder::g_LateFinalizes = 0;
         if (!InitializeService())
         {
             dmWebServer::SetStatusCode(request, 500);
@@ -397,7 +397,7 @@ static void TestHandler(void*, dmWebServer::Request* request)
     }
     else if (!strcmp(request->m_Resource, "/test/unregister"))
     {
-        dmRecord::FinalizeService();
+        dmRecorder::FinalizeService();
     }
     else if (!strcmp(request->m_Resource, "/openapi.json"))
     {
@@ -437,7 +437,7 @@ int main(int argc, char** argv)
     dmSocket::Initialize();
     g_UpdateThread = dmThread::AllocTls();
     dmThread::SetTlsValue(g_UpdateThread, &g_Updates);
-    dmRecord::g_Mutex = dmMutex::New();
+    dmRecorder::g_Mutex = dmMutex::New();
     dmWebServer::NewParams params;
     params.m_Port = 0;
     const char* connection_timeout = getenv("DEFOLD_RECORD_TEST_CONNECTION_TIMEOUT");
@@ -472,7 +472,7 @@ int main(int argc, char** argv)
     while (!g_Quit)
     {
         dmWebServer::Update(g_Server);
-        dmRecord::Update();
+        dmRecorder::Update();
         ++g_Updates;
         if (g_PauseUpdates)
         {
@@ -489,7 +489,7 @@ int main(int argc, char** argv)
     ContextRegistryDestroy(registry);
     dmWebServer::Delete(g_Server);
     dmThread::FreeTls(g_UpdateThread);
-    dmMutex::Delete(dmRecord::g_Mutex);
+    dmMutex::Delete(dmRecorder::g_Mutex);
     dmSocket::Finalize();
     return 0;
 }

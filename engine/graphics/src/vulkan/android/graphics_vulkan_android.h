@@ -27,6 +27,16 @@ namespace dmGraphics
         const uint32_t width = context->m_SwapChain->m_ImageExtent.width;
         const uint32_t height = context->m_SwapChain->m_ImageExtent.height;
 
+        // Android can report a rotation several frames before Vulkan updates currentExtent.
+        // Keep checking even if the native size stays unchanged and presentation succeeds.
+        const VkExtent2D& window = context->m_LastCheckedWindowExtent;
+        const VkExtent2D& surface = context->m_SwapChainCapabilities.m_SurfaceCapabilities.currentExtent;
+        if (!context->m_FixedSwapChainExtent.width && surface.width != UINT32_MAX && surface.height != UINT32_MAX &&
+            ((window.width < window.height && width > height) || (window.width > window.height && width < height)))
+        {
+            context->m_SwapChainNeedsRecheck = 1;
+        }
+
         context->m_WindowWidth = width;
         context->m_WindowHeight = height;
 

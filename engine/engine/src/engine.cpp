@@ -581,7 +581,10 @@ namespace dmEngine
         if (engine->m_GameSystem && !dmGameSystem::Finalize(engine->m_GameSystem))
             return;
 
+#if !defined(__EMSCRIPTEN__)
+        // HTML5 uses browser HTTP. Referencing the native pool here pulls in socket support.
         dmHttpClient::ShutdownConnectionPool();
+#endif
 
         // Reregister the types before the rest of the contexts are deleted
         if (engine->m_Factory && engine->m_ResourceTypeContexts.Size() > 0) {
@@ -604,7 +607,9 @@ namespace dmEngine
             dmEngine::ScriptSysEngineFinalize(script_lib_context.m_LuaState, engine);
         }
 
+#if !defined(__EMSCRIPTEN__)
         dmHttpClient::ReopenConnectionPool();
+#endif
 
         dmGameObject::DeleteRegister(engine->m_Register);
         engine->m_Register = 0;

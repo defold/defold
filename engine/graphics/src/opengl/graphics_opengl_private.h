@@ -63,6 +63,7 @@ namespace dmGraphics
         OpenGLSampler m_Sampler;
         OpenGLSampler m_SamplerDirty;
         uint16_t      m_AllocatedMipMapMask; // glTexImage defines each mip separately.
+        uint8_t       m_UseRGBAForRGB : 1;
     };
 
     struct OpenGLTextureBinding

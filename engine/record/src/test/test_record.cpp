@@ -22,7 +22,7 @@
 
 #include "record/record_private.h"
 
-using namespace dmRecord;
+using namespace dmRecorder;
 
 // Localized recording failures must retain their UTF-8 bytes for JSON responses.
 TEST(RecordingText, UnicodeMessage)
@@ -104,7 +104,7 @@ static void OnStatus(const Status*)
 }
 static StatusListener g_Listener = { OnStatus, 0 };
 
-namespace dmRecord
+namespace dmRecorder
 {
     bool IsSupported()
     {
@@ -238,7 +238,7 @@ namespace dmRecord
         dmThread::SetTlsValue(g_Backend.m_ThreadKey, 0);
     }
 
-} // namespace dmRecord
+} // namespace dmRecorder
 
 class RecordingAsyncTest : public jc_test_base_class
 {
@@ -277,7 +277,7 @@ protected:
         StartParams params;
         params.m_Window = (void*)1;
         params.m_Path = "recording-test.mp4";
-        return dmRecord::Start(&params, status);
+        return dmRecorder::Start(&params, status);
     }
 
     static void AllowOperations()
@@ -644,29 +644,29 @@ TEST_F(RecordingAsyncTest, InvalidOptions)
     params.m_Path = "recording-test.mp4";
     Status status;
     params.m_Fps = 0;
-    ASSERT_FALSE(dmRecord::Start(&params, &status));
+    ASSERT_FALSE(dmRecorder::Start(&params, &status));
     params.m_Fps = 61;
-    ASSERT_FALSE(dmRecord::Start(&params, &status));
+    ASSERT_FALSE(dmRecorder::Start(&params, &status));
     params.m_Fps = 30;
     params.m_Audio = true;
-    ASSERT_FALSE(dmRecord::Start(&params, &status));
+    ASSERT_FALSE(dmRecorder::Start(&params, &status));
     params.m_Audio = false;
     params.m_Path = "";
-    ASSERT_FALSE(dmRecord::Start(&params, &status));
+    ASSERT_FALSE(dmRecorder::Start(&params, &status));
     char long_path[1025];
     memset(long_path, 'a', sizeof(long_path) - 1);
     long_path[sizeof(long_path) - 1] = 0;
     params.m_Path = long_path;
-    ASSERT_FALSE(dmRecord::Start(&params, &status));
+    ASSERT_FALSE(dmRecorder::Start(&params, &status));
     params.m_Path = "recording-test.mp4";
     params.m_Window = 0;
-    ASSERT_FALSE(dmRecord::Start(&params, &status));
+    ASSERT_FALSE(dmRecorder::Start(&params, &status));
     params.m_Window = (void*)1;
     g_Backend.m_NoWindow = true;
-    ASSERT_FALSE(dmRecord::Start(&params, &status));
+    ASSERT_FALSE(dmRecorder::Start(&params, &status));
     g_Backend.m_NoWindow = false;
     g_Backend.m_Unsupported = true;
-    ASSERT_FALSE(dmRecord::Start(&params, &status));
+    ASSERT_FALSE(dmRecorder::Start(&params, &status));
     ASSERT_EQ(0u, g_Backend.m_Starts);
 }
 

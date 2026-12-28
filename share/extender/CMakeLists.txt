@@ -97,15 +97,36 @@ defold_extender_merge("${EXTENDER_BUILD_YML}"
   INPUTS "${EXTENDER_ROOT}/build_input.yml"
   OPTIONAL_INPUTS ${EXTENDER_BUILD_OPTIONAL_INPUTS})
 
+# SDK merging keeps the first copy of each platform section. Put exclusions
+# under the exact target so each architecture keeps its own screenshot setting.
+set(EXTENDER_DEBUG_EXCLUSIONS "")
+if("screenshot" IN_LIST DEFOLD_DISABLED_FEATURES AND TARGET_PLATFORM MATCHES "-(macos|linux|win32)$")
+  string(REGEX REPLACE "-macos$" "-osx" _extender_target "${TARGET_PLATFORM}")
+  string(CONFIGURE [=[
+    @_extender_target@:
+        context:
+            excludeLibs: ["screenshot", "screenshot_script", "screenshot_service"]
+            excludeSymbols: ["Screenshot", "ScriptScreenshot", "ScreenshotService"]
+]=] EXTENDER_DEBUG_EXCLUSIONS @ONLY)
+endif()
+
 set(EXTENDER_APPMANIFESTS)
 foreach(_variant IN ITEMS debug release headless)
   set(_output "${CMAKE_CURRENT_BINARY_DIR}/variants/${_variant}.appmanifest")
-  defold_extender_add_source_group("${EXTENDER_VARIANTS_SOURCE_GROUP}" "${EXTENDER_ROOT}/variants/${_variant}_input.appmanifest")
+  if(_variant STREQUAL "debug")
+    set(_source "${EXTENDER_ROOT}/variants/debug_input.appmanifest.in")
+    set(_input "${CMAKE_CURRENT_BINARY_DIR}/variants/debug_input.appmanifest")
+    configure_file("${_source}" "${_input}" @ONLY)
+  else()
+    set(_source "${EXTENDER_ROOT}/variants/${_variant}_input.appmanifest")
+    set(_input "${_source}")
+  endif()
+  defold_extender_add_source_group("${EXTENDER_VARIANTS_SOURCE_GROUP}" "${_source}")
   defold_extender_optional_inputs(_variant_optional_inputs "${EXTENDER_VARIANTS_SOURCE_GROUP}"
     "${EXTENDER_ROOT}/variants/${_variant}_vendor.appmanifest"
     "${EXTENDER_PRIVATE_ROOT}/variants/${_variant}_${EXTENDER_PLATFORM_TAG}.appmanifest")
   defold_extender_merge("${_output}"
-    INPUTS "${EXTENDER_ROOT}/variants/${_variant}_input.appmanifest"
+    INPUTS "${_input}"
     OPTIONAL_INPUTS ${_variant_optional_inputs})
   list(APPEND EXTENDER_APPMANIFESTS "${_output}")
 endforeach()

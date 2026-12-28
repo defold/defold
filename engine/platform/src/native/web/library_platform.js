@@ -1323,12 +1323,6 @@ var LibraryDefoldPlatform = {
     setValue(guid + 32, 0, 'i8');
   },
 
-  /* OpenGL extensions */
-  dmNativeGetProcAddress__deps: ['emscripten_GetProcAddress'],
-  dmNativeGetProcAddress: function(procname) {
-    return _emscripten_GetProcAddress(procname);
-  },
-
   dmNativeShowKeyboard: function(show_keyboard) {
     Module['canvas'].contentEditable = show_keyboard ? true : false;
     if (show_keyboard) {
