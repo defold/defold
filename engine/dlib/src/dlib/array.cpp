@@ -32,7 +32,8 @@ namespace dmArrayUtil
         }
 
         const size_t storage_alignment = alignment < sizeof(void*) ? sizeof(void*) : alignment;
-        void* new_storage = capacity ? AlignedAlloc(storage_alignment, capacity * type_size) : 0;
+        const size_t storage_size = (size_t)capacity * type_size;
+        void* new_storage = capacity ? AlignedAlloc(storage_alignment, storage_size) : 0;
         if (capacity && !new_storage)
         {
             return;
@@ -52,7 +53,7 @@ namespace dmArrayUtil
 
         *first = (uintptr_t)new_storage;
         *end   = (uintptr_t)new_storage + (new_size * type_size);
-        *last  = (uintptr_t)new_storage + (capacity * type_size);
+        *last  = (uintptr_t)new_storage + storage_size;
     }
 }
 
