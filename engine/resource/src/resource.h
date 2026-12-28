@@ -82,7 +82,7 @@ namespace dmResource
      */
     #define RESOURCE_FACTORY_FLAGS_PROFILE (1 << 1)
 
-    typedef dmArray<uint8_t> LoadBufferType;
+    typedef dmArray<char> LoadBufferType;
     typedef HResourcePreloader HPreloader;
 
     Result RegisterTypes(HFactory factory, dmHashTable64<void*>* contexts);

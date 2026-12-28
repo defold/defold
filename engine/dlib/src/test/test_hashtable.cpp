@@ -134,13 +134,20 @@ TEST(dmHashTable, VectorAlignment)
     ASSERT_LE(alignment.m_Entry + sizeof(Table::Entry), (uintptr_t)(storage + 1) + size);
 }
 
-// Test overflow at runtime so MSVC cannot fold the death test into an unconditional abort.
+// A failed rehash must preserve the original entries and capacity.
 TEST(dmHashTable, CapacityOverflow)
 {
     typedef dmHashTable<uint64_t, dmVMath::Matrix4> Table;
     Table table;
-    volatile uint32_t capacity = UINT32_MAX / sizeof(Table::Entry) + 1;
-    ASSERT_DEATH(table.SetCapacity(32, capacity), "");
+    const uint32_t capacity = UINT32_MAX / sizeof(Table::Entry) + 1;
+    table.SetCapacity(32, capacity);
+    ASSERT_EQ(0u, table.Capacity());
+    table.SetCapacity(1);
+    table.Put(17, dmVMath::Matrix4::identity());
+    table.SetCapacity(32, capacity);
+    ASSERT_EQ(1u, table.Capacity());
+    ASSERT_EQ(1u, table.Size());
+    ASSERT_EQ(1.0f, (*table.Get(17))[3][3]);
 }
 
 TEST(dmHashTable, UserAllocatedSetCapacityDeath)

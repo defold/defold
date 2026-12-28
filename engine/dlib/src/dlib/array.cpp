@@ -14,48 +14,23 @@
 
 #include "array.h"
 
-#include <stdlib.h>
 #include <string.h>
 
 namespace dmArrayUtil
 {
-    void SetCapacity(uint32_t capacity, uint32_t type_size, uintptr_t* first, uintptr_t* last, uintptr_t* end)
-    {
-        // Older SDKs allocate and release the backing array with new[] and delete[].
-        uintptr_t previous = *first;
-        SetCapacity(capacity, type_size, 0, first, last, end);
-        if (previous != *first)
-        {
-            delete[] (uint8_t*)previous;
-        }
-    }
-
     void SetCapacity(uint32_t capacity, uint32_t type_size, uint32_t alignment, uintptr_t* first, uintptr_t* last, uintptr_t* end)
     {
         uintptr_t old_capacity = (*last - *first) / type_size;
         // early-out for now change
         if (capacity == old_capacity)
+            return;
+
+        // new backing storage
+        void* new_storage = 0;
+        if (capacity > UINT32_MAX / type_size ||
+            (capacity && dmMemory::AlignedMalloc(&new_storage, alignment, capacity * type_size) != dmMemory::RESULT_OK))
         {
             return;
-        }
-
-        if (capacity > UINT32_MAX / type_size)
-        {
-            abort();
-        }
-
-        uint32_t bytes = capacity * type_size;
-        void* new_storage = 0;
-        if (capacity)
-        {
-            if (!alignment)
-            {
-                new_storage = new uint8_t[bytes];
-            }
-            else if (dmMemory::AlignedMalloc(&new_storage, alignment, bytes) != dmMemory::RESULT_OK)
-            {
-                abort();
-            }
         }
 
         uintptr_t old_size = (*end - *first) / type_size;
@@ -63,14 +38,16 @@ namespace dmArrayUtil
         uintptr_t new_size = old_size < capacity ? old_size : capacity;
 
         // copy content if any
-        if (new_size)
+        if (*first)
         {
-            memcpy(new_storage, (void*)*first, type_size * new_size);
+            if (new_size)
+                memcpy(new_storage, (void *)*first, (size_t)(type_size * (size_t)new_size));
+            dmMemory::AlignedFree((void*) *first);
         }
 
         *first = (uintptr_t)new_storage;
         *end   = (uintptr_t)new_storage + (new_size * type_size);
-        *last  = (uintptr_t)new_storage + bytes;
+        *last  = (uintptr_t)new_storage + (capacity * type_size);
     }
 }
 

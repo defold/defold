@@ -47,6 +47,7 @@ float AtoFLocaleIndependent(char* str) {
 #include <algorithm> // std::sort
 #include <dmsdk/dlib/static_assert.h>
 #include <dmsdk/dlib/math.h>
+#include <dmsdk/dlib/memory.h>
 #include <dmsdk/dlib/vmath.h>
 #include <dmsdk/dlib/hash.h>
 #include <dmsdk/dlib/dstrings.h>
@@ -268,6 +269,13 @@ static T* AllocStruct(T** ppout)
 // ******************************************************************************************
 
 
+template <typename T>
+static bool AllocArray(T** out, size_t count)
+{
+    return count <= UINT32_MAX / sizeof(T) &&
+           dmMemory::AlignedMalloc((void**)out, alignof(T), sizeof(T) * count) == dmMemory::RESULT_OK;
+}
+
 static float* ReadAccessorFloat(const cgltf_accessor* accessor, uint32_t desired_num_components, float default_value, uint32_t* out_count)
 {
     uint32_t num_components = (uint32_t)cgltf_num_components(accessor->type);
@@ -281,17 +289,27 @@ static float* ReadAccessorFloat(const cgltf_accessor* accessor, uint32_t desired
         size = accessor->count * desired_num_components;
 
     *out_count = size;
-    float* out = new float[size]; // Now the buffer will fit the max num components
+    float* out; // Now the buffer will fit the max num components
+    if (!AllocArray(&out, size))
+    {
+        return 0;
+    }
 
     if (desired_num_components > num_components)
     {
-        float* packed = new float[source_size];
+        float* packed;
+        if (!AllocArray(&packed, source_size))
+        {
+            dmMemory::AlignedFree(out);
+            return 0;
+        }
+
         cgltf_size unpacked = cgltf_accessor_unpack_floats(accessor, packed, source_size);
         if (unpacked != source_size)
         {
             printf("Couldn't read floats!\n");
-            delete[] packed;
-            delete[] out;
+            dmMemory::AlignedFree(packed);
+            dmMemory::AlignedFree(out);
             return 0;
         }
 
@@ -303,7 +321,7 @@ static float* ReadAccessorFloat(const cgltf_accessor* accessor, uint32_t desired
             }
         }
 
-        delete[] packed;
+        dmMemory::AlignedFree(packed);
         return out;
     }
 
@@ -311,7 +329,7 @@ static float* ReadAccessorFloat(const cgltf_accessor* accessor, uint32_t desired
     if (unpacked != source_size)
     {
         printf("Couldn't read floats!\n");
-        delete[] out;
+        dmMemory::AlignedFree(out);
         return 0;
     }
 
@@ -344,8 +362,19 @@ static uint32_t* ReadAccessorUint32(cgltf_accessor* accessor, uint32_t desired_n
         desired_num_components = num_components;
 
     *out_size = accessor->count * desired_num_components;
-    uint32_t* out = new uint32_t[*out_size];
-    return ReadAccessorUint32ToMem(accessor, desired_num_components, out);
+    uint32_t* out;
+    if (!AllocArray(&out, *out_size))
+    {
+        return 0;
+    }
+
+    if (!ReadAccessorUint32ToMem(accessor, desired_num_components, out))
+    {
+        dmMemory::AlignedFree(out);
+        return 0;
+    }
+
+    return out;
 }
 
 static void ReadAccessorUint32ToArray(cgltf_accessor* accessor, uint32_t desired_num_components, dmArray<uint32_t>& out)
@@ -948,18 +977,11 @@ static void EnsureMorphBaseWeightsMatchTargetCount(Mesh* mesh)
     if (bc == tc)
         return;
 
-    float* mw = new float[tc];
-    if (bc > 0)
+    mesh->m_MorphBaseWeights.EnsureSize(tc);
+    if (mesh->m_MorphBaseWeights.Size() > bc)
     {
-        memcpy(mw, mesh->m_MorphBaseWeights.Begin(), bc * sizeof(float));
-        if (tc > bc)
-            memset(mw + bc, 0, (tc - bc) * sizeof(float));
+        memset(mesh->m_MorphBaseWeights.Begin() + bc, 0, (mesh->m_MorphBaseWeights.Size() - bc) * sizeof(float));
     }
-    else
-    {
-        memset(mw, 0, tc * sizeof(float));
-    }
-    mesh->m_MorphBaseWeights.Set(mw, tc, tc, false);
 }
 
 static void AddDynamicMaterial(Scene* scene, Material* material)
@@ -1108,7 +1130,7 @@ static bool GenerateClearcoatTangents(Mesh* mesh, const cgltf_primitive* primiti
         TransformTexCoords(texcoords, mesh->m_VertexCount, 2, &transform);
     }
     bool result = GenerateTangents(mesh, texcoords, count);
-    delete[] texcoords;
+    dmMemory::AlignedFree(texcoords);
     return result;
 }
 
@@ -1282,9 +1304,8 @@ static void LoadPrimitives(Scene* scene, Model* model, cgltf_data* gltf_data, cg
         if (prim->targets_count > 0 && gltf_mesh->weights_count > 0 &&
             gltf_mesh->weights_count == prim->targets_count)
         {
-            float* mw = new float[gltf_mesh->weights_count];
-            memcpy(mw, gltf_mesh->weights, sizeof(float) * gltf_mesh->weights_count);
-            mesh->m_MorphBaseWeights.Set(mw, (uint32_t)gltf_mesh->weights_count, (uint32_t)gltf_mesh->weights_count, false);
+            mesh->m_MorphBaseWeights.EnsureSize((uint32_t)gltf_mesh->weights_count);
+            memcpy(mesh->m_MorphBaseWeights.Begin(), gltf_mesh->weights, sizeof(float) * mesh->m_MorphBaseWeights.Size());
         }
 
         if (prim->targets_count > 0)
@@ -1886,10 +1907,8 @@ static void LinkMeshesWithNodes(Scene* scene, cgltf_data* gltf_data)
                                  (unsigned)mesh->m_MorphTargets.Size(), mesh->m_Name);
                     continue;
                 }
-                float* mw = new float[gltf_node->weights_count];
-                memcpy(mw, gltf_node->weights, sizeof(float) * gltf_node->weights_count);
-                mesh->m_MorphBaseWeights.SetCapacity(0);
-                mesh->m_MorphBaseWeights.Set(mw, (uint32_t)gltf_node->weights_count, (uint32_t)gltf_node->weights_count, false);
+                mesh->m_MorphBaseWeights.EnsureSize((uint32_t)gltf_node->weights_count);
+                memcpy(mesh->m_MorphBaseWeights.Begin(), gltf_node->weights, sizeof(float) * mesh->m_MorphBaseWeights.Size());
             }
         }
 
@@ -1969,8 +1988,14 @@ static void LoadChannel(NodeAnimation* node_animation, cgltf_animation_channel* 
                          (unsigned)accessor->count, key_count, morph_count, cubic ? 1 : 0);
         }
 
-        float* times = new float[key_count];
-        float* values = new float[key_count * morph_count];
+        float* times = 0;
+        float* values;
+        if (!AllocArray(&times, key_count) || !AllocArray(&values, (size_t)key_count * morph_count))
+        {
+            dmMemory::AlignedFree(times);
+            return;
+        }
+
         for (uint32_t i = 0; i < key_count; ++i)
         {
             cgltf_accessor_read_float(accessor_times, i, &times[i], 1);
@@ -2036,7 +2061,12 @@ static void LoadChannel(NodeAnimation* node_animation, cgltf_animation_channel* 
         num_values = max_num_values;
     }
 
-    KeyFrame* key_frames = new KeyFrame[key_count];
+    KeyFrame* key_frames;
+    if (!AllocArray(&key_frames, key_count))
+    {
+        return;
+    }
+
     memset(key_frames, 0, sizeof(KeyFrame)*key_count);
     for (uint32_t i = 0; i < key_count; ++i)
     {
@@ -2080,7 +2110,7 @@ static void LoadChannel(NodeAnimation* node_animation, cgltf_animation_channel* 
     } else
     {
         // Unsupported type
-        delete[] key_frames;
+        dmMemory::AlignedFree(key_frames);
     }
 }
 

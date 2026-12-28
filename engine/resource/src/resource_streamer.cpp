@@ -25,7 +25,7 @@ struct ResourceStreamJob
     HResourceDescriptor     m_Resource;
     FPreloadDataCallback    m_Callback;
     void*                   m_CallbackCtx;
-    LoadBufferType          m_Data;
+    dmArray<char>           m_Data;
     uint32_t                m_Offset;
     uint32_t                m_Size;
     const char*             m_Path;
@@ -70,7 +70,7 @@ static void JobCallback(HJobContext, HJob hjob, JobSystemStatus status, void* co
     {
         if (job->m_Callback)
         {
-            job->m_Callback(factory, job->m_CallbackCtx, job->m_Resource, job->m_Offset, job->m_Data.Size(), job->m_Data.Begin());
+            job->m_Callback(factory, job->m_CallbackCtx, job->m_Resource, job->m_Offset, job->m_Data.Size(), (uint8_t*)job->m_Data.Begin());
         }
     }
 

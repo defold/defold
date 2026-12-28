@@ -79,8 +79,6 @@ public:
      */
     static constexpr uint32_t GetMemorySize(uint32_t table_size, uint32_t capacity)
     {
-        // Entry contains a uint32_t index. Reserve the largest possible gap
-        // between the buckets and the first entry for a uint32_t-aligned base.
         return (uint32_t)(sizeof(uint32_t) * table_size + (alignof(Entry) - alignof(uint32_t)) + sizeof(Entry) * capacity);
     }
 
@@ -190,23 +188,15 @@ public:
 
         if (m_InitialEntries == 0)
         {
-            if (table_size > SIZE_MAX / sizeof(uint32_t) || capacity > UINT32_MAX / sizeof(Entry))
+            if (capacity > UINT32_MAX / sizeof(Entry) ||
+                dmMemory::AlignedMalloc((void**)&m_InitialEntries, alignof(Entry), sizeof(Entry) * capacity) != dmMemory::RESULT_OK)
             {
-                abort();
+                return;
             }
 
             m_HashTableSize = table_size;
             m_HashTable = (uint32_t*) malloc(sizeof(uint32_t) * table_size);
-            dmMemory::Result result = dmMemory::AlignedMalloc((void**)&m_InitialEntries, alignof(Entry), sizeof(Entry) * capacity);
-            if ((!m_HashTable && table_size) || (result != dmMemory::RESULT_OK && capacity))
-            {
-                abort();
-            }
-
-            if (table_size)
-            {
-                memset(m_HashTable, 0xff, sizeof(uint32_t) * table_size);
-            }
+            memset(m_HashTable, 0xff, sizeof(uint32_t) * table_size);
 
             m_InitialEntriesNextFree = m_InitialEntries;
             m_InitialEntriesEnd = m_InitialEntries + capacity;
@@ -216,6 +206,11 @@ public:
             // Rehash table
             dmHashTable<KEY, T> new_ht;
             new_ht.SetCapacity(table_size, capacity);
+            if (new_ht.Capacity() != capacity)
+            {
+                return;
+            }
+
             this->Iterate<dmHashTable<KEY, T> >(&FillCallback<KEY, T>, &new_ht);
 
             free(m_HashTable);

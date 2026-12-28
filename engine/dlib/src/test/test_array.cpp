@@ -41,20 +41,30 @@ TEST(dmArray, MatrixAlignment)
     }
 }
 
-// Reject a byte count that would wrap to zero in the aligned allocator.
+// A failed resize must leave the size, capacity and existing elements intact.
 TEST(dmArray, CapacityOverflow)
 {
     dmArray<dmVMath::Matrix4> array;
-    ASSERT_DEATH(array.SetCapacity(UINT32_MAX / sizeof(dmVMath::Matrix4) + 1), "");
+    const uint32_t capacity = UINT32_MAX / sizeof(dmVMath::Matrix4) + 1;
+    array.SetCapacity(capacity);
+    ASSERT_EQ(0u, array.Capacity());
+    array.SetCapacity(1);
+    array.Push(dmVMath::Matrix4::identity());
+    array.EnsureSize(capacity);
+    ASSERT_EQ(1u, array.Capacity());
+    ASSERT_EQ(1u, array.Size());
+    ASSERT_EQ(1.0f, array[0][3][3]);
 }
 
-// Swapping and resizing must preserve ownership of borrowed and transferred new[] buffers.
+// Swapping and resizing must preserve ownership of borrowed and transferred buffers.
 TEST(dmArray, TransferredStorage)
 {
     uint8_t bytes[] = { 7 };
     dmArray<uint8_t> borrowed(bytes, 1, 1);
     dmArray<uint8_t> owned;
-    uint8_t* data = new uint8_t[2];
+    void* storage;
+    ASSERT_EQ(dmMemory::RESULT_OK, dmMemory::AlignedMalloc(&storage, alignof(uint8_t), 2));
+    uint8_t* data = (uint8_t*)storage;
     data[0] = 42;
     owned.Set(data, 1, 2, false);
     owned.Swap(borrowed);
@@ -63,7 +73,8 @@ TEST(dmArray, TransferredStorage)
     borrowed.SetCapacity(3);
     ASSERT_EQ(42, borrowed[0]);
     ASSERT_EQ(7, owned[0]);
-    borrowed.Set(new uint8_t[1], 0, 1, false);
+    ASSERT_EQ(dmMemory::RESULT_OK, dmMemory::AlignedMalloc(&storage, alignof(uint8_t), 1));
+    borrowed.Set((uint8_t*)storage, 0, 1, false);
 }
 
 // Empty appends and releasing all storage must not pass null pointers to memcpy.
