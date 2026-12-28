@@ -1625,12 +1625,8 @@ var Module = {
 };
 
 {{#DEFOLD_EDITOR_LOG_TOKEN}}
-// Mirror engine output to the launching editor, keeping the browser console intact.
-function forwardEditorLogs(scope) {
-    // Another device can open the same build using the editor's LAN address.
-    if (window.location.protocol !== "http:" && window.location.protocol !== "https:") return;
-    const url = window.location.origin + "/console";
-
+// Keep one queue per page so a loader restart cannot overtake an in-flight batch.
+var forwardEditorLogs = (function() {
     let pending = "";
     let busy = false;
     let enabled = true;
@@ -1649,7 +1645,8 @@ function forwardEditorLogs(scope) {
         pending = "";
         dropped = 0;
         try {
-            const response = await fetch(url, {
+            // Another device can open the same build using the editor's LAN address.
+            const response = await fetch(window.location.origin + "/console", {
                 method: "POST",
                 mode: "same-origin",
                 headers: { "X-Defold-Log-Token": "{{DEFOLD_EDITOR_LOG_TOKEN}}" },
@@ -1680,19 +1677,23 @@ function forwardEditorLogs(scope) {
         scheduleFlush();
     }
 
-    for (const name of ["print", "printErr"]) {
-        const print = Module[name];
-        function mirror(text) {
-            const result = print.apply(this, arguments);
-            enqueue(text);
-            return result;
+    // Mirror engine output to the launching editor, keeping the browser console intact.
+    return function(scope) {
+        if (window.location.protocol !== "http:" && window.location.protocol !== "https:") return;
+        for (const name of ["print", "printErr"]) {
+            const print = Module[name];
+            function mirror(text) {
+                const result = print.apply(this, arguments);
+                enqueue(text);
+                return result;
+            }
+            Module[name] = mirror;
+            scope.own(function() {
+                if (Module[name] === mirror) Module[name] = print;
+            });
         }
-        Module[name] = mirror;
-        scope.own(function() {
-            if (Module[name] === mirror) Module[name] = print;
-        });
-    }
-}
+    };
+})();
 {{/DEFOLD_EDITOR_LOG_TOKEN}}
 
 // common engine setup

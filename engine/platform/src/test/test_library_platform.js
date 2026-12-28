@@ -438,7 +438,7 @@ function setupEditorLogs(origin = "http://localhost:53121") {
         context.fetch = async (url, options) => {
             requests.push({ url, ...options });
             if (status === "offline") throw new Error("Network interruption");
-            return new Response(null, { status });
+            return new Response(null, { status: await status });
         };
         await timers.shift().callback();
         assert.strictEqual(requests.length, 1);
@@ -457,7 +457,7 @@ async function testLoaderEditorLogOrigin() {
     }
 }
 
-// Templates set callbacks before load. Repeated starts must forward each message exactly once.
+// Restarting with a POST in flight must preserve log order and call template callbacks exactly once.
 async function testLoaderEditorLogging() {
     const { context, load, output, timers, flush } = setupEditorLogs();
     const module = context.Module;
@@ -467,24 +467,27 @@ async function testLoaderEditorLogging() {
     };
     module.printErr = text => output.push(["error", text]);
     await load();
-    await load();
     module.print("first\n", "log");
     module.printErr("error\ntrace");
-    const sending = flush("offline");
+    const status = deferred();
+    const sending = flush(status.promise);
     module.print("second", "log");
+    await load();
+    module.printErr("third");
     assert.strictEqual(timers.length, 0);
+    status.resolve(204);
     const first = await sending;
     assert.strictEqual(first.method, "POST");
     assert.strictEqual(first.mode, "same-origin");
     assert.strictEqual(first.headers["X-Defold-Log-Token"], "launch-token");
     assert.strictEqual(first.body, "first\nerror\ntrace\n");
-    assert.strictEqual((await flush()).body, "second\n");
+    assert.strictEqual((await flush()).body, "second\nthird\n");
     module.print("stale", "log");
     await flush(403);
     module.printErr("after rebuild");
     assert.strictEqual(timers.length, 0);
     assert.deepStrictEqual(output, [["log", "first\n"], ["error", "error\ntrace"],
-                                   ["log", "second"], ["log", "stale"], ["error", "after rebuild"]]);
+                                   ["log", "second"], ["error", "third"], ["log", "stale"], ["error", "after rebuild"]]);
 }
 
 // A noisy game or disconnected editor must not block or break browser logging.
