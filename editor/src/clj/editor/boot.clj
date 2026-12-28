@@ -265,6 +265,8 @@
         (open-project project-file false)
 
         (and project-file (.exists project-file))
+        ;; Let Start.java close the splash after boot returns, before the
+        ;; project-loading dialog enters its nested JavaFX event loop.
         (ui/run-later
           (try
             (open-project project-file false)
