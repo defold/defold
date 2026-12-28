@@ -309,7 +309,8 @@ namespace dmBuffer
         }
 
         // Calculate total data allocation size needed
-        uint32_t header_size = sizeof(Buffer) + sizeof(Buffer::Stream)*streams_decl_count;
+        const uint32_t streams_offset = DM_ALIGN(sizeof(Buffer), alignof(Buffer::Stream));
+        const uint32_t header_size = DM_ALIGN(streams_offset + sizeof(Buffer::Stream) * streams_decl_count, ADDR_ALIGNMENT);
         uint32_t buffer_size = header_size;
 
         // Interleaved streams
@@ -319,10 +320,6 @@ namespace dmBuffer
         if (res != RESULT_OK) {
             return res;
         }
-
-        // Make sure the data is aligned at the start
-        buffer_size = DM_ALIGN(buffer_size, ADDR_ALIGNMENT);
-        assert(buffer_size % ADDR_ALIGNMENT == 0);
 
         uint64_t allocation_size = buffer_size + (uint64_t)struct_size * count + GUARD_SIZE;
         if (allocation_size > UINT32_MAX) {
@@ -355,7 +352,7 @@ namespace dmBuffer
 
         buffer->m_Count = count;
         buffer->m_NumStreams = streams_decl_count;
-        buffer->m_Streams = (Buffer::Stream*)((uintptr_t)buffer + sizeof(Buffer));
+        buffer->m_Streams = (Buffer::Stream*)((uintptr_t)buffer + streams_offset);
         buffer->m_Data = (void*)((uintptr_t)buffer + header_size);
         buffer->m_Stride = struct_size;
         buffer->m_ContentVersion = 0;

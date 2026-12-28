@@ -1,16 +1,18 @@
-# Internal SIMD primitives
+# SIMD primitives
 
-Include `<dlib/simd/simd.h>` for the default 128-bit `Simd*` primitives, C register
-types and runtime capability queries. Include `<dlib/simd/simd_128.h>` for the
+Include `<dmsdk/dlib/simd.h>` for the default 128-bit `Simd*` primitives, C register
+types and runtime capability queries. Include `<dmsdk/dlib/simd_128.h>` for the
 explicit `Simd128*` aliases. The element type determines the lane count.
-These headers are internal and are not installed in dmsdk.
 
-Compiler capabilities select scalar, SSE3/SSE4.2, NEON or Wasm SIMD128.
-The 128-bit x86 implementation lives in `simd_sse3.h`.
+Compiler capabilities select scalar, SSE2/SSE3/SSE4.2, NEON or Wasm SIMD128.
+The public headers select the matching implementation in `dmsdk/dlib/simd/`.
 `DM_SIMD_FORCE_SCALAR=1` forces scalar primitives without changing capability
 reporting. Division and square root use accurate operations.
 
-Include `<dlib/simd/simd_256.h>` for `Simd256*` on AVX2 and `<dlib/simd/simd_512.h>` for
+In C++, `<dmsdk/dlib/simd_float.h>` provides the `dmSimd` float operations used
+by `dmVMath`. These stay scalar on Emscripten, even when a kernel uses Wasm SIMD128.
+
+Include `<dmsdk/dlib/simd_256.h>` for `Simd256*` on AVX2 and `<dmsdk/dlib/simd_512.h>` for
 `Simd512*` on AVX-512F/BW. These headers select `simd_avx2.h` and `simd_avx512.h`
 respectively.
 
@@ -44,7 +46,7 @@ checks on all platforms.
 
 | Target | Native test suites |
 |---|---|
-| x86-64 Windows/Linux/macOS/Android | `test_simd` (SSE3), `test_simd_sse42`, `test_simd_avx2`, `test_simd_avx512` |
+| x86-64 Windows/Linux/macOS/Android | `test_simd_sse2`, `test_simd` (SSE3), `test_simd_sse42`, `test_simd_avx2`, `test_simd_avx512` |
 | ARM macOS/iOS/Android/Linux | `test_simd` (NEON) |
 | Wasm/web, including pthread | `test_simd` (SIMD128) |
 

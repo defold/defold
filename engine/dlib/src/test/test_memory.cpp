@@ -44,6 +44,19 @@ TEST(dmMemory, AlignedAlloc)
 #pragma warning(disable:4996)
 #endif
 
+// Container elements can have a smaller alignment than the platform allocator accepts.
+TEST(dmMemory, SmallAlignments)
+{
+    for (unsigned alignment = 1; alignment <= 4; alignment *= 2)
+    {
+        void* data = 0;
+        ASSERT_EQ(dmMemory::RESULT_OK, dmMemory::AlignedMalloc(&data, alignment, 3 * alignment));
+        ASSERT_NE((void*)0, data);
+        ASSERT_EQ(0u, (uintptr_t)data % alignment);
+        dmMemory::AlignedFree(data);
+    }
+}
+
 // Existing extensions can still check result codes and release through either spelling.
 TEST(dmMemory, DeprecatedAlignedMalloc)
 {

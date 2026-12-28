@@ -54,6 +54,12 @@ static dmMemory::Result AllocateAligned(void** memptr, size_t alignment, size_t 
         return dmMemory::RESULT_INVAL;
     }
 
+    // posix_memalign requires a multiple of sizeof(void*) even for byte arrays.
+    if (alignment < sizeof(void*))
+    {
+        alignment = sizeof(void*);
+    }
+
 #if defined(__ANDROID__)
     *memptr = memalign(alignment, size);
 #elif defined(_MSC_VER)

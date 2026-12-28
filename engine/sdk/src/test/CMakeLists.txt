@@ -55,16 +55,8 @@ else()
   # Use the source headers registered for installation. Watching the live SDK would
   # reconfigure Ninja whenever Bob's dependencies or the engine are installed.
   set(_sdk_header_candidates ${DEFOLD_DMSDK_HEADER_NAMES})
-  # Vectormath is supplied by install_ext. Expose that package without letting
-  # old engine headers in the installed SDK satisfy an include in a full build.
-  set(_sdk_vectormath_dir "${SDK_INSTALLED_INCLUDE_DIR}/dmsdk/vectormath")
-  file(GLOB_RECURSE _sdk_package_files CONFIGURE_DEPENDS RELATIVE "${SDK_INSTALLED_INCLUDE_DIR}/dmsdk"
-    "${_sdk_vectormath_dir}/*")
-  list(TRANSFORM _sdk_package_files PREPEND "${SDK_INSTALLED_INCLUDE_DIR}/dmsdk/" OUTPUT_VARIABLE _sdk_package_sources)
-  set(_sdk_stage_files ${_sdk_header_candidates} ${_sdk_package_files})
-  set(_sdk_stage_sources ${DEFOLD_DMSDK_HEADER_SOURCES} ${_sdk_package_sources})
   # A removed header must invalidate consumers even if every surviving header keeps its timestamp.
-  string(SHA256 _sdk_manifest_hash "${_sdk_stage_files}")
+  string(SHA256 _sdk_manifest_hash "${_sdk_header_candidates}")
   string(SUBSTRING "${_sdk_manifest_hash}" 0 16 _sdk_manifest_id)
   set(_sdk_stage_script "${CMAKE_CURRENT_BINARY_DIR}/stage_test_headers.cmake")
   configure_file(stage_test_headers.cmake.in "${_sdk_stage_script}" @ONLY)
@@ -72,13 +64,13 @@ else()
   set(SDK_TEST_HEADER_STAGE "${_sdk_stage_root}/${_sdk_manifest_id}")
   set(SDK_TEST_INCLUDE_DIR "${SDK_TEST_HEADER_STAGE}/sdk/include")
   set(_sdk_header_stamp "${SDK_TEST_HEADER_STAGE}/headers.stamp")
-  list(TRANSFORM _sdk_stage_files PREPEND "${SDK_TEST_INCLUDE_DIR}/dmsdk/" OUTPUT_VARIABLE _sdk_staged_headers)
+  list(TRANSFORM _sdk_header_candidates PREPEND "${SDK_TEST_INCLUDE_DIR}/dmsdk/" OUTPUT_VARIABLE _sdk_staged_headers)
   # Unchanged copies keep their timestamps. Make needs a primary output that records completion.
   add_custom_command(
     OUTPUT "${_sdk_header_stamp}" ${_sdk_staged_headers}
     COMMAND "${CMAKE_COMMAND}" "-DSTAGE_ROOT=${_sdk_stage_root}" -P "${_sdk_stage_script}"
     COMMAND "${CMAKE_COMMAND}" -E touch "${_sdk_header_stamp}"
-    DEPENDS ${_sdk_stage_sources} "${_sdk_stage_script}"
+    DEPENDS ${DEFOLD_DMSDK_HEADER_SOURCES} "${_sdk_stage_script}"
     COMMENT "Staging public headers for SDK tests"
     VERBATIM)
   add_custom_target(sdk_test_headers DEPENDS "${_sdk_header_stamp}")
@@ -254,7 +246,8 @@ if(TARGET_PLATFORM MATCHES "arm64-linux|x86_64-linux")
 endif()
 defold_register_test_target(test_sdk ON "${SDK_ROOT}")
 
-set(_sdk_exclude_dirs vectormath external lua)
+# SIMD backends require register types selected by the public entry headers.
+set(_sdk_exclude_dirs vectormath external lua dlib/simd)
 set(_sdk_exclude_files sdk.h)
 set(_sdk_exclude_endings
   _gen.hpp
@@ -272,7 +265,12 @@ set(_sdk_c_includes
   configfile.h
   deprecated.h
   memprofile.h
-  resource.h)
+  resource.h
+  simd.h
+  simd_128.h
+  simd_256.h
+  simd_512.h
+  simd_float.h)
 
 file(READ "${SDK_TEST_ROOT}/test_include.cpp" _sdk_include_cpp_template)
 file(READ "${SDK_TEST_ROOT}/test_include.c" _sdk_include_c_template)

@@ -35,7 +35,7 @@ namespace dmGraphics
     void                    SetForceFragmentReloadFail(bool should_fail);
     void                    ResetDrawCount();
     uint64_t                GetDrawCount();
-    const dmVMath::Vector4& GetConstantV4Ptr(HContext context, HUniformLocation location);
+    dmVMath::Vector4        GetConstantV4(HContext context, HUniformLocation location);
     void                    GetTextureFilters(HContext context, uint32_t unit, TextureFilter& min_filter, TextureFilter& mag_filter);
     void                    SetOverrideShaderLanguage(HContext context, ShaderDesc::ShaderType type, ShaderDesc::Language language);
 

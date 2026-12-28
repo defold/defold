@@ -16,7 +16,7 @@
 #define DM_EASING_PRIVATE_H
 
 #include "easing.h"
-#include <dlib/simd/simd.h>
+#include <dmsdk/dlib/simd.h>
 
 namespace dmEasing
 {

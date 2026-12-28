@@ -780,9 +780,12 @@ static jbyteArray CompileModelBuffersInternal(JNIEnv* env, jclass cls, jobjectAr
             jfloatArray values = (jfloatArray)env->GetObjectField(object, fields[a]);
             if (values)
             {
-                uint32_t size;
-                float* data = dmJNI::J2C_CreateFloatArray(env, values, &size);
-                streams[a]->Set(data, size, size, false);
+                streams[a]->EnsureSize(env->GetArrayLength(values));
+                if (streams[a]->Size())
+                {
+                    env->GetFloatArrayRegion(values, 0, streams[a]->Size(), streams[a]->Begin());
+                }
+
                 env->DeleteLocalRef(values);
             }
         }
@@ -794,9 +797,12 @@ static jbyteArray CompileModelBuffersInternal(JNIEnv* env, jclass cls, jobjectAr
             jintArray values = (jintArray)env->GetObjectField(object, integer_fields[a]);
             if (values)
             {
-                uint32_t size;
-                uint32_t* data = dmJNI::J2C_CreateUIntArray(env, values, &size);
-                integer_streams[a]->Set(data, size, size, false);
+                integer_streams[a]->EnsureSize(env->GetArrayLength(values));
+                if (integer_streams[a]->Size())
+                {
+                    env->GetIntArrayRegion(values, 0, integer_streams[a]->Size(), (jint*)integer_streams[a]->Begin());
+                }
+
                 env->DeleteLocalRef(values);
             }
         }
