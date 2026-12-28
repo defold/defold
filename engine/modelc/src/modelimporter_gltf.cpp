@@ -1911,7 +1911,24 @@ static bool AreEqual(const float* a, const float* b, uint32_t num_components, fl
     return true;
 }
 
-static void LoadChannel(NodeAnimation* node_animation, cgltf_animation_channel* channel)
+// The channels share one timeline, so they must all be shifted by the same amount to stay in sync.
+static float GetAnimationStartTime(const cgltf_animation* animation)
+{
+    float start_time = FLT_MAX;
+    for (cgltf_size i = 0; i < animation->channels_count; ++i)
+    {
+        const cgltf_accessor* accessor_times = animation->channels[i].sampler->input;
+        for (cgltf_size j = 0; j < accessor_times->count; ++j)
+        {
+            float time = 0.0f;
+            cgltf_accessor_read_float(accessor_times, j, &time, 1);
+            start_time = dmMath::Min(start_time, time);
+        }
+    }
+    return start_time;
+}
+
+static void LoadChannel(NodeAnimation* node_animation, cgltf_animation_channel* channel, float start_time)
 {
     cgltf_accessor* accessor_times = channel->sampler->input;
     cgltf_accessor* accessor = channel->sampler->output;
@@ -1925,7 +1942,6 @@ static void LoadChannel(NodeAnimation* node_animation, cgltf_animation_channel* 
 
     bool all_identical = true;
 
-    float time_min = FLT_MAX;
     float time_max = -FLT_MAX;
 
     uint32_t num_values = num_items * num_components;
@@ -1990,18 +2006,18 @@ static void LoadChannel(NodeAnimation* node_animation, cgltf_animation_channel* 
                 all_identical = false;
             }
 
-            time_min = dmMath::Min(time_min, times[i]);
             time_max = dmMath::Max(time_max, times[i]);
         }
 
         if (all_identical)
         {
             key_count = 1;
+            times[0] = start_time;
         }
 
         for (uint32_t i = 0; i < key_count; ++i)
         {
-            times[i] -= time_min;
+            times[i] -= start_time;
         }
 
         if (anim_node && anim_node->m_Model && anim_node->m_Model->m_Meshes.Size() > 0)
@@ -2020,8 +2036,7 @@ static void LoadChannel(NodeAnimation* node_animation, cgltf_animation_channel* 
         node_animation->m_MorphWeightKeyTimes.Set(times, key_count, key_count, false);
         node_animation->m_MorphWeightKeyValues.Set(values, key_count * morph_count, key_count * morph_count, false);
 
-        float channel_span = time_max - time_min;
-        node_animation->m_EndTime = dmMath::Max(node_animation->m_EndTime, channel_span);
+        node_animation->m_EndTime = dmMath::Max(node_animation->m_EndTime, time_max - start_time);
         return;
     }
 
@@ -2048,7 +2063,6 @@ static void LoadChannel(NodeAnimation* node_animation, cgltf_animation_channel* 
             all_identical = false;
         }
 
-        time_min = dmMath::Min(time_min, key_frames[i].m_Time);
         time_max = dmMath::Max(time_max, key_frames[i].m_Time);
     }
     node_animation->m_StartTime = 0.0f;
@@ -2056,15 +2070,15 @@ static void LoadChannel(NodeAnimation* node_animation, cgltf_animation_channel* 
     if (all_identical)
     {
         key_count = 1;
+        key_frames[0].m_Time = start_time;
     }
 
     for (uint32_t i = 0; i < key_count; ++i)
     {
-        key_frames[i].m_Time -= time_min;
+        key_frames[i].m_Time -= start_time;
     }
 
-    float channel_span = time_max - time_min;
-    node_animation->m_EndTime = dmMath::Max(node_animation->m_EndTime, channel_span);
+    node_animation->m_EndTime = dmMath::Max(node_animation->m_EndTime, time_max - start_time);
 
     if (channel->target_path == cgltf_animation_path_type_translation)
     {
@@ -2216,6 +2230,8 @@ static void LoadAnimations(Scene* scene, cgltf_data* gltf_data)
 
         animation->m_Duration = 0.0f;
 
+        float start_time = GetAnimationStartTime(gltf_animation);
+
         for (size_t i = 0; i < gltf_animation->channels_count; ++i)
         {
             cgltf_animation_channel* channel = &gltf_animation->channels[i];
@@ -2229,7 +2245,7 @@ static void LoadAnimations(Scene* scene, cgltf_data* gltf_data)
             NodeAnimation* node_animation = &animation->m_NodeAnimations[*node_index];
             node_animation->m_Node = node;
 
-            LoadChannel(node_animation, channel);
+            LoadChannel(node_animation, channel, start_time);
 
             animation->m_Duration = dmMath::Max(animation->m_Duration, node_animation->m_EndTime);
         }
