@@ -134,12 +134,13 @@ TEST(dmHashTable, VectorAlignment)
     ASSERT_LE(alignment.m_Entry + sizeof(Table::Entry), (uintptr_t)(storage + 1) + size);
 }
 
-// Reject a matrix table whose entry allocation would wrap to a few bytes.
+// Test overflow at runtime so MSVC cannot fold the death test into an unconditional abort.
 TEST(dmHashTable, CapacityOverflow)
 {
     typedef dmHashTable<uint64_t, dmVMath::Matrix4> Table;
     Table table;
-    ASSERT_DEATH(table.SetCapacity(32, UINT32_MAX / sizeof(Table::Entry) + 1), "");
+    volatile uint32_t capacity = UINT32_MAX / sizeof(Table::Entry) + 1;
+    ASSERT_DEATH(table.SetCapacity(32, capacity), "");
 }
 
 TEST(dmHashTable, UserAllocatedSetCapacityDeath)
