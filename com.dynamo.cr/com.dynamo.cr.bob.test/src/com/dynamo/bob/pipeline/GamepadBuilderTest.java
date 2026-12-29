@@ -67,8 +67,9 @@ public class GamepadBuilderTest {
     // Rebuilds old Windows mappings with the new packet layout while retaining other platforms' cached output.
     @Test
     public void testIncrementalWindowsGamepadLayoutUpgrade() throws Exception {
-        byte[] source = "030000005e040000e002000000000000,Project Override,+righty:+a3,righttrigger:a5,platform:Windows,\n"
-                .getBytes(StandardCharsets.UTF_8);
+        byte[] source = ("030000005e0400008e02000000000000,Project Override,back:b6,start:b7,"
+                + "-leftx:+a2,+leftx:-a2,lefty:a1,rightx:a3,+righty:+a4,-righty:b2,lefttrigger:-a0,righttrigger:+a0,"
+                + "platform:Windows,\n").getBytes(StandardCharsets.UTF_8);
         for (String platform : List.of("x86_64-win32", "x86_64-linux")) {
             MockFileSystem fs = new MockFileSystem();
             try (var project = new Project(fs) {
@@ -84,7 +85,7 @@ public class GamepadBuilderTest {
                 Task task = project.createGamepadTask(database, null);
                 Builder.addParamsDigest(GamepadBuilder.class, project.getOptions(), task.getBuilder().getParams());
 
-                // Version 9 left RT at half travel on a five-axis DirectInput packet.
+                // Version 19 dropped the trigger swap when a button replaced one right stick direction.
                 MessageDigest digest = MessageDigest.getInstance("SHA-1");
                 byte[] params = digest.digest(("platform" + platform).getBytes(StandardCharsets.UTF_8));
                 digest.update(database.sha1());
@@ -93,7 +94,7 @@ public class GamepadBuilderTest {
                 State previous = new State();
                 digest.update(params);
                 if (project.getPlatform().isWindows()) {
-                    digest.update((byte) 9);
+                    digest.update((byte) 19);
                     digest.update(GamepadConverter.windowsDatabaseDigest());
                 }
                 previous.putSignature(output.getAbsPath(), digest.digest());

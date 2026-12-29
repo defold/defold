@@ -109,6 +109,30 @@ every tick. Input resumes when DirectInput recovers or the available
 paths identify a replacement. The `PathlessPairWithLostInput` test covers
 both possible owners in all four timings.
 
+### Recording compatibility
+
+Older Windows recordings lack a driver tag. Bob and the HID driver use
+the same evidence for a split stick. At least one direction must use the
+recorded axis. A skipped direction, a button or a hat leaves that evidence
+intact. Resolve all four stick axes into their logical directions before
+inferring the layout. In a known Xbox recording, both directions of a
+centered Z axis can move to either stick. On a shared-trigger SDL profile,
+right X on axis 3 and either direction of right Y on axis 4 identify the
+right stick even when both triggers move to another stick. Negative travel
+on axis 4 also identifies a centered axis after reassignment. Without
+enough evidence to distinguish an old recording from an SDL remap, Bob
+can restrict a mapping to the recorded device. A different driver may
+then use its default mapping.
+
+A button or hat assigned to a trigger conveys no analog range. Source
+sign and inversion determine whether an action is active at rest.
+Independent fields can change order without changing the
+actions, while a later assignment to the same direction overrides the earlier
+one. Pre-marker compact bindings retain the destination chosen by the
+original Bob compiler after inversion.
+
+### Discovery retries
+
 Device changes trigger discovery. A three-second timer checks vacant XInput
 users and retries missing identities. Failed DirectInput opens have separate
 retry counts by instance GUID, so one controller cannot cancel another's
