@@ -69,8 +69,7 @@ static int dmNativeAndroidDeviceAxisIndex(int joy, int axis)
 static int32_t dmNativeAndroidConnectJoystick(int32_t deviceId, const char* deviceName, const char* deviceGuid,
                                              unsigned int buttonMask, const float* axes, int axisCount)
 {
-    int32_t joystickIndex = -1;
-    for (joystickIndex = 0; joystickIndex <= NATIVE_JOYSTICK_LAST; joystickIndex++)
+    for (int32_t joystickIndex = 0; joystickIndex <= NATIVE_JOYSTICK_LAST; joystickIndex++)
     {
         if (dmNativeJoy[joystickIndex].State == NATIVE_ANDROID_GAMEPAD_DISCONNECTED)
         {
@@ -105,10 +104,11 @@ static int32_t dmNativeAndroidConnectJoystick(int32_t deviceId, const char* devi
                 dmNativeJoy[joystickIndex].NumButtons = NATIVE_ANDROID_GAMEPAD_NUMBUTTONS;
 
             dmNativeWin.gamepadCallback(joystickIndex, 1);
-            break;
+            return joystickIndex;
         }
     }
-    return joystickIndex;
+
+    return -1;
 }
 
 void dmNativeAndroidSetJoystickLayoutLegacy(int joy, int legacy)
@@ -340,19 +340,21 @@ int dmNativeAndroidUpdateJoystick(const AInputEvent* event)
 
 //========================================================================
 // Discover connected joysticks
-// Called from android_window.c each frame
+// Called on the engine thread when the device list may have changed.
 //========================================================================
 
-void dmNativeAndroidDiscoverJoysticks()
+int dmNativeAndroidDiscoverJoysticks(void)
 {
     int32_t joystickIndex;
     int discovery_succeeded = 0;
+    int out_of_slots = 0;
+    int freed_slot = 0;
 
-    JNIEnv* env = JNIAttachCurrentThread();
+    int did_attach = 0;
+    JNIEnv* env = JNIAttachCurrentThreadIfNeeded(&did_attach);
     if (env)
     {
         jobject native_activity = g_AndroidApp->activity->clazz;
-        if (native_activity == 0) goto cleanup_and_early_exit;
 
         jmethodID get_game_controller_device_ids = 0;
         jmethodID get_game_controller_device_name = 0;
@@ -409,10 +411,13 @@ void dmNativeAndroidDiscoverJoysticks()
             goto cleanup_and_early_exit;
         }
 
-        device_ids_elements = (*env)->GetIntArrayElements(env, device_ids, 0);
-        if (JNICheckAndClearException(env) || device_ids_elements == 0)
+        if (device_ids_len > 0)
         {
-            goto cleanup_and_early_exit;
+            device_ids_elements = (*env)->GetIntArrayElements(env, device_ids, 0);
+            if (JNICheckAndClearException(env) || device_ids_elements == 0)
+            {
+                goto cleanup_and_early_exit;
+            }
         }
 
         // Prepare connected gamepads to be refreshed only after discovery has
@@ -444,8 +449,8 @@ void dmNativeAndroidDiscoverJoysticks()
                 unsigned int button_mask = 0;
                 int has_z = 0;
                 int has_rx_ry = 0;
-                char *deviceName = 0;
-                char *deviceDescriptor = 0;
+                const char* deviceName = 0;
+                const char* deviceDescriptor = 0;
                 
                 jni_device_name = (*env)->CallObjectMethod(env, native_activity, get_game_controller_device_name, jni_device_id);
                 if (JNICheckAndClearException(env) || jni_device_name == 0)
@@ -525,7 +530,10 @@ void dmNativeAndroidDiscoverJoysticks()
                 char deviceGuid[DEVICE_GUID_LENGTH + 1];
                 dmNativeAndroidCreateJoystickDeviceGuid((unsigned short)vendor_id, (unsigned short)product_id,
                     deviceDescriptor, button_mask, axis_mask, deviceGuid);
-                deviceIndex = dmNativeAndroidConnectJoystick(deviceId, deviceName, deviceGuid, button_mask, axes, axis_count);
+                if (dmNativeAndroidConnectJoystick(deviceId, deviceName, deviceGuid, button_mask, axes, axis_count) == -1)
+                {
+                    out_of_slots = 1;
+                }
 cleanup_and_break:
                 if (jni_axes != 0)
                     (*env)->DeleteLocalRef(env, jni_axes);
@@ -565,7 +573,8 @@ cleanup_and_early_exit:
         {
             (*env)->DeleteLocalRef(env, device_ids);
         }
-        JNIDetachCurrentThread();
+
+        JNIDetachCurrentThreadIfNeeded(did_attach);
     }
 
     // disconnect gamepads that we failed to refresh
@@ -576,6 +585,7 @@ cleanup_and_early_exit:
             if (discovery_succeeded)
             {
                 dmNativeAndroidDisconnectJoystick(joystickIndex);
+                freed_slot = 1;
             }
             else
             {
@@ -583,6 +593,9 @@ cleanup_and_early_exit:
             }
         }
     }
+
+    // At capacity, a controller removed in this same scan held a slot until now.
+    return discovery_succeeded && !(out_of_slots && freed_slot);
 }
 
 

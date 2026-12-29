@@ -24,6 +24,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Rect;
+import android.hardware.input.InputManager;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.os.Bundle;
@@ -61,7 +62,7 @@ import java.util.List;
 
 import android.content.pm.PackageInfo;
 
-public class DefoldActivity extends NativeActivity {
+public class DefoldActivity extends NativeActivity implements InputManager.InputDeviceListener {
     // Must match values from sys.h
     private enum NetworkConnectivity {
         NETWORK_DISCONNECTED       (0),
@@ -259,6 +260,7 @@ public class DefoldActivity extends NativeActivity {
 
     public static native void nativeOnCreate(Activity activity);
     public static native void dmNativeSetPendingResizeBecauseOfInsets();
+    private static native void dmNativeRequestJoystickDiscovery();
 
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -310,6 +312,37 @@ public class DefoldActivity extends NativeActivity {
             });
             decorView.requestApplyInsets();
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
+        inputManager.registerInputDeviceListener(this, null);
+        // Include devices that were already connected or changed while paused.
+        dmNativeRequestJoystickDiscovery();
+    }
+
+    @Override
+    protected void onPause() {
+        InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
+        inputManager.unregisterInputDeviceListener(this);
+        super.onPause();
+    }
+
+    @Override
+    public void onInputDeviceAdded(int deviceId) {
+        dmNativeRequestJoystickDiscovery();
+    }
+
+    @Override
+    public void onInputDeviceChanged(int deviceId) {
+        dmNativeRequestJoystickDiscovery();
+    }
+
+    @Override
+    public void onInputDeviceRemoved(int deviceId) {
+        dmNativeRequestJoystickDiscovery();
     }
 
     @Override

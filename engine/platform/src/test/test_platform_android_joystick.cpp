@@ -21,12 +21,78 @@ extern "C"
 {
 #include "../native/internal.h"
 #include "../native/android/android_joystick.h"
+    JNIEXPORT void JNICALL Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(JNIEnv*, jclass);
     int32_t                   dmNativeAndroidHandleInput(struct android_app* app, AInputEvent* event);
     extern struct InputEvent* g_AppInputEvents;
     extern int                g_MaxAppInputEvents;
     extern int                g_NumAppInputEvents;
 }
 #include "../platform_window_android.h"
+
+static int  g_DiscoveryCount;
+static bool g_RequestDuringDiscovery;
+static bool g_DiscoveryFailed;
+
+// Keep the real window event poll and replace only the scan that needs a live Activity.
+extern "C" int __wrap_dmNativeAndroidDiscoverJoysticks(void)
+{
+    ++g_DiscoveryCount;
+    if (g_RequestDuringDiscovery)
+    {
+        g_RequestDuringDiscovery = false;
+        Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
+    }
+
+    return !g_DiscoveryFailed;
+}
+
+// Verifies opening or reopening a window scans once, even when input and swap both poll events.
+TEST(AndroidJoystickDiscovery, WindowOpen)
+{
+    Nativewndconfig config = {};
+    config.clientAPI = NATIVE_NO_API;
+    g_DiscoveryCount = 0;
+    for (int i = 1; i <= 2; ++i)
+    {
+        ASSERT_TRUE(dmNativeOSOpenWindow(0, 0, &config, 0));
+        dmNativeOSPollEvents();
+        ASSERT_EQ(i, g_DiscoveryCount);
+        dmNativeOSPollEvents();
+        ASSERT_EQ(i, g_DiscoveryCount);
+        dmNativeOSCloseWindow();
+    }
+}
+
+// Verifies resume and device notifications coalesce, but a change during a scan triggers another scan.
+TEST(AndroidJoystickDiscovery, DeviceChanges)
+{
+    g_DiscoveryCount = 0;
+    Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
+    Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
+    ASSERT_EQ(0, g_DiscoveryCount);
+    g_RequestDuringDiscovery = true;
+    dmNativeOSPollEvents();
+    ASSERT_EQ(1, g_DiscoveryCount);
+    dmNativeOSPollEvents();
+    ASSERT_EQ(2, g_DiscoveryCount);
+    dmNativeOSPollEvents();
+    ASSERT_EQ(2, g_DiscoveryCount);
+}
+
+// Verifies a transient discovery failure retries without waiting for another device notification.
+TEST(AndroidJoystickDiscovery, RetryAfterFailure)
+{
+    g_DiscoveryCount = 0;
+    g_DiscoveryFailed = true;
+    Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
+    dmNativeOSPollEvents();
+    ASSERT_EQ(1, g_DiscoveryCount);
+    g_DiscoveryFailed = false;
+    dmNativeOSPollEvents();
+    ASSERT_EQ(2, g_DiscoveryCount);
+    dmNativeOSPollEvents();
+    ASSERT_EQ(2, g_DiscoveryCount);
+}
 
 struct TestInputEvent
 {

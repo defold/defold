@@ -65,6 +65,18 @@ int g_autoCloseKeyboard = 0;
 // TODO: Hack. PRESS AND RELEASE is sent the same frame. Similar hack on iOS for handling of special keys
 int g_SpecialKeyActive = -1;
 
+static int g_JoystickDiscoveryPending = 0;
+
+static void RequestJoystickDiscovery(void)
+{
+    __atomic_store_n(&g_JoystickDiscoveryPending, 1, __ATOMIC_RELEASE);
+}
+
+JNIEXPORT void JNICALL Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(JNIEnv* env, jclass cls)
+{
+    RequestJoystickDiscovery();
+}
+
 JNIEXPORT void JNICALL Java_com_dynamo_android_DefoldActivity_FakeBackspace(JNIEnv* env, jobject obj)
 {
     g_SpecialKeyActive = 10;
@@ -134,6 +146,8 @@ int dmNativeOSOpenWindow( int width__, int height__,
     }
 
     dmNativeTerminateJoysticks();
+    // A window can reopen without the Activity resuming.
+    RequestJoystickDiscovery();
 
     return GL_TRUE;
 }
@@ -386,7 +400,11 @@ void dmNativeOSPollEvents( void )
        }
     }
 
-    dmNativeAndroidDiscoverJoysticks();
+    // Consume the request before scanning so UI notifications during discovery survive.
+    if (__atomic_exchange_n(&g_JoystickDiscoveryPending, 0, __ATOMIC_ACQUIRE) && !dmNativeAndroidDiscoverJoysticks())
+    {
+        RequestJoystickDiscovery();
+    }
 
     dmNativeAndroidFlushEvents();
 }
