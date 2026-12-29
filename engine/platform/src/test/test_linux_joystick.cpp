@@ -21,6 +21,7 @@
 #include "../linux/window_linux.h"
 #include <linux/input.h>
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <sys/inotify.h>
@@ -40,6 +41,19 @@ static unsigned g_StandaloneAxisCount;
 static int g_StandaloneButton = -1;
 static unsigned g_ButtonCount;
 static int g_Property = -1;
+
+enum DiscoveryFailure
+{
+    FAIL_NONE,
+    FAIL_SCAN,
+    FAIL_OPEN,
+    FAIL_ID,
+};
+
+static DiscoveryFailure g_DiscoveryFailure;
+static unsigned g_Scans;
+static unsigned g_FailQuery;
+static int g_QueryError;
 
 // Only the device identity and capability ioctls are synthetic. Discovery,
 // hotplug notification, nonblocking event reads and removal use kernel objects.
@@ -66,6 +80,13 @@ extern "C"
     {
         if (!strcmp(path, "/dev/input/event5"))
         {
+            if (g_DiscoveryFailure == FAIL_OPEN)
+            {
+                g_DiscoveryFailure = FAIL_NONE;
+                errno = EBUSY;
+                return -1;
+            }
+
             return g_DeviceFd = __real_open(g_Fifo, flags);
         }
 
@@ -90,7 +111,20 @@ extern "C"
     int __real_scandir(const char*, dirent***, int (*)(const dirent*), int (*)(const dirent**, const dirent**));
     int __wrap_scandir(const char* path, dirent*** entries, int (*filter)(const dirent*), int (*compare)(const dirent**, const dirent**))
     {
-        return __real_scandir(!strcmp(path, "/dev/input") ? g_Directory : path, entries, filter, compare);
+        if (!strcmp(path, "/dev/input"))
+        {
+            ++g_Scans;
+            if (g_DiscoveryFailure == FAIL_SCAN)
+            {
+                g_DiscoveryFailure = FAIL_NONE;
+                errno = EINTR;
+                return -1;
+            }
+
+            path = g_Directory;
+        }
+
+        return __real_scandir(path, entries, filter, compare);
     }
 
     int __real_ioctl(int, unsigned long, ...);
@@ -105,9 +139,29 @@ extern "C"
             return __real_ioctl(fd, request, value);
         }
 
+        const unsigned query = _IOC_NR(request);
+        if (query == g_FailQuery)
+        {
+            g_FailQuery = 0;
+            errno = g_QueryError;
+            return -1;
+        }
+
+        if (g_StandaloneAxis >= 0)
+        {
+            const unsigned first = _IOC_NR(EVIOCGABS(g_StandaloneAxis));
+            const bool axis = query >= _IOC_NR(EVIOCGABS(0)) && query <= _IOC_NR(EVIOCGABS(ABS_MAX));
+            if ((query == _IOC_NR(EVIOCGKEY(0)) && g_StandaloneButton < 0) ||
+                (axis && (query < first || query >= first + g_StandaloneAxisCount)))
+            {
+                errno = EINVAL;
+                return -1;
+            }
+        }
+
         memset(value, 0, _IOC_SIZE(request));
         uint8_t* bits = (uint8_t*)value;
-        switch (_IOC_NR(request))
+        switch (query)
         {
             case _IOC_NR(EVIOCGPROP(0)):
             {
@@ -160,6 +214,13 @@ extern "C"
             }
             case _IOC_NR(EVIOCGID):
             {
+                if (g_DiscoveryFailure == FAIL_ID)
+                {
+                    g_DiscoveryFailure = FAIL_NONE;
+                    errno = EAGAIN;
+                    return -1;
+                }
+
                 *(input_id*)value = g_DeviceId;
                 break;
             }
@@ -212,6 +273,10 @@ class LinuxJoystick : public jc_test_base_class
         ASSERT_NE((char*)0, mkdtemp(g_Directory));
         snprintf(g_Fifo, sizeof(g_Fifo), "%s/event5", g_Directory);
         g_DeviceFd = -1;
+        g_DiscoveryFailure = FAIL_NONE;
+        g_Scans = 0;
+        g_FailQuery = 0;
+        g_QueryError = EINTR;
         g_DeviceId = { BUS_USB, 0x045e, 0x028e, 0x0114 };
         g_Connected = g_Disconnected = 0;
         g_HatOnly = false;
@@ -229,6 +294,159 @@ class LinuxJoystick : public jc_test_base_class
     }
 
 };
+
+// A transient discovery failure must recover without a new filesystem event and then stop scanning.
+TEST_F(LinuxJoystick, RetryDiscoveryWithActiveWatch)
+{
+    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+    int writer = open(g_Fifo, O_RDWR | O_NONBLOCK);
+    ASSERT_GE(writer, 0);
+    const DiscoveryFailure failures[] = { FAIL_SCAN, FAIL_OPEN, FAIL_ID };
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(failures); ++i)
+    {
+        dmPlatform::SetGamepadEventCallback(0, Event, 0);
+        g_DiscoveryFailure = failures[i];
+        g_Scans = 0;
+        dmPlatform::LinuxPollJoysticks();
+        ASSERT_EQ(FAIL_NONE, g_DiscoveryFailure);
+        ASSERT_EQ(i, g_Connected);
+        ASSERT_EQ(1u, g_Scans);
+
+        dmPlatform::LinuxPollJoysticks();
+        ASSERT_EQ(i + 1, g_Connected);
+        EXPECT_TRUE(dmPlatform::GetDeviceState(0, WINDOW_DEVICE_STATE_JOYSTICK_PRESENT, 0));
+        EXPECT_EQ(2u, g_Scans);
+        dmPlatform::LinuxCloseJoysticks();
+    }
+
+    close(writer);
+}
+
+// Interrupted optional queries must not expose a sensor as a gamepad or permanently replace a controller name.
+TEST_F(LinuxJoystick, RetryOptionalDiscoveryQueries)
+{
+    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+    int writer = open(g_Fifo, O_RDWR | O_NONBLOCK);
+    ASSERT_GE(writer, 0);
+    g_StandaloneAxis = ABS_X;
+    g_StandaloneAxisCount = 1;
+    g_Property = INPUT_PROP_ACCELEROMETER;
+    g_FailQuery = _IOC_NR(EVIOCGPROP(0));
+    dmPlatform::SetGamepadEventCallback(0, Event, 0);
+    dmPlatform::LinuxPollJoysticks();
+    ASSERT_EQ(0u, g_FailQuery);
+    dmPlatform::LinuxPollJoysticks();
+    EXPECT_EQ(2u, g_Scans);
+    EXPECT_EQ(0u, g_Connected);
+    dmPlatform::LinuxCloseJoysticks();
+
+    g_Property = -1;
+    g_FailQuery = _IOC_NR(EVIOCGNAME(0));
+    dmPlatform::SetGamepadEventCallback(0, Event, 0);
+    dmPlatform::LinuxPollJoysticks();
+    ASSERT_EQ(0u, g_FailQuery);
+    ASSERT_EQ(0u, g_Connected);
+    dmPlatform::LinuxPollJoysticks();
+    EXPECT_EQ(1u, g_Connected);
+    EXPECT_STREQ("Fixture", dmPlatform::GetJoystickDeviceName(0, 0));
+    dmPlatform::LinuxCloseJoysticks();
+
+    // A device without a name must remain usable with the fallback identity.
+    g_QueryError = EINVAL;
+    g_FailQuery = _IOC_NR(EVIOCGNAME(0));
+    dmPlatform::LinuxPollJoysticks();
+    EXPECT_STREQ("Unknown", dmPlatform::GetJoystickDeviceName(0, 0));
+    close(writer);
+}
+
+// A queued removal belongs to the old node, even when a discovery retry finds a replacement at the same path.
+TEST_F(LinuxJoystick, ReuseNodeBeforeDiscoveryRetry)
+{
+    dmPlatform::SetGamepadEventCallback(0, Event, 0);
+    dmPlatform::LinuxPollJoysticks();
+    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+    g_DiscoveryFailure = FAIL_OPEN;
+    dmPlatform::LinuxPollJoysticks();
+    ASSERT_EQ(FAIL_NONE, g_DiscoveryFailure);
+    ASSERT_EQ(0u, g_Connected);
+    ASSERT_EQ(2u, g_Scans);
+
+    ASSERT_EQ(0, unlink(g_Fifo));
+    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+    int writer = open(g_Fifo, O_RDWR | O_NONBLOCK);
+    ASSERT_GE(writer, 0);
+    dmPlatform::LinuxPollJoysticks();
+    EXPECT_EQ(1u, g_Connected);
+    EXPECT_EQ(0u, g_Disconnected);
+    EXPECT_EQ(3u, g_Scans);
+    close(writer);
+}
+
+// Queued notifications for an old node must not disconnect a replacement first discovered during the same poll.
+TEST_F(LinuxJoystick, ReuseNodeBeforeHotplugPoll)
+{
+    dmPlatform::SetGamepadEventCallback(0, Event, 0);
+    dmPlatform::LinuxPollJoysticks();
+    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+    ASSERT_EQ(0, unlink(g_Fifo));
+    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+    int writer = open(g_Fifo, O_RDWR | O_NONBLOCK);
+    ASSERT_GE(writer, 0);
+    dmPlatform::LinuxPollJoysticks();
+    EXPECT_EQ(1u, g_Connected);
+    EXPECT_EQ(0u, g_Disconnected);
+    const unsigned scans = g_Scans;
+    dmPlatform::LinuxPollJoysticks();
+    EXPECT_EQ(scans, g_Scans);
+    EXPECT_EQ(1u, g_Connected);
+    EXPECT_EQ(0u, g_Disconnected);
+    close(writer);
+}
+
+// Never publish an uncalibrated axis or leave a control held after a failed SYN_DROPPED recovery.
+TEST_F(LinuxJoystick, RetryIncompleteSnapshots)
+{
+    ASSERT_EQ(0, mkfifo(g_Fifo, 0600));
+    int writer = open(g_Fifo, O_RDWR | O_NONBLOCK);
+    ASSERT_GE(writer, 0);
+    dmPlatform::SetGamepadEventCallback(0, Event, 0);
+    g_FailQuery = _IOC_NR(EVIOCGABS(ABS_X));
+    dmPlatform::LinuxPollJoysticks();
+    ASSERT_EQ(0u, g_Connected);
+    dmPlatform::LinuxPollJoysticks();
+    ASSERT_EQ(1u, g_Connected);
+
+    input_event held[] = { { {}, EV_KEY, BTN_A, 1 }, { {}, EV_ABS, ABS_X, 255 } };
+    input_event dropped[] = { { {}, EV_SYN, SYN_DROPPED, 0 }, { {}, EV_SYN, SYN_REPORT, 0 } };
+    const unsigned queries[] = { _IOC_NR(EVIOCGKEY(0)), _IOC_NR(EVIOCGABS(ABS_X)) };
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(queries); ++i)
+    {
+        ASSERT_EQ((ssize_t)sizeof(held), write(writer, held, sizeof(held)));
+        dmPlatform::LinuxPollJoysticks();
+        dmPlatform::LinuxJoystickPacket packet = dmPlatform::GetLinuxJoystickPacket(0);
+        ASSERT_EQ(1u, packet.m_ButtonCount);
+        ASSERT_EQ(2u, packet.m_AxisCount);
+        ASSERT_EQ(1u, packet.m_Buttons[0]);
+        ASSERT_EQ(1.0f, packet.m_Axes[0]);
+
+        g_FailQuery = queries[i];
+        ASSERT_EQ((ssize_t)sizeof(dropped), write(writer, dropped, sizeof(dropped)));
+        dmPlatform::LinuxPollJoysticks();
+        ASSERT_EQ(0u, g_FailQuery);
+        packet = dmPlatform::GetLinuxJoystickPacket(0);
+        EXPECT_EQ(1u, packet.m_Buttons[0]);
+        EXPECT_EQ(1.0f, packet.m_Axes[0]);
+
+        dmPlatform::LinuxPollJoysticks();
+        packet = dmPlatform::GetLinuxJoystickPacket(0);
+        EXPECT_EQ(0u, packet.m_Buttons[0]);
+        EXPECT_EQ(-1.0f, packet.m_Axes[0]);
+    }
+
+    EXPECT_EQ(1u, g_Connected);
+    EXPECT_EQ(0u, g_Disconnected);
+    close(writer);
+}
 
 // Raw queries discover already connected sticks before the first poll. Subsequent hotplugs report their own controls.
 TEST_F(LinuxJoystick, HotplugAndResync)
@@ -298,7 +516,7 @@ TEST_F(LinuxJoystick, HotplugAndResync)
         { ABS_WHEEL, 1, -1 }, { ABS_THROTTLE, 1, -1 }, { ABS_X, 1, -1 }, { ABS_X, 3, -1 }, { ABS_RX, 3, -1 },
         { ABS_X, 1, BTN_TRIGGER }, { ABS_RZ, 1, BTN_GEAR_UP }, { ABS_MISC, 1, BTN_TRIGGER }
     };
-    for (unsigned i = 0; i < sizeof(standalone) / sizeof(standalone[0]); ++i)
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(standalone); ++i)
     {
         g_StandaloneAxis = standalone[i].first;
         g_StandaloneAxisCount = standalone[i].count;
@@ -390,7 +608,7 @@ TEST_F(LinuxJoystick, DistinguishPointersFromControllers)
         { ABS_X, 2, BTN_TOUCH, INPUT_PROP_DIRECT },
         { ABS_X, 2, BTN_TOOL_FINGER, -1 }
     };
-    for (unsigned i = 0; i < sizeof(nongame) / sizeof(nongame[0]); ++i)
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(nongame); ++i)
     {
         g_StandaloneAxis = nongame[i].axis;
         g_StandaloneAxisCount = nongame[i].count;
@@ -423,7 +641,7 @@ TEST_F(LinuxJoystick, DistinguishPointersFromControllers)
 // Controllers with one or both hat axes must connect and report directions, including devices without buttons.
 TEST_F(LinuxJoystick, DirectionalHats)
 {
-    const struct
+    const struct HatLayout
     {
         uint16_t axis;
         unsigned count;
@@ -432,8 +650,9 @@ TEST_F(LinuxJoystick, DirectionalHats)
     } layouts[] = {
         { ABS_HAT0X, 2, -1, 2 }, { ABS_HAT0X, 1, BTN_SOUTH, 2 }, { ABS_HAT3Y, 1, -1, 4 }
     };
-    for (const auto& layout : layouts)
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(layouts); ++i)
     {
+        const HatLayout& layout = layouts[i];
         g_StandaloneAxis = layout.axis;
         g_StandaloneAxisCount = layout.count;
         g_StandaloneButton = layout.button;
@@ -506,6 +725,16 @@ TEST_F(LinuxJoystick, HidLegacyHatWithFullButtonArray)
     // With no new events, polling should read the empty FIFO once for the whole HID packet.
     g_DeviceReads = 0;
     dmHID::Update(context);
+    EXPECT_EQ(1U, g_DeviceReads);
+
+    // A mapping lookup must use the same sample without advancing the evdev queue.
+    char name[dmHID::MAX_GAMEPAD_NAME_LENGTH];
+    dmHID::GamepadGuid guid;
+    dmHID::GetGamepadDeviceName(context, gamepad, name);
+    EXPECT_STREQ("Fixture", name);
+    ASSERT_TRUE(dmHID::GetGamepadDeviceGuid(context, gamepad, &guid));
+    EXPECT_EQ(g_DeviceId.vendor, guid.m_Vendor);
+    EXPECT_EQ(g_DeviceId.product, guid.m_Product);
     EXPECT_EQ(1U, g_DeviceReads);
 
     close(writer);

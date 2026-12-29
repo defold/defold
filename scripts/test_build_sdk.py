@@ -1115,6 +1115,7 @@ class PlatformSdkPackagingTests(unittest.TestCase):
                     'share/java/texturecompiler.jar': 'texture compiler',
                     'include/platform/platform_app.h': 'platform application header',
                     'sdk/include/dmsdk/dlib/android.h': 'Android SDK header',
+                    'sdk/include/dmsdk/vectormath/SSE/cpp/mat_aos.h': 'retired package',
                 }
                 for relative_path, contents in files.items():
                     path = sdk_root / relative_path
@@ -1132,6 +1133,7 @@ class PlatformSdkPackagingTests(unittest.TestCase):
                     with self.subTest(archive=Path(sdk_path).name), zipfile.ZipFile(sdk_path) as archive:
                         self.assertEqual(b'platform application header', archive.read('defoldsdk/include/platform/platform_app.h'))
                         self.assertEqual(b'Android SDK header', archive.read('defoldsdk/sdk/include/dmsdk/dlib/android.h'))
+                        self.assertNotIn('defoldsdk/sdk/include/dmsdk/vectormath/SSE/cpp/mat_aos.h', archive.namelist())
                         if sdk_path == archive_path:
                             self.assertNotIn(f'defoldsdk/ext/lib/{platform}/libdmglfw.a', archive.namelist())
                             self.assertNotIn(f'defoldsdk/ext/lib/{platform}/libdmglfw_vulkan.a', archive.namelist())

@@ -45,7 +45,7 @@ namespace dmGraphics
     void     TestLoadVulkanFunctions(VkInstance instance);
     VkResult TestCreateInstance(VkInstance* instance, uint32_t api_version,
                                 const char** extensions, uint16_t extension_count, const char** layers, uint16_t layer_count,
-                                const char** layer_extensions, uint16_t layer_extension_count, SwapChainPresentSync* present_sync = 0);
+                                const char** layer_extensions, uint16_t layer_extension_count, SwapChainPresentSync* present_sync);
 }
 
 // Exercise the real context lifetime and teardown using deterministic failures,
@@ -410,7 +410,7 @@ namespace dmGraphics
 
             uint32_t width = 640, height = 480;
             VkResult result = UpdateSwapChain(&context->m_PhysicalDevice, &context->m_LogicalDevice,
-                                              &width, &height, true, capabilities, context->m_SwapChain);
+                                              &width, &height, true, capabilities, context->m_SwapChain, PRESENT_SYNC_SEMAPHORE);
             if (g_FailureStage == 4 && result == VK_SUCCESS)
             {
                 DestroyMainFrameBuffers(context);
@@ -442,6 +442,13 @@ namespace dmGraphics
 
         context->m_ResolveTexture.m_Handle.m_Image = NewHandle<VkImage>();
         context->m_ResolveTexture.m_DeviceBuffer.m_Allocation.m_Handle.m_Memory = NewHandle<VkDeviceMemory>();
+        if (g_FailureStage == NO_INITIALIZATION_FAILURE)
+        {
+            VulkanRenderTarget* target = new VulkanRenderTarget(DM_RENDERTARGET_BACKBUFFER_ID);
+            context->m_MainRenderTarget = StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, target, ASSET_TYPE_RENDER_TARGET);
+            context->m_CurrentSwapchainTexture = StoreAssetInContainer(context->m_BaseContext.m_AssetHandleContainer, VulkanNewTextureInternal({}), ASSET_TYPE_TEXTURE);
+        }
+
         return g_FailureStage == NO_INITIALIZATION_FAILURE;
     }
 
@@ -741,6 +748,71 @@ TEST_F(VulkanInitializationTest, SupportProbeUsesSurfaceExtensions)
     EXPECT_EQ(1u, g_DestroyedInstances);
 }
 
+template <VkResult CountResult, VkResult ListResult>
+static VkResult VKAPI_CALL FailPhysicalDeviceEnumeration(VkInstance, uint32_t* count, VkPhysicalDevice* devices)
+{
+    if (!devices)
+    {
+        *count = 1;
+        return CountResult;
+    }
+
+    EXPECT_EQ(VK_SUCCESS, CountResult);
+    EXPECT_EQ(1u, *count);
+    // The loader may wrap an unwritten handle and leave the count unchanged.
+    devices[0] = (VkPhysicalDevice) (uintptr_t) 63;
+    return ListResult;
+}
+
+static void VKAPI_CALL UnexpectedDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties*)
+{
+    EXPECT_TRUE(false);
+}
+
+static void VKAPI_CALL NoDeviceFeatures(VkPhysicalDevice, VkPhysicalDeviceFeatures*)
+{
+}
+
+static void VKAPI_CALL NoQueueFamilies(VkPhysicalDevice, uint32_t* count, VkQueueFamilyProperties*)
+{
+    *count = 0;
+}
+
+static VkResult VKAPI_CALL NoDeviceExtensions(VkPhysicalDevice, const char*, uint32_t* count, VkExtensionProperties*)
+{
+    *count = 0;
+    return VK_SUCCESS;
+}
+
+// Both vkEnumeratePhysicalDevices calls must return VK_SUCCESS before the support probe queries any device.
+// On VK_INCOMPLETE, the loader can return an unchanged count and a non-null but invalid handle.
+// Querying its properties can crash startup on Windows before Defold falls back to OpenGL (#14171).
+TEST_F(VulkanInitializationTest, RejectFailedPhysicalDeviceEnumeration)
+{
+#ifdef DM_VULKAN_VALIDATION
+    g_ExpectPortabilityEnumeration = true;
+#endif
+    // Keep an unexpected query observable without dereferencing a fake loader handle.
+    vkGetPhysicalDeviceProperties = UnexpectedDeviceProperties;
+    vkGetPhysicalDeviceFeatures = NoDeviceFeatures;
+    vkGetPhysicalDeviceMemoryProperties = GetMemoryProperties;
+    vkGetPhysicalDeviceQueueFamilyProperties = NoQueueFamilies;
+    vkEnumerateDeviceExtensionProperties = NoDeviceExtensions;
+
+    vkEnumeratePhysicalDevices = FailPhysicalDeviceEnumeration<VK_ERROR_INITIALIZATION_FAILED, VK_SUCCESS>;
+    EXPECT_FALSE(dmGraphics::VulkanIsSupported());
+    EXPECT_EQ(1u, g_DestroyedInstances);
+
+    vkEnumeratePhysicalDevices = FailPhysicalDeviceEnumeration<VK_SUCCESS, VK_INCOMPLETE>;
+    EXPECT_FALSE(dmGraphics::VulkanIsSupported());
+    EXPECT_EQ(2u, g_DestroyedInstances);
+
+    vkEnumeratePhysicalDevices = FailPhysicalDeviceEnumeration<VK_SUCCESS, VK_ERROR_OUT_OF_HOST_MEMORY>;
+    EXPECT_FALSE(dmGraphics::VulkanIsSupported());
+    EXPECT_EQ(3u, g_DestroyedInstances);
+    EXPECT_EQ(0u, g_DestroyedDevices);
+}
+
 // Repeated zero-extent frames must release the Android render lock, and an active frame must never acquire it twice.
 TEST_F(VulkanInitializationTest, NativeFrameLifetime)
 {
@@ -924,6 +996,13 @@ TEST_F(VulkanInitializationTest, CloseAfterNativeWindow)
     dmGraphics::HContext context = dmGraphics::VulkanNewContext(m_Params);
     ASSERT_NE((dmGraphics::HContext)0, context);
     dmPlatform::CloseWindow(m_Params.m_Window);
+#if defined(DM_PLATFORM_LINUX)
+    // Even without present-wait support the swapchain must go before the display.
+    dmGraphics::VulkanContext* vk = (dmGraphics::VulkanContext*)context;
+    EXPECT_TRUE(vk->m_SwapChain->m_SwapChain == VK_NULL_HANDLE);
+    EXPECT_EQ(1u, g_DestroyedSurfaces);
+    EXPECT_EQ(0u, g_DestroyedDevices);
+#endif
     dmGraphics::VulkanCloseWindow(context);
     dmGraphics::VulkanCloseWindow(context);
     EXPECT_EQ(1u, g_DestroyedDevices);
@@ -1030,12 +1109,14 @@ TEST_F(VulkanInitializationTest, NoPendingPresent)
     EXPECT_EQ(0U, g_PresentWaitCount);
 }
 
-// Without present-wait support the adapter must neither submit an ID nor take the window's close hook.
+// Without present-wait support the adapter submits no ID. Linux still needs the close hook for its swapchain.
 TEST_F(VulkanInitializationTest, NoPresentWaitExtension)
 {
     g_FailureStage = NO_INITIALIZATION_FAILURE;
+#if !defined(DM_PLATFORM_LINUX)
     uint32_t closes = 0;
     dmPlatform::SetWindowWillCloseCallback(m_Params.m_Window, { CountWindowClose, &closes });
+#endif
     dmGraphics::HContext handle = dmGraphics::VulkanNewContext(m_Params);
     ASSERT_TRUE(handle);
     dmGraphics::VulkanContext* context = (dmGraphics::VulkanContext*)handle;
@@ -1044,7 +1125,9 @@ TEST_F(VulkanInitializationTest, NoPresentWaitExtension)
     dmGraphics::VulkanCloseWindow(handle);
     dmGraphics::VulkanDeleteContext(handle);
     dmPlatform::CloseWindow(m_Params.m_Window);
+#if !defined(DM_PLATFORM_LINUX)
     EXPECT_EQ(1U, closes);
+#endif
     EXPECT_EQ(0U, g_PresentWaitCount);
 }
 

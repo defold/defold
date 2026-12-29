@@ -34,7 +34,7 @@ using namespace dmVMath;
 
 namespace dmGraphics
 {
-    extern const Vector4& GetConstantV4Ptr(dmGraphics::HContext context, dmGraphics::HUniformLocation base_register);
+    extern Vector4 GetConstantV4(dmGraphics::HContext context, dmGraphics::HUniformLocation base_register);
 }
 
 // Reinitialized stencil state must produce the same text batch key despite old padding bits.
@@ -152,7 +152,7 @@ TEST_F(dmRenderMaterialTest, TestMaterialConstants)
 
     ASSERT_EQ(0, tint);
     dmRender::ApplyNamedConstantBuffer(m_RenderContext, material, ro.m_ConstantBuffer, &ro);
-    const Vector4& v = dmGraphics::GetConstantV4Ptr(m_GraphicsContext, tint);
+    const Vector4 v = dmGraphics::GetConstantV4(m_GraphicsContext, tint);
     ASSERT_EQ(1.0f, v.getX());
     ASSERT_EQ(0.0f, v.getY());
     ASSERT_EQ(0.0f, v.getZ());
@@ -549,7 +549,7 @@ TEST_F(dmRenderMaterialTest, TestMaterialConstantsOverride)
     ASSERT_EQ(0, tint);
     dmGraphics::EnableProgram(m_GraphicsContext, program);
     dmRender::ApplyNamedConstantBuffer(m_RenderContext, material, ro.m_ConstantBuffer, &ro);
-    const Vector4& v = dmGraphics::GetConstantV4Ptr(m_GraphicsContext, tint);
+    const Vector4 v = dmGraphics::GetConstantV4(m_GraphicsContext, tint);
     ASSERT_EQ(1.0f, v.getX());
     ASSERT_EQ(0.0f, v.getY());
     ASSERT_EQ(0.0f, v.getZ());
@@ -565,7 +565,7 @@ TEST_F(dmRenderMaterialTest, TestMaterialConstantsOverride)
     dmGraphics::EnableProgram(m_GraphicsContext, program_ovr);
     dmRender::ApplyNamedConstantBuffer(m_RenderContext, material_ovr, ro.m_ConstantBuffer, &ro);
 
-    const Vector4& v_ovr = dmGraphics::GetConstantV4Ptr(m_GraphicsContext, tint_ovr);
+    const Vector4 v_ovr = dmGraphics::GetConstantV4(m_GraphicsContext, tint_ovr);
     ASSERT_EQ(2.0f, v_ovr.getX());
     ASSERT_EQ(1.0f, v_ovr.getY());
     ASSERT_EQ(1.0f, v_ovr.getZ());
@@ -642,7 +642,7 @@ TEST_F(dmRenderComputeTest, TestComputeConstants)
     dmRender::ApplyNamedConstantBuffer(m_RenderContext, compute_program, constants);
 
     {
-        const Vector4& v = dmGraphics::GetConstantV4Ptr(m_GraphicsContext, tint_loc_a);
+        const Vector4 v = dmGraphics::GetConstantV4(m_GraphicsContext, tint_loc_a);
         ASSERT_EQ(1.0f, v.getX());
         ASSERT_EQ(0.0f, v.getY());
         ASSERT_EQ(0.0f, v.getZ());
@@ -650,7 +650,7 @@ TEST_F(dmRenderComputeTest, TestComputeConstants)
     }
 
     {
-        const Vector4& v = dmGraphics::GetConstantV4Ptr(m_GraphicsContext, tint_loc_b);
+        const Vector4 v = dmGraphics::GetConstantV4(m_GraphicsContext, tint_loc_b);
         ASSERT_EQ(0.0f, v.getX());
         ASSERT_EQ(1.0f, v.getY());
         ASSERT_EQ(0.0f, v.getZ());

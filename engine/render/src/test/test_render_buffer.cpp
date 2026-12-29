@@ -19,6 +19,7 @@
 #include <testmain/testmain.h>
 #include <platform/window.hpp>
 #include <dlib/math.h>
+#include <dlib/memprofile.h>
 
 #include "render/render.h"
 #include "render/render_private.h"
@@ -69,6 +70,41 @@ public:
         dmScript::DeleteContext(m_Params.m_ScriptContext);
     }
 };
+
+#if defined(DM_MEMORY_SCOPES)
+// Creation and growth share Render/Buffer and restore their respective callers.
+TEST_F(dmRenderBufferTest, BufferedRenderBufferMemoryCategory)
+{
+    dmMemProfile::Initialize();
+    dmMemProfile::ScopeStats stats[dmMemProfile::MAX_SCOPES];
+    const HMemoryScope creator = MemoryScopeRegister(0, "Creator");
+    const HMemoryScope draw = MemoryScopeRegister(0, "Draw");
+    const HMemoryScope scope = dmMemProfile::RegisterScopePath("Render/Buffer");
+    dmMemProfile::GetScopeStats(stats);
+    const uint64_t before = stats[scope].m_TotalBytes;
+    dmRender::HBufferedRenderBuffer buffer;
+    {
+        DM_MEMORY_SCOPE("Creator");
+        buffer = dmRender::NewBufferedRenderBuffer(m_RenderContext, dmRender::RENDER_BUFFER_TYPE_VERTEX_BUFFER);
+        EXPECT_EQ(creator, MemoryScopeGetCurrent());
+    }
+    dmMemProfile::GetScopeStats(stats);
+    const uint64_t created = stats[scope].m_TotalBytes;
+    EXPECT_GT(created, before);
+
+    m_RenderContext->m_MultiBufferingRequired = 1;
+    {
+        DM_MEMORY_SCOPE("Draw");
+        dmRender::AddRenderBuffer(m_RenderContext, buffer);
+        EXPECT_EQ(draw, MemoryScopeGetCurrent());
+    }
+    dmMemProfile::GetScopeStats(stats);
+    EXPECT_GT(stats[scope].m_TotalBytes, created);
+    dmRender::DeleteBufferedRenderBuffer(m_RenderContext, buffer);
+    m_RenderContext->m_MultiBufferingRequired = m_MultiBufferingRequired;
+    dmMemProfile::Finalize();
+}
+#endif
 
 TEST_F(dmRenderBufferTest, TestBufferedRenderBufferSimple)
 {

@@ -17,6 +17,8 @@
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 #include <extension/extension.hpp>
+#include <dmsdk/dlib/simd_128.h>
+#include <dmsdk/dlib/vmath.h>
 #include <dmsdk/engine/engine_event.hpp>
 
 
@@ -27,6 +29,25 @@ extern int g_TestCustomEventCount;
 extern uint32_t g_TestCustomEventValue;
 extern bool g_TestCustomEventDTValid;
 extern "C" void dmExportedSymbols();
+
+// Extensions can shuffle runtime lanes and call qualified C++ functions without macro collisions.
+TEST(testSdk, Simd)
+{
+    dmVMath::Vector4 input(1, 2, 3, 4);
+    dsimd_float4_t v = Simd128Load(&input);
+    ASSERT_EQ(10.0f, Simd128Sum(v));
+    ASSERT_EQ(4u, SimdGetLaneCount(DSIMD_VERSION_NEON));
+
+    dsimd_float4_t reversed = Simd128Shuffle(v, 3, 2, 1, 0);
+    dmSimd::dsimd_float4_t a = dmSimd::SimdLoad(&input);
+    dmSimd::dsimd_float4_t b = dmSimd::SimdShuffle(a, 3, 2, 1, 0);
+    for (int i = 0; i < 4; ++i)
+    {
+        float actual = Simd128Lane(Simd128Shuffle2(v, reversed, 4 + i, 1, 2, 3), 0);
+        ASSERT_EQ(input[3 - i], actual);
+        ASSERT_EQ(actual, dmSimd::SimdLane(dmSimd::SimdShuffle2(a, b, 4 + i, 1, 2, 3), 0));
+    }
+}
 
 // Installed SDK broadcasts preserve arbitrary payloads and restore Update dt after nested event callbacks.
 TEST(testSdk, Basic)

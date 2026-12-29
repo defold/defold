@@ -151,6 +151,9 @@ script_add_test(test_script_timer "${SCRIPT_TEST_ROOT}/test_script_timer.cpp")
 script_add_test(test_script_sys "${SCRIPT_TEST_ROOT}/test_script_sys.cpp")
 script_add_test(test_script_graphics "${SCRIPT_TEST_ROOT}/test_script_graphics.cpp")
 script_add_test(test_script_lua "${SCRIPT_TEST_ROOT}/test_script_lua.cpp")
+if(WITH_MEMORY_SCOPES)
+  target_link_libraries(test_script_lua PRIVATE dlib_memprofile)
+endif()
 script_add_test(test_script_module "${SCRIPT_TEST_ROOT}/test_script_module.cpp")
 script_add_test(test_script_json "${SCRIPT_TEST_ROOT}/test_script_json.cpp")
 script_add_test(test_script_zlib "${SCRIPT_TEST_ROOT}/test_script_zlib.cpp")
@@ -183,5 +186,17 @@ defold_register_tests_with_server(script_tests "${TARGET_PLATFORM}"
     "src/test/test_resource.txt" "src/test/test_resource.txt"
     "build/src/test/scripts" "build/src/test/scripts")
 add_dependencies(run_script_tests_server script_test_lua_data)
+
+_defold_find_wasm_runner(_script_js_test_runner)
+if(_script_js_test_runner)
+  set(_script_js_test_command "${_script_js_test_runner}" "${SCRIPT_TEST_ROOT}/test_library_script.js")
+  add_custom_target(run_test_library_script_js
+    COMMAND ${_script_js_test_command}
+    USES_TERMINAL VERBATIM)
+  defold_add_to_run_tests(run_test_library_script_js SEQUENTIAL_NAME library_script_js
+    COMMAND ${_script_js_test_command})
+else()
+  message(WARNING "Bun or Node.js not found; run_test_library_script_js is unavailable")
+endif()
 
 install(FILES "${SCRIPT_TEST_ROOT}/test_script.h" DESTINATION include/script)

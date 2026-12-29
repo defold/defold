@@ -45,6 +45,31 @@ static uint8_t* FindFontTable(uint8_t* data, const char* tag)
     return 0;
 }
 
+// Both backends must leave borrowed data with the caller and keep copied
+// color tables usable after the caller overwrites the original buffer.
+TEST(FontVector, LoadFromMemoryPreservesFontDataOwnership)
+{
+    const char* filename = "src/test/data/color-test.ttf";
+    uint32_t size;
+    uint8_t* data = dmTestUtil::ReadHostFile(filename, &size);
+    ASSERT_NE((uint8_t*)0, data);
+
+    HFont borrowed = FontLoadFromMemory(filename, data, size, false);
+    ASSERT_NE((HFont)0, borrowed);
+    uint32_t glyph = FontGetGlyphIndex(borrowed, 'A');
+    ASSERT_NE(0u, glyph);
+    FontDestroy(borrowed);
+
+    HFont copied = FontLoadFromMemory(filename, data, size, true);
+    ASSERT_NE((HFont)0, copied);
+    memset(data, 0, size);
+    ASSERT_EQ(size, FontGetResourceSize(copied));
+    ASSERT_EQ(glyph, FontGetGlyphIndex(copied, 'A'));
+    ASSERT_TRUE(FontVectorPaintHasGlyph(copied, glyph));
+    FontDestroy(copied);
+    dmMemory::AlignedFree(data);
+}
+
 // Both layout libraries must measure paint outlines when the base glyph is
 // empty, for COLRv0 as well as COLRv1 without its optional ClipList.
 TEST(FontVector, ColorBoundsWithoutBaseOutline)
@@ -80,6 +105,7 @@ TEST(FontVector, ColorBoundsWithoutBaseOutline)
         }
         HFont font = FontLoadFromMemory("clipless.ttf", data, size, false);
         ASSERT_NE((HFont)0, font);
+        ASSERT_EQ(FONT_EXPECTED_LAYOUT, FontGetLayoutType(font));
         HFontCollection collection = FontCollectionCreate();
         ASSERT_EQ(FONT_RESULT_OK, FontCollectionAddFont(collection, font));
         TextLayoutSettings settings = {};
@@ -92,7 +118,7 @@ TEST(FontVector, ColorBoundsWithoutBaseOutline)
         const TextGlyph& glyph = TextLayoutGetGlyphs(layout)[0];
         // Legacy layout includes its default three font-unit padding per side.
         float width = version == 2 ? 500.0f : 1000.0f;
-        float padding = FontGetLayoutType(font) == TEXT_LAYOUT_TYPE_LEGACY ? 6.0f : 0.0f;
+        float padding = FONT_EXPECTED_LAYOUT == TEXT_LAYOUT_TYPE_LEGACY ? 6.0f : 0.0f;
         ASSERT_NEAR((width + padding) * .032f, glyph.m_Width, .0001f);
         ASSERT_NEAR((1000.0f + padding) * .032f, glyph.m_Height, .0001f);
         FontVectorSlugData   slug;
@@ -107,7 +133,7 @@ TEST(FontVector, ColorBoundsWithoutBaseOutline)
         TextLayoutRelease(layout);
         FontCollectionDestroy(collection);
         FontDestroy(font);
-        dmMemory::AlignedFree(data);
+        AlignedFree(data);
     }
 }
 

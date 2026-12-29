@@ -17,7 +17,9 @@
 
 #include <dlib/configfile.h>
 #include <dlib/dstrings.h>
+#include <dlib/http/http_client.h>
 #include <dlib/log.h>
+#include <dlib/memory.h>
 #include <dlib/socket.h>
 #include <dlib/sslsocket.h>
 #include <dlib/testutil.h>
@@ -27,6 +29,8 @@
 #include <jc_test/jc_test.h>
 
 static int g_HttpPortTLS = -1;
+static const char* g_ServerCert;
+static const char* g_CABundle;
 static char g_HttpAddress[128] = "localhost";
 
 static void CloseSockets(dmSocket::Socket socket, dmSSLSocket::Socket ssl_socket)
@@ -126,6 +130,8 @@ TEST(dmSSLSocket, ReceiveWithoutApplicationDataReturnsWouldBlock)
     dmSSLSocket::Socket ssl_socket = dmSSLSocket::INVALID_SOCKET_HANDLE;
 
     ConnectTLSSocket(&socket, &ssl_socket);
+    // Finish TLS without completing the HTTP request, so there is no response to read.
+    SendString(ssl_socket, "GET /");
     ASSERT_EQ(dmSocket::RESULT_OK, dmSSLSocket::SetReceiveTimeout(ssl_socket, 1000));
 
     char response[4096];
@@ -179,23 +185,52 @@ TEST(dmSSLSocket, ReceiveReturnsAfterUnderlyingSocketIsReadable)
     CloseSockets(socket, ssl_socket);
 }
 
+static void CheckHttpsRequest(const char* cert, const char* host, dmSocket::Result expected)
+{
+    uint32_t size;
+    uint8_t* pem = dmTestUtil::ReadFile(cert, &size);
+    ASSERT_NE((void*)0, pem);
+    dmSSLSocket::Result loaded = dmSSLSocket::SetSslPublicKeys(pem, size);
+    dmMemory::AlignedFree(pem);
+    ASSERT_EQ(dmSSLSocket::RESULT_OK, loaded);
+
+    char url[128];
+    dmSnPrintf(url, sizeof(url), "https://%s:%d/", host, g_HttpPortTLS);
+    dmURI::Parts uri;
+    ASSERT_EQ(dmURI::RESULT_OK, dmURI::Parse(url, &uri));
+    dmHttpClient::NewParams params;
+    dmHttpClient::HClient client = dmHttpClient::New(&params, &uri);
+    ASSERT_NE((void*)0, client);
+    dmHttpClient::Result result = dmHttpClient::Request(client, "HEAD", "/");
+    EXPECT_EQ(expected == dmSocket::RESULT_OK ? dmHttpClient::RESULT_OK : dmHttpClient::RESULT_SOCKET_ERROR, result);
+    EXPECT_EQ(expected, dmHttpClient::GetLastSocketResult(client));
+    dmHttpClient::Delete(client);
+}
+
+// The self-signed certificate is valid only for localhost. Check both trust and hostname (#14120).
+TEST(dmSSLSocket, VerifyHttpsPeer)
+{
+    CheckHttpsRequest(g_CABundle, "localhost", dmSocket::RESULT_ACCES);
+    CheckHttpsRequest(g_ServerCert, "127.0.0.1", dmSocket::RESULT_ACCES);
+    CheckHttpsRequest(g_ServerCert, "localhost", dmSocket::RESULT_OK);
+}
+
 static void Usage()
 {
     dmLogError("Usage: <exe> <config>");
-    dmLogError("Be sure to start the http server before starting this test.");
-    dmLogError("You can use the config file created by the server");
+    dmLogError("Use the run_test_sslsocket target to start the local TLS server.");
 }
 
 int main(int argc, char **argv)
 {
     jc_test_init(&argc, argv);
 
+    dmConfigFile::HConfig config;
     if (argc > 1)
     {
         char path[512];
         dmTestUtil::MakeHostPath(path, sizeof(path), argv[1]);
 
-        dmConfigFile::HConfig config;
         if (dmConfigFile::Load(path, argc, (const char**)argv, &config) != dmConfigFile::RESULT_OK)
         {
             dmLogError("Could not read config file '%s'", argv[1]);
@@ -206,7 +241,8 @@ int main(int argc, char **argv)
         const char* ip = dmConfigFile::GetString(config, "server.ip", "localhost");
         dmStrlCpy(g_HttpAddress, ip, sizeof(g_HttpAddress));
         dmTestUtil::GetSocketsFromConfig(config, 0, &g_HttpPortTLS, 0);
-        dmConfigFile::Delete(config);
+        g_ServerCert = dmConfigFile::GetString(config, "server.cert", "");
+        g_CABundle = dmConfigFile::GetString(config, "server.ca_bundle", "");
     }
     else
     {
@@ -222,5 +258,6 @@ int main(int argc, char **argv)
 
     dmSSLSocket::Finalize();
     dmSocket::Finalize();
+    dmConfigFile::Delete(config);
     return ret;
 }

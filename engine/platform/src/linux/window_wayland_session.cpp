@@ -110,6 +110,18 @@ namespace dmPlatform
 
     void WaylandRestoreSession(HWindow window, xdg_toplevel* toplevel)
     {
+        // Requesting a session twice on one client disconnects every window on that display.
+        // Reserve the placement path even while the compositor is assigning the first session ID.
+        // A pending deletion still owns the session until native dispatch returns.
+        for (HWindow other = LinuxFirstWindow(); other; other = other->m_Next)
+        {
+            if (other->m_WlDisplay == window->m_WlDisplay && other->m_Wayland->m_Session &&
+                !strcmp(GetWindowPlacementPath(other), GetWindowPlacementPath(window)))
+            {
+                return;
+            }
+        }
+
         LinuxWayland* wl = window->m_Wayland;
         SessionPath path;
         GetSessionPath(window, path);

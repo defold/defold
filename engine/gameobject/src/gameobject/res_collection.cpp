@@ -192,6 +192,7 @@ namespace dmGameObject
                         }
                         uintptr_t* component_instance_data = &instance->m_ComponentInstanceUserData[component_instance_data_index];
                         set_params.m_UserData = component_instance_data;
+                        DM_MEMORY_SCOPE_DYN(type->m_MemoryScope);
                         type->m_SetPropertiesFunction(set_params);
                     }
                     if (component.m_Type->m_InstanceHasUserData)

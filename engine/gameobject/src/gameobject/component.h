@@ -16,6 +16,7 @@
 #define DM_COMPONENT_H
 
 #include <dlib/hash.h>
+#include <dlib/memprofile.h>
 #include "gameobject.h"
 #include <dmsdk/gameobject/component.h>
 #include <resource/resource.h>
@@ -67,6 +68,9 @@ namespace dmGameObject
         uint32_t                m_ReadsTransforms : 1;
         uint32_t                m_Reserved : 14;
         uint16_t                m_UpdateOrderPrio;
+#if defined(DM_MEMORY_SCOPES)
+        dmMemProfile::HScope    m_MemoryScope;
+#endif
         FWorldReattached        m_OnWorldReattached;
     };
 

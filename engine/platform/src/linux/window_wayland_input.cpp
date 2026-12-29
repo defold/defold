@@ -706,7 +706,8 @@ namespace dmPlatform
     {
         ClipboardWrite* m_Next;
         LinuxWayland*   m_Owner;
-        int             m_Fd, m_Cancel[2];
+        int             m_Fd;
+        int             m_Cancel[2];
         unsigned        m_Length;
         char            m_Text[1];
     };

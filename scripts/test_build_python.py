@@ -139,6 +139,17 @@ class ExternalPackagesTests(unittest.TestCase):
         self.has_build_hook = self.enterContext(mock.patch.object(build, 'has_hook_module', return_value=False))
         self.enterContext(mock.patch.object(self.configuration, 'check_tar'))
 
+    # Upgrading an existing SDK removes the retired package and preserves adjacent headers.
+    def test_remove_retired_vectormath_package(self):
+        sdk = Path(self.configuration.dynamo_home) / 'sdk/include/dmsdk'
+        old = sdk / 'vectormath/SSE/cpp'
+        old.mkdir(parents=True)
+        (old / 'mat_aos.h').touch()
+        (sdk / 'sdk.h').touch()
+        self.configuration._install_ext_package_files()
+        self.assertFalse((sdk / 'vectormath').exists())
+        self.assertTrue((sdk / 'sdk.h').is_file())
+
     # Default package setup overlaps pip with archive extraction and any requested SDK install.
     def test_setup_overlaps_wheels_with_sdk_and_archives(self):
         wheels_started = Event()

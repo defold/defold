@@ -14,6 +14,7 @@
 
 #include <EGL/egl.h>
 #include <dlib/log.h>
+#include <dlib/memprofile.h>
 
 #include "platform_window_opengl.h"
 #include "window.hpp"
@@ -230,6 +231,7 @@ namespace dmPlatform
 
     HWindow NewWindow()
     {
+        DM_MEMORY_SCOPE("Platform/Window");
         if (g_Window || !dmNativeInitJS(NATIVE_JOYSTICK_LAST + 1))
         {
             return 0;
@@ -244,6 +246,7 @@ namespace dmPlatform
 
     WindowResult OpenWindow(HWindow window, const WindowCreateParams& params)
     {
+        DM_MEMORY_SCOPE("Platform/Window");
         if (window->m_Opened)
         {
             return WINDOW_RESULT_WINDOW_ALREADY_OPENED;

@@ -35,7 +35,7 @@ bool dmProfileJSInit(uint8_t enablePerformanceTimeline);
 void dmProfileJSFinalize();
 void dmProfileJSReset(uint32_t thread_id);
 void dmProfileJSThreadExited(uint32_t thread_id);
-void dmProfileJSEndFrame(uint32_t thread_id);
+void dmProfileJSEndFrame();
 uint32_t dmProfileJSBeginMark(uint32_t thread_id, const char* name, uint32_t hash_lo, uint32_t hash_hi);
 bool dmProfileJSEndMark(uint32_t thread_id);
 uint32_t dmProfileJSFirstChild(uint32_t thread_id, uint32_t idx);
@@ -254,7 +254,7 @@ static ProfileResult FrameEnd(void*)
     CHECK_INITIALIZED_RETVAL(PROFILE_RESULT_NOT_INITIALIZED);
     DM_MUTEX_SCOPED_LOCK(g_Lock);
 
-    dmProfileJSEndFrame(GetThreadId());
+    dmProfileJSEndFrame();
     return PROFILE_RESULT_OK;
 }
 

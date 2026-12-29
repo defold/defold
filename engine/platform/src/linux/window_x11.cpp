@@ -38,7 +38,8 @@
 struct X11ResizeRequest
 {
     unsigned long m_Serial;
-    int           m_Width, m_Height;
+    int           m_Width;
+    int           m_Height;
     uint32_t      m_Count;
 };
 
@@ -52,7 +53,8 @@ struct X11Drag
 {
     Window m_Source;
     int    m_Version;
-    bool   m_AcceptUris, m_Pending;
+    bool   m_AcceptUris;
+    bool   m_Pending;
     Time   m_Time;
 };
 
@@ -65,7 +67,8 @@ struct X11KeyPress
 struct X11Connection
 {
     Display* m_Display;
-    uint32_t m_References, m_EGLUsers;
+    uint32_t m_References;
+    uint32_t m_EGLUsers;
     bool     m_Polling;
 };
 
@@ -77,28 +80,52 @@ struct LinuxX11
     XIM           m_IM;
     XIC           m_IC;
     bool          m_IMRegistered;
-    Cursor        m_Blank, m_Hand;
+    Cursor        m_Blank;
+    Cursor        m_Hand;
     int           m_RandREventBase;
     int           m_XkbEventBase;
     int16_t       m_KeyCodes[256];
     X11KeyPress   m_LastKeyPress[256];
-    int           m_LastCursorX, m_LastCursorY, m_RestoreCursorX, m_RestoreCursorY;
-    int           m_WarpX, m_WarpY;
-    unsigned long m_GrabSerial, m_WarpSerial;
+    int           m_LastCursorX;
+    int           m_LastCursorY;
+    int           m_RestoreCursorX;
+    int           m_RestoreCursorY;
+    int           m_WarpX;
+    int           m_WarpY;
+    unsigned long m_GrabSerial;
+    unsigned long m_WarpSerial;
     unsigned long m_ConfigureSerial;
     unsigned long m_SizeReadSerial;
     uint64_t      m_LayoutHash;
-    int           m_RequestX, m_RequestY;
-    int           m_LastResizeWidth, m_LastResizeHeight;
-    bool          m_RequestIsSize, m_ClampAfterResize, m_ClientMachinePending;
-    bool          m_MetricsDirty, m_LayoutDirty;
-    Atom          m_Delete, m_Ping, m_Protocols, m_State, m_Clipboard, m_Targets, m_Utf8;
-    Atom          m_ClipboardManager, m_SaveTargets, m_Multiple, m_AtomPair;
+    int           m_RequestX;
+    int           m_RequestY;
+    int           m_LastResizeWidth;
+    int           m_LastResizeHeight;
+    bool          m_RequestIsSize;
+    bool          m_ClampAfterResize;
+    bool          m_ClientMachinePending;
+    bool          m_MetricsDirty;
+    bool          m_LayoutDirty;
+    Atom          m_Delete;
+    Atom          m_Ping;
+    Atom          m_Protocols;
+    Atom          m_State;
+    Atom          m_Clipboard;
+    Atom          m_Targets;
+    Atom          m_Utf8;
+    Atom          m_ClipboardManager;
+    Atom          m_SaveTargets;
+    Atom          m_Multiple;
+    Atom          m_AtomPair;
     Window        m_ClipboardWindow;
     Atom          m_Xdnd[XDND_ATOM_COUNT];
     X11Drag       m_Drag;
-    Atom          m_WmState, m_HiddenAtom, m_MaxVert, m_MaxHorz;
-    Atom          m_WorkArea, m_CurrentDesktop;
+    Atom          m_WmState;
+    Atom          m_HiddenAtom;
+    Atom          m_MaxVert;
+    Atom          m_MaxHorz;
+    Atom          m_WorkArea;
+    Atom          m_CurrentDesktop;
     dmArray<char> m_Text;
 
     jc::RingBuffer<X11ResizeRequest> m_ResizeRequests;
@@ -266,16 +293,15 @@ namespace dmPlatform
         return valid && !left;
     }
 
-    static void Message(HWindow w, Atom type, long a, long b = 0, long c = 0)
+    static void RequestActivation(HWindow w, Atom active)
     {
         XEvent event = {};
         event.xclient.type = ClientMessage;
         event.xclient.window = w->m_Xid;
-        event.xclient.message_type = type;
+        event.xclient.message_type = active;
         event.xclient.format = 32;
-        event.xclient.data.l[0] = a;
-        event.xclient.data.l[1] = b;
-        event.xclient.data.l[2] = c;
+        event.xclient.data.l[0] = 1; // Application request
+        event.xclient.data.l[1] = CurrentTime;
         g_Xlib.XSendEvent(w->m_Display, Root(w), False, SubstructureRedirectMask | SubstructureNotifyMask, &event);
     }
 
@@ -319,8 +345,9 @@ namespace dmPlatform
     {
         WindowPlacement::Monitor m_Monitor;
         WindowPlacement::Rect    m_Bounds;
-        int                    m_MM, m_Refresh;
-        bool                   m_Primary;
+        int                      m_MM;
+        int                      m_Refresh;
+        bool                     m_Primary;
     };
     static void Outputs(HWindow w, dmArray<Output>& outputs)
     {
@@ -513,7 +540,8 @@ namespace dmPlatform
         HWindow       m_Window;
         unsigned long m_ReadSerial;
         uint32_t      m_Next;
-        int           m_Width, m_Height;
+        int           m_Width;
+        int           m_Height;
     };
 
     static bool IsResizeReply(const X11ResizeRequest& request, unsigned long serial, bool changed, bool synthetic)
@@ -693,7 +721,8 @@ namespace dmPlatform
                 // Only geometry and output identity affect placement. RandR may enumerate outputs in a different order.
                 struct Geometry
                 {
-                    uint64_t            m_Name, m_Primary;
+                    uint64_t              m_Name;
+                    uint64_t              m_Primary;
                     WindowPlacement::Rect m_Bounds, m_WorkArea;
                 } geometry = { o.m_Monitor.m_NameHash, o.m_Primary, o.m_Bounds, o.m_Monitor.m_WorkArea };
                 hash += dmHashBufferNoReverse64(&geometry, sizeof(geometry));
@@ -1083,6 +1112,9 @@ namespace dmPlatform
         reply.xselection.target = req.target;
         reply.xselection.time = req.time;
         Atom dest = req.property ? req.property : req.target;
+        // The requesting client can close its window before we service the paste.
+        int error;
+        X11BeginErrorTrap(w->m_Display, &error);
         if (req.target == x->m_Multiple)
         {
             dmArray<Atom> pairs;
@@ -1106,8 +1138,8 @@ namespace dmPlatform
         }
 
         g_Xlib.XSendEvent(w->m_Display, req.requestor, False, 0, &reply);
-        g_Xlib.XFlush(w->m_Display);
-        return reply.xselection.property != None;
+        X11EndErrorTrap(w->m_Display);
+        return !error && reply.xselection.property != None;
     }
 
     static Bool ClipboardHandoffEvent(Display*, XEvent* e, XPointer data)
@@ -1784,7 +1816,7 @@ namespace dmPlatform
         {
             if (supported[i] == active)
             {
-                Message(w, active, 1, CurrentTime);
+                RequestActivation(w, active);
                 return;
             }
         }

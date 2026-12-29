@@ -22,6 +22,7 @@
 #include <resource/resource.h>
 #include <dlib/jobsystem.h>
 
+#include <dmsdk/dlib/align.h>
 #include <dmsdk/dlib/array.h>
 #include <dmsdk/dlib/context_registry.h>
 #include <dmsdk/dlib/hash.h>
@@ -178,13 +179,19 @@ namespace dmGameSystem
         PhysicsMessageType m_Type;
     };
 
+    // Both the base address and each event offset must be aligned for DDF vectors.
+    struct DM_ALIGNED(16) PhysicsMessageBlock
+    {
+        uint8_t m_Data[16];
+    };
+
     struct CollisionWorld
     {
         PhysicsAdapterFunctionTable* m_AdapterFunctions;
         dmScript::LuaCallbackInfo*   m_CallbackInfo;
         uint64_t                     m_Groups[16];
         // We use this array to store messages for later dispatch
-        dmArray<uint8_t>             m_MessageData;
+        dmArray<PhysicsMessageBlock> m_MessageData;
         dmArray<PhysicsMessage>      m_MessageInfos;
     };
 

@@ -12,10 +12,10 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#ifndef DM_SIMD_128_H
-#define DM_SIMD_128_H
+#ifndef DMSDK_SIMD_128_H
+#define DMSDK_SIMD_128_H
 
-#include "simd.h"
+#include <dmsdk/dlib/simd.h>
 
 /*# Explicit names for the 128-bit SIMD primitive API.
  * Simd128* aliases the Simd* primitives in simd.h.
@@ -125,4 +125,4 @@
 #define Simd128PackSignedBytes SimdPackSignedBytes
 #define Simd128Finish SimdFinish
 
-#endif // DM_SIMD_128_H
+#endif // DMSDK_SIMD_128_H

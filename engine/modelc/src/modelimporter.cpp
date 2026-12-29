@@ -189,6 +189,11 @@ static void DestroyBuffer(Buffer* buffer)
 
 bool Validate(Scene* scene)
 {
+    if (scene->m_LoadError)
+    {
+        return false;
+    }
+
     if (scene->m_ValidateFn)
         return scene->m_ValidateFn(scene);
     return true;
@@ -198,7 +203,7 @@ bool LoadFinalize(Scene* scene)
 {
     if (scene->m_LoadFinalizeFn)
         return scene->m_LoadFinalizeFn(scene);
-    return true;
+    return scene->m_LoadError == 0;
 }
 
 void ClearScene(Scene* scene)

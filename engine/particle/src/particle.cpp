@@ -1599,7 +1599,10 @@ namespace dmParticle
             Particle* particle = &particles[i];
             Vector3 v = particle->GetVelocity();
             if (modifier_ddf->m_UseDirection)
-                v = projection(Point3(particle->GetVelocity()), direction) * direction;
+            {
+                v = Dot(v, direction) * direction;
+            }
+
             // Applied drag > 1 means the particle would travel in the reverse direction
             float applied_drag = dmMath::Min((magnitude + mag_spread * particle->GetSpreadFactor()) * dt, 1.0f);
             particle->SetVelocity(particle->GetVelocity() - v * applied_drag);
@@ -1668,7 +1671,7 @@ namespace dmParticle
             // delta from vortex position
             Vector3 delta = particle->GetPosition() - position;
             // normal from vortex axis (non-unit)
-            Vector3 normal = delta - projection(Point3(delta), axis) * axis;
+            Vector3 normal = delta - Dot(delta, axis) * axis;
             // tangent is the direction of the vortex acceleration
             Vector3 tangent = cross(axis, normal);
             // In case the particle is directed along the axis, give it a guaranteed orthogonal start
