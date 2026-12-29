@@ -808,14 +808,30 @@ TEST_F(CapturedSpriteTest, SpriteOrderAfterDeletion)
         ASSERT_EQ((float)(i + 2), dmRender::TestGetRenderListEntry(m_RenderContext, index).m_WorldPosition.getX());
     }
 
-    // The last sprite now occupies the first physical slot. Reclaiming
-    // creation order numbers must preserve the order of both survivors.
-    for (uint32_t i = 0; i < 2 * m_GameSystem->m_SpriteContext.m_MaxSpriteCount; ++i)
+    // The last sprite now occupies the first physical slot. Repeated compaction
+    // must keep both survivors in order and reuse storage for just two pointers.
+    void* world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("spritec")));
+    const void* scratch = 0;
+    for (uint32_t pass = 0; pass < 2; ++pass)
     {
-        dmGameObject::HInstance temporary = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", 4);
-        ASSERT_NE((dmGameObject::HInstance)0, temporary);
-        dmGameObject::Delete(m_Collection, temporary, false);
-        ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+        for (uint32_t i = 0; i < 2 * m_GameSystem->m_SpriteContext.m_MaxSpriteCount; ++i)
+        {
+            dmGameObject::HInstance temporary = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", 4);
+            ASSERT_NE((dmGameObject::HInstance)0, temporary);
+            dmGameObject::Delete(m_Collection, temporary, false);
+            ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+        }
+
+        uint32_t capacity;
+        const void* storage = dmGameSystem::GetSpriteOrderScratch(world, &capacity);
+        ASSERT_NE((const void*)0, storage);
+        ASSERT_EQ(2u, capacity);
+        if (pass)
+        {
+            ASSERT_EQ(scratch, storage);
+        }
+
+        scratch = storage;
     }
 
     ASSERT_TRUE(Capture());
@@ -1057,19 +1073,25 @@ class LargeSpriteTest : public SpriteTest
     }
 
     template <typename Index>
-    void DrawAndCheckIndices(uint32_t quads, uint32_t last_quad_start)
+    void DrawAndCheckIndices(uint32_t quads, uint32_t slice9_count, uint32_t last_quad_start)
     {
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
         DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_BACK_TO_FRONT);
-        ASSERT_EQ(quads, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+        ASSERT_EQ(quads + slice9_count, dmRender::TestGetSortedRenderListCount(m_RenderContext));
 
         dmRender::HBufferedRenderBuffer vertices, indices;
         dmGameSystem::GetSpriteRenderBuffers(GetSpriteRenderState(m_RenderContext), &vertices, &indices);
         dmGraphics::HIndexBuffer ib = dmRender::TestGetBufferedBuffer(indices, 0);
-        ASSERT_EQ(quads * 6 * sizeof(Index), dmGraphics::GetIndexBufferSize(ib));
-        Index index;
-        memcpy(&index, dmGraphics::TestGetIndexBufferData(ib) + (quads - 1) * 6 * sizeof(Index), sizeof(index));
-        ASSERT_EQ(last_quad_start, index);
+        uint32_t index_count = quads * 6 + slice9_count * dmGameSystem::SLICE9_INDEX_COUNT;
+        ASSERT_EQ(index_count * sizeof(Index), dmGraphics::GetIndexBufferSize(ib));
+
+        const uint32_t offsets[] = { 0, 3, 2, 0, 2, 1 };
+        Index last_quad[6];
+        memcpy(last_quad, dmGraphics::TestGetIndexBufferData(ib) + (index_count - 6) * sizeof(Index), sizeof(last_quad));
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(offsets); ++i)
+        {
+            ASSERT_EQ(last_quad_start + offsets[i], last_quad[i]);
+        }
     }
 
 };
@@ -1088,13 +1110,13 @@ TEST_F(LargeSpriteTest, MixedVertexStridesAfterResize)
     }
 
     SetEnabled(2, 6, false);
-    DrawAndCheckIndices<uint32_t>(16385, 65536);
+    DrawAndCheckIndices<uint32_t>(16385, 0, 65536);
 
     // Six wide quads occupy 576 bytes. The next 20-byte vertex starts at
     // byte 580 (index 29), even though only 24 vertices have been written.
     SetEnabled(2, 6, true);
     SetEnabled(count - 6, 7, false);
-    DrawAndCheckIndices<uint32_t>(16384, 65537);
+    DrawAndCheckIndices<uint32_t>(16384, 0, 65537);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
@@ -1103,17 +1125,73 @@ TEST_F(LargeSpriteTest, MixedVertexStridesAfterResize)
 TEST_F(LargeSpriteTest, MixedVertexStridesWithoutGrowth)
 {
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
-    const uint32_t quads = 16384;
+    const uint32_t quads = 16383;
     for (uint32_t id = 1; id <= quads; ++id)
     {
         ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", id, 0, Point3(0, 0, 1), Quat::identity(), Vector3(1)));
     }
 
-    DrawAndCheckIndices<uint16_t>(quads, 65532);
+    DrawAndCheckIndices<uint16_t>(quads, 0, 65528);
 
     SetEnabled(quads, 1, false);
     ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/attribute_stride.goc", quads + 1));
-    DrawAndCheckIndices<uint32_t>(quads, (65532 * 24 + 19) / 20);
+    DrawAndCheckIndices<uint32_t>(quads, 0, (65528 * 24 + 19) / 20);
+
+    // Reuse the larger allocation but upload only 16 bits per index again.
+    SetEnabled(quads + 1, 1, false);
+    SetEnabled(quads, 1, true);
+    DrawAndCheckIndices<uint16_t>(quads, 0, 65528);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// The last quad references vertex 65535. WebGL 2 treats that value as a
+// restart marker in a 16-bit index buffer, even after a vertex buffer resize.
+TEST_F(LargeSpriteTest, PrimitiveRestartAfterResize)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    for (uint32_t id = 1; id <= 19660; ++id)
+    {
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/attribute_stride.goc", id));
+    }
+
+    DrawAndCheckIndices<uint32_t>(19660, 0, 78636);
+    dmGameObject::DeleteAll(m_Collection);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    // Two 16-vertex slices and 16,376 quads grow the vertex data by 64 bytes.
+    for (uint32_t id = 1; id <= 16378; ++id)
+    {
+        const char* path = id <= 2 ? "/sprite/sprite_slice9.goc" : "/sprite/valid_sprite.goc";
+        Point3 position(0, 0, id <= 2 ? 1 : 0);
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, path, id, 0, position, Quat::identity(), Vector3(1)));
+    }
+
+    DrawAndCheckIndices<uint32_t>(16376, 2, 65532);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// A single wide sprite can only change the stride twice, regardless of sort
+// order. It must not force a 32-bit upload for thousands of narrow quads.
+TEST_F(LargeSpriteTest, SingleWideSpriteKeeps16BitIndices)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const char* path = "/sprite/attribute_stride_mat4.materialc";
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&material));
+    dmGameObject::HInstance wide = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", 1, 0, Point3(0, 0, 1), Quat::identity(), Vector3(1));
+    ASSERT_NE((dmGameObject::HInstance)0, wide);
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(wide, dmHashString64("sprite"), dmHashString64("material"), dmHashString64(path)));
+    dmResource::Release(m_Factory, material);
+
+    for (uint32_t id = 2; id <= 10000; ++id)
+    {
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/attribute_stride.goc", id));
+    }
+
+    // The wide quad occupies 16 slots at the narrower stride.
+    DrawAndCheckIndices<uint16_t>(10000, 0, 40008);
+    SetEnabled(1, 1, false);
+    DrawAndCheckIndices<uint16_t>(9999, 0, 39992);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 

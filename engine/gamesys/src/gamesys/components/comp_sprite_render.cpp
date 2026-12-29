@@ -68,11 +68,12 @@ namespace dmGameSystem
         uint8_t*                                 m_VertexBufferWritePtr;
         uint8_t*                                 m_IndexBufferData;
         uint8_t*                                 m_IndexBufferWritePtr;
+        size_t                                   m_IndexMemorySize;
         dmRender::HRenderItemDispatch            m_RenderDispatch;
         uint32_t                                 m_RenderObjectsInUse;
         uint32_t                                 m_VertexMemorySize;
         uint32_t                                 m_VertexCount;
-        uint32_t                                 m_IndexCount;
+        uint32_t                                 m_MaxVertices16Bit;
         uint32_t                                 m_DispatchCount;
         uint8_t                                  m_Is16BitIndex : 1;
     };
@@ -101,6 +102,7 @@ namespace dmGameSystem
         uint32_t                     m_VertexBytes;
         uint32_t                     m_MinVertexStride;
         uint32_t                     m_MaxVertexStride;
+        uint32_t                     m_MinStrideCount;
         uint32_t                     m_IndexCount;
     };
 
@@ -128,31 +130,6 @@ namespace dmGameSystem
     static AnimationData* GetSpriteAnimation(SpriteRenderState* state, uint32_t index)
     {
         return &state->m_Animations[state->m_Items[index].m_AnimationIndex];
-    }
-
-    static void ResizeSpriteBuffers(SpriteDrawBuffers* renderer, dmRender::HRenderContext render_context)
-    {
-        if (renderer->m_VertexBuffer)
-        {
-            dmRender::DeleteBufferedRenderBuffer(render_context, renderer->m_VertexBuffer);
-            renderer->m_VertexBuffer = 0;
-        }
-
-        renderer->m_VertexBuffer     = dmRender::NewBufferedRenderBuffer(render_context, dmRender::RENDER_BUFFER_TYPE_VERTEX_BUFFER);
-        uint32_t vertex_memsize          = renderer->m_VertexMemorySize;
-        renderer->m_VertexBufferData = (uint8_t*) realloc(renderer->m_VertexBufferData, vertex_memsize);
-
-        size_t index_data_type_size = renderer->m_Is16BitIndex ? sizeof(uint16_t) : sizeof(uint32_t);
-        size_t indices_memsize = renderer->m_IndexCount * index_data_type_size;
-        renderer->m_IndexBufferData = (uint8_t*)realloc(renderer->m_IndexBufferData, indices_memsize);
-
-        if (renderer->m_IndexBuffer)
-        {
-            dmRender::DeleteBufferedRenderBuffer(render_context, renderer->m_IndexBuffer);
-            renderer->m_IndexBuffer = 0;
-        }
-
-        renderer->m_IndexBuffer    = dmRender::NewBufferedRenderBuffer(render_context, dmRender::RENDER_BUFFER_TYPE_INDEX_BUFFER);
     }
 
     static void DeleteSpriteBuffers(dmRender::HRenderContext context, SpriteDrawBuffers* renderer)
@@ -1371,7 +1348,17 @@ namespace dmGameSystem
         }
 
         uint32_t stride = dmGraphics::GetVertexDeclarationStride(dmRender::GetVertexDeclaration(material));
-        state->m_MinVertexStride = dmMath::Min(state->m_MinVertexStride, stride);
+        if (stride < state->m_MinVertexStride)
+        {
+            state->m_MinVertexStride = stride;
+            state->m_MinStrideCount = 0;
+        }
+
+        if (stride == state->m_MinVertexStride)
+        {
+            state->m_MinStrideCount += input->m_Count;
+        }
+
         state->m_MaxVertexStride = dmMath::Max(state->m_MaxVertexStride, stride);
         state->m_VertexBytes += input->m_Count * vertices * stride;
         state->m_IndexCount += input->m_Count * indices;
@@ -1382,16 +1369,19 @@ namespace dmGameSystem
     {
         // A single stride needs no padding. A pass material override also
         // gives every batch the same stride.
-        const uint32_t vertex_limit = 1u << 16;
+        const uint32_t vertex_limit = state->m_Buffers->m_MaxVertices16Bit;
         if (state->m_MinVertexStride >= state->m_MaxVertexStride)
         {
             return state->m_Buffers->m_VertexCount <= vertex_limit;
         }
 
-        // PrepareVertexBuffer indexes from byte zero in units of each batch's
-        // stride. Allow for alignment before every possible batch after the
-        // first, then check the full byte range using the smallest stride.
-        uint64_t max_padding = (uint64_t)(state->m_ActiveCount - 1) * (state->m_MaxVertexStride - 1);
+        // Only a stride change can add padding. Each change touches at least
+        // one wider sprite, which can have at most two neighbours in any sort order.
+        uint32_t wider_sprites = state->m_ActiveCount - state->m_MinStrideCount;
+        uint32_t max_changes = dmMath::Min(state->m_ActiveCount - 1, 2 * wider_sprites);
+        uint64_t max_padding = (uint64_t)max_changes * (state->m_MaxVertexStride - 1);
+
+        // PrepareVertexBuffer indexes from byte zero in units of the batch stride.
         return state->m_VertexBytes + max_padding <= (uint64_t)vertex_limit * state->m_MinVertexStride;
     }
 
@@ -1414,6 +1404,14 @@ namespace dmGameSystem
 
             state->m_Buffers = new SpriteDrawBuffers();
             state->m_Buffers->m_RenderDispatch = dispatch;
+            state->m_Buffers->m_VertexBuffer = dmRender::NewBufferedRenderBuffer(context, dmRender::RENDER_BUFFER_TYPE_VERTEX_BUFFER);
+            state->m_Buffers->m_IndexBuffer = dmRender::NewBufferedRenderBuffer(context, dmRender::RENDER_BUFFER_TYPE_INDEX_BUFFER);
+
+            // WebGL 2 reserves 0xffff for primitive restart. Keep that index
+            // available only on devices that cannot switch to 32-bit indices.
+            dmGraphics::HContext graphics = dmRender::GetGraphicsContext(context);
+            bool supports_32_bit = dmGraphics::IsIndexBufferFormatSupported(graphics, dmGraphics::INDEXBUFFER_FORMAT_32);
+            state->m_Buffers->m_MaxVertices16Bit = supports_32_bit ? UINT16_MAX : UINT16_MAX + 1;
         }
 
         // A shorter capture must not draw leftover items from the previous frame.
@@ -1475,14 +1473,20 @@ namespace dmGameSystem
             }
         }
 
-        bool use_16_bit = CanUse16BitIndices(state);
-        if (state->m_VertexBytes > renderer->m_VertexMemorySize || state->m_IndexCount > renderer->m_IndexCount ||
-            (renderer->m_Is16BitIndex && !use_16_bit))
+        // Choose the width for this frame independently of the storage retained
+        // from previous frames. A smaller upload can reuse a larger allocation.
+        renderer->m_Is16BitIndex = CanUse16BitIndices(state);
+        size_t index_bytes = state->m_IndexCount * (renderer->m_Is16BitIndex ? sizeof(uint16_t) : sizeof(uint32_t));
+        if (index_bytes > renderer->m_IndexMemorySize)
         {
-            renderer->m_Is16BitIndex = use_16_bit;
-            renderer->m_VertexMemorySize = dmMath::Max(state->m_VertexBytes, renderer->m_VertexMemorySize);
-            renderer->m_IndexCount = dmMath::Max(state->m_IndexCount, renderer->m_IndexCount);
-            ResizeSpriteBuffers(renderer, context);
+            renderer->m_IndexBufferData = (uint8_t*)realloc(renderer->m_IndexBufferData, index_bytes);
+            renderer->m_IndexMemorySize = index_bytes;
+        }
+
+        if (state->m_VertexBytes > renderer->m_VertexMemorySize)
+        {
+            renderer->m_VertexBufferData = (uint8_t*)realloc(renderer->m_VertexBufferData, state->m_VertexBytes);
+            renderer->m_VertexMemorySize = state->m_VertexBytes;
         }
 
         dmRender::SubmitRenderListDispatchWithOrder(context, renderer->m_RenderDispatch, frame.m_ReservedDispatch, true);

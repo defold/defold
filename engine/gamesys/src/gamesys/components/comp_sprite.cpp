@@ -15,6 +15,7 @@
 #include "comp_sprite.h"
 #include "comp_sprite_render.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include <dlib/array.h>
@@ -112,6 +113,7 @@ namespace dmGameSystem
     struct SpriteWorld
     {
         dmObjectPool<SpriteComponent> m_Components;
+        dmArray<SpriteComponent*>     m_OrderScratch;
         DynamicAttributePool          m_DynamicVertexAttributePool;
         uint32_t                      m_NextRenderOrder;
         uint8_t                       m_Subpixels : 1;
@@ -579,28 +581,33 @@ namespace dmGameSystem
             component->m_Rotation.getZ() == 0 && component->m_Rotation.getW() == 1;
     }
 
-    // Close gaps left by deleted sprites without moving components or changing
-    // their relative order. Previously captured frames have their own copies.
+    static int CompareSpriteRenderOrder(const void* lhs, const void* rhs)
+    {
+        uint32_t a = (*(SpriteComponent* const*)lhs)->m_RenderOrder;
+        uint32_t b = (*(SpriteComponent* const*)rhs)->m_RenderOrder;
+        return (a > b) - (a < b);
+    }
+
+    // The pool can move sprites on deletion. Sort pointers to the survivors
+    // by their old order so gaps cost no space and the pool stays untouched.
     static void CompactSpriteOrder(SpriteWorld* world)
     {
         dmArray<SpriteComponent>& components = world->m_Components.GetRawObjects();
-        uint32_t count = world->m_NextRenderOrder;
-        SpriteComponent** ordered = new SpriteComponent*[count]();
+        dmArray<SpriteComponent*>& ordered = world->m_OrderScratch;
+        ordered.EnsureSize(components.Size());
         for (uint32_t i = 0; i < components.Size(); ++i)
         {
-            ordered[components[i].m_RenderOrder] = &components[i];
+            ordered[i] = &components[i];
         }
 
-        world->m_NextRenderOrder = 0;
-        for (uint32_t i = 0; i < count; ++i)
+        qsort(ordered.Begin(), ordered.Size(), sizeof(SpriteComponent*), CompareSpriteRenderOrder);
+        for (uint32_t i = 0; i < ordered.Size(); ++i)
         {
-            if (ordered[i])
-            {
-                ordered[i]->m_RenderOrder = world->m_NextRenderOrder++;
-            }
+            ordered[i]->m_RenderOrder = i;
         }
 
-        delete[] ordered;
+        world->m_NextRenderOrder = ordered.Size();
+        ordered.SetSize(0);
     }
 
     dmGameObject::CreateResult CompSpriteCreate(const dmGameObject::ComponentCreateParams& params)
@@ -1687,6 +1694,13 @@ namespace dmGameSystem
     }
 
     // For tests
+    const void* GetSpriteOrderScratch(void* sprite_world, uint32_t* capacity)
+    {
+        SpriteWorld* world = (SpriteWorld*)sprite_world;
+        *capacity = world->m_OrderScratch.Capacity();
+        return world->m_OrderScratch.Begin();
+    }
+
     void GetSpriteWorldDynamicAttributePool(void* sprite_world, DynamicAttributePool** pool_out)
     {
         *pool_out = &((SpriteWorld*) sprite_world)->m_DynamicVertexAttributePool;
