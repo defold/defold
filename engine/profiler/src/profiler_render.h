@@ -59,6 +59,7 @@ namespace dmProfileRender
         ProfilePropertyValue        m_Value;
         ProfilePropertyType         m_Type;
         uint8_t                     m_Indent; // The stack depth
+        bool                        m_IsMemory;
     };
 
     struct ProfilerThread
@@ -76,16 +77,19 @@ namespace dmProfileRender
     {
         dmArray<ProfilerThread*>    m_Threads;
         dmArray<ProfilerProperty>   m_Properties;
-        uint64_t                    m_Time;           // The time of the last update for this frame
+        uint64_t                    m_Time;           // The time of the last sample update for this frame
+        float                       m_FPS;            // Measured frame rate when this frame was captured
 
         ProfilerFrame();
     };
 
 
-    HRenderProfile NewRenderProfile(float fps);
-    void UpdateRenderProfile(HRenderProfile render_profile, const ProfilerFrame* frame);
+    HRenderProfile NewRenderProfile(uint32_t update_frequency);
+    void UpdateRenderProfile(HRenderProfile render_profile, const ProfilerFrame* frame, uint64_t frame_start);
     void SetMode(HRenderProfile render_profile, ProfilerMode mode);
     void SetViewMode(HRenderProfile render_profile, ProfilerViewMode view_mode);
+    void SetMemoryVisible(HRenderProfile render_profile, bool visible);
+    void SetPropertiesVisible(HRenderProfile render_profile, bool visible);
     void SetWaitTime(HRenderProfile render_profile, bool include_wait_time);
     void AdjustShownFrame(HRenderProfile render_profile, int distance);
     void ShowRecordedFrame(HRenderProfile render_profile, int frame);
@@ -104,7 +108,7 @@ namespace dmProfileRender
     void DeleteProfilerFrame(ProfilerFrame* frame);
     void PruneProfilerThreads(ProfilerFrame* ctx, uint64_t time);
 
-    void AddProperty(ProfilerFrame* frame, uint32_t name_hash, ProfilePropertyType type, ProfilePropertyValue value, int indent);
+    void AddProperty(ProfilerFrame* frame, uint32_t name_hash, ProfilePropertyType type, ProfilePropertyValue value, int indent, bool memory);
 }
 
 #endif

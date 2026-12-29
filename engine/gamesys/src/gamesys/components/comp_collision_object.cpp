@@ -426,13 +426,13 @@ namespace dmGameSystem
             return;
         }
 
-        const uint32_t message_alignment = 16;
-        const uint32_t aligned_offset = (world->m_MessageData.Size() + message_alignment - 1) & ~(message_alignment - 1);
+        const uint32_t block_size = sizeof(PhysicsMessageBlock);
+        const uint32_t first_block = world->m_MessageData.Size();
+        const uint32_t required_capacity = first_block + (msg_size + block_size - 1) / block_size;
 
-        if (world->m_MessageData.Capacity() < aligned_offset + msg_size)
+        if (world->m_MessageData.Capacity() < required_capacity)
         {
-            const uint32_t required_capacity = aligned_offset + msg_size;
-            const uint32_t grown_capacity = dmMath::Max(2U * 1024U, world->m_MessageData.Capacity() * 2U);
+            const uint32_t grown_capacity = dmMath::Max(2U * 1024U / block_size, world->m_MessageData.Capacity() * 2U);
             world->m_MessageData.SetCapacity(dmMath::Max(required_capacity, grown_capacity));
         }
 
@@ -442,11 +442,11 @@ namespace dmGameSystem
         }
 
         PhysicsMessage msg;
-        msg.m_Offset = aligned_offset;
+        msg.m_Offset = first_block * block_size;
         msg.m_Type   = msg_type;
 
-        world->m_MessageData.SetSize(aligned_offset);
-        world->m_MessageData.PushArray((uint8_t*)data, msg_size);
+        world->m_MessageData.SetSize(required_capacity);
+        memcpy(world->m_MessageData.Begin() + first_block, data, msg_size);
         world->m_MessageInfos.Push(msg);
     }
 
@@ -457,7 +457,7 @@ namespace dmGameSystem
             return;
         }
 
-        RunBatchedEventCallback(world->m_CallbackInfo, world->m_MessageInfos.Size(), world->m_MessageInfos.Begin(), world->m_MessageData.Begin());
+        RunBatchedEventCallback(world->m_CallbackInfo, world->m_MessageInfos.Size(), world->m_MessageInfos.Begin(), (const uint8_t*)world->m_MessageData.Begin());
         world->m_MessageInfos.SetSize(0);
         world->m_MessageData.SetSize(0);
     }

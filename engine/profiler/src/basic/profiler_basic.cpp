@@ -13,7 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include <dmsdk/dlib/configfile.h>
-#include <dmsdk/extension/extension.h>
+#include <extension.hpp>
 #include "../profiler_private.h"
 
 #include "dlib/array.h"
@@ -22,6 +22,7 @@
 #include "dlib/hashtable.h"
 #include "dlib/log.h"
 #include "dlib/math.h"
+#include <dlib/memprofile.h>
 #include "dlib/mutex.h"
 #include "dlib/thread.h"
 #include "dlib/time.h"
@@ -68,11 +69,11 @@ struct Sample
 // Properties are initialized at global scope, so we put them in a preallocated static array
 // to avoid dynamic allocations or other setup issues
 static int32_atomic_t g_PropertyInitialized = 0;
-static const uint32_t g_MaxPropertyCount = 256;
+static uint32_t       g_PropertyCount = 1; // Root
 static uint32_t       g_MaxSampleCount = 4096;
 static const uint32_t g_SamplePageSize = 256;
-static Property       g_Properties[g_MaxPropertyCount];
-static PropertyData   g_PropertyData[g_MaxPropertyCount];
+static Property       g_Properties[PROFILER_MAX_NUM_PROPERTIES];
+static PropertyData   g_PropertyData[PROFILER_MAX_NUM_PROPERTIES];
 
 // At global scope as they can be set before the profiler is started.
 // Changes while profiling must hold g_Lock, like the callback invocations.
@@ -171,6 +172,7 @@ static Sample* AllocateNewSample(ThreadData* td)
     uint32_t page = td->m_SampleCount / g_SamplePageSize;
     if (page == td->m_SamplePages.Size())
     {
+        DM_MEMORY_SCOPE("Profiler/Basic");
         if (td->m_SamplePages.Full())
         {
             td->m_SamplePages.OffsetCapacity(4);
@@ -293,6 +295,7 @@ static uint32_t InternalizeName(const char* original, uint32_t* pname_hash)
 
     if (g_ProfileContext->m_Names.Full())
     {
+        DM_MEMORY_SCOPE("Profiler/Basic");
         uint32_t cap = g_ProfileContext->m_Names.Capacity() + 64;
         g_ProfileContext->m_Names.SetCapacity((cap * 2) / 3, cap);
     }
@@ -303,6 +306,7 @@ static uint32_t InternalizeName(const char* original, uint32_t* pname_hash)
         return name_hash;
     }
 
+    DM_MEMORY_SCOPE("Profiler/Basic");
     ProfileName name;
     name.m_Name = strdup(original);
     // Scope IDs may contain the low bits of a cached 64-bit hash.
@@ -339,7 +343,7 @@ static void PropertyInitialize()
 
 static void ResetProperties(ProfileContext* ctx)
 {
-    for (uint32_t i = 0; i < g_MaxPropertyCount; ++i)
+    for (uint32_t i = 0; i < g_PropertyCount; ++i)
     {
         Property* prop = &g_Properties[i];
         PropertyData* data = &g_PropertyData[i];
@@ -417,6 +421,7 @@ static ThreadData* GetOrCreateThreadData(ProfileContext* ctx, int32_t thread_id)
     if (pdata)
         return *pdata;
 
+    DM_MEMORY_SCOPE("Profiler/Basic");
     ThreadData* td = new ThreadData(thread_id);
 
     if (ctx->m_ThreadData.Full())
@@ -434,6 +439,7 @@ static void IndexChild(ChildIndex* index, Sample* sample)
 {
     if (index->Full())
     {
+        DM_MEMORY_SCOPE("Profiler/Basic");
         uint32_t cap = index->Capacity();
         index->SetCapacity(cap ? cap * 2 : 32);
     }
@@ -496,6 +502,7 @@ static Sample* AllocateSample(ThreadData* td, uint32_t name_hash)
             {
                 if (!td->m_ChildIndex)
                 {
+                    DM_MEMORY_SCOPE("Profiler/Basic");
                     td->m_ChildIndex = new ChildIndex;
                 }
 
@@ -739,6 +746,7 @@ static ProfileResult ThreadExited(void* ctx)
 static void* CreateListener()
 {
     assert(!IsProfileInitialized());
+    DM_MEMORY_SCOPE("Profiler/Basic");
     g_ProfileContext = new ProfileContext;
 
     dmAtomicIncrement32(&g_ProfileInitialized);
@@ -889,8 +897,12 @@ static ProfileResult ScopeEnd(void* ctx, const char* name, uint64_t name_hash)
 static Property* AllocateProperty(ProfileIdx idx)
 {
     DM_MUTEX_SCOPED_LOCK(g_Lock);
-    if (idx >= g_MaxPropertyCount)
+    if (idx >= PROFILER_MAX_NUM_PROPERTIES)
+    {
         return 0;
+    }
+
+    g_PropertyCount = dmMath::Max(g_PropertyCount, (uint32_t)idx + 1);
     return &g_Properties[idx];
 }
 
@@ -904,11 +916,7 @@ static Property* GetPropertyFromIdx(ProfileIdx idx)
 
 static PropertyData* GetPropertyDataFromIdx(ProfileIdx idx)
 {
-    if (!IsValidIndex(idx))
-        return 0;
-    if (idx >= g_MaxPropertyCount)
-        return 0;
-    return &g_PropertyData[idx];
+    return idx < PROFILER_MAX_NUM_PROPERTIES ? &g_PropertyData[idx] : 0;
 }
 
 #define ALLOC_PROP_AND_CHECK() \
@@ -936,12 +944,21 @@ static void SetupProperty(Property* prop, ProfileIdx idx, const char* name, cons
     prop->m_Sibling = PROFILE_PROPERTY_INVALID_IDX;
     prop->m_Parent = parentidx;
 
-    // TODO: append them last so that they'll render in the same order they were registered
     Property* parent = GetPropertyFromIdx(prop->m_Parent);
     if (parent)
     {
-        prop->m_Sibling = parent->m_FirstChild;
-        parent->m_FirstChild = idx;
+        // Basic prepends siblings. Append the Debug root once so later scopes stay ahead of it.
+        ProfileIdx* link = &parent->m_FirstChild;
+        if (strcmp(name, "Debug") == 0 && strcmp(parent->m_Name, "rmtp_Tracked") == 0)
+        {
+            while (*link != PROFILE_PROPERTY_INVALID_IDX)
+            {
+                link = &GetPropertyFromIdx(*link)->m_Sibling;
+            }
+        }
+
+        prop->m_Sibling = *link;
+        *link = idx;
     }
     if (prop->m_Parent == 0)
     {
@@ -954,6 +971,7 @@ static void ProfileCreatePropertyGroup(void* ctx, const char* name, const char* 
     ALLOC_PROP_AND_CHECK();
     SetupProperty(prop, idx, name, desc, 0, parent);
     prop->m_Type = PROFILE_PROPERTY_TYPE_GROUP;
+    g_PropertyData[idx].m_Used = 1;
 }
 
 static void ProfileCreatePropertyBool(void* ctx, const char* name, const char* desc, int value, uint32_t flags, ProfileIdx idx, ProfileIdx parent)
@@ -1028,12 +1046,25 @@ static void ProfilePropertySetS32(void* ctx, ProfileIdx idx, int32_t v)
     data->m_Used = 1;
 }
 
+static void SetPropertyU32Batch(void*, const ProfilePropertyU32* properties, uint32_t count)
+{
+    CHECK_INITIALIZED();
+    DM_MUTEX_SCOPED_LOCK(g_Lock);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        PropertyData* data = GetPropertyDataFromIdx(properties[i].m_Idx);
+        if (data)
+        {
+            data->m_Value.m_U32 = properties[i].m_Value;
+            data->m_Used = 1;
+        }
+    }
+}
+
 static void ProfilePropertySetU32(void* ctx, ProfileIdx idx, uint32_t v)
 {
-    (void)ctx;
-    GET_PROPDATA_AND_CHECK(idx);
-    data->m_Value.m_U32 = v;
-    data->m_Used = 1;
+    const ProfilePropertyU32 property = { idx, v };
+    SetPropertyU32Batch(ctx, &property, 1);
 }
 
 static void ProfilePropertySetF32(void* ctx, ProfileIdx idx, float v)
@@ -1178,7 +1209,7 @@ static dmExtension::Result ProfilerBasic_AppInitialize(dmExtension::AppParams* p
 
     if (!IsProfileInitialized())
     {
-        ProfileRegisterProfiler(g_ProfilerName, &g_Listener);
+        ProfileRegisterProfiler(g_ProfilerName, &g_Listener, SetPropertyU32Batch);
     }
     return dmExtension::RESULT_OK;
 }
@@ -1199,4 +1230,4 @@ static dmExtension::Result RegisterExtension(dmExtension::HExtension extension)
     return dmExtension::RESULT_OK;
 }
 
-DM_DECLARE_EXTENSION(ProfilerBasic, RegisterExtension, 0);
+DM_DECLARE_SCOPED_EXTENSION(ProfilerBasic, RegisterExtension, 0, "Profiler/Basic");

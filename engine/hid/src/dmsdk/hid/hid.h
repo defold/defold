@@ -23,12 +23,25 @@
 #undef MAX_TOUCH_COUNT
 #endif
 
-/*# Hid API documentation
- * Used to add input to the engine
+/*# HID API documentation
+ * Read and set input device state from native extensions.
+ *
+ * Virtual keyboards, mice and gamepads have their own input state. They connect
+ * immediately and retain their state across platform polls. Use the same setters
+ * as for native devices. Virtual devices are separate from native device slots
+ * and do not automatically generate input actions.
+ *
+ * The HID context owns its virtual devices. Each handle remains valid until
+ * the device or its context is deleted. Enumerate each device type from index
+ * zero until the first invalid handle. Removing a device can change indices.
+ *
+ * Virtual devices copy their UTF-8 names at creation. Names may be shared and
+ * are truncated at a character boundary to fit in dmHID::MAX_DEVICE_NAME_LENGTH
+ * bytes including the terminating zero. Use handles to identify devices.
  *
  * @document
  * @name Hid
- * @namespace dmHid
+ * @namespace dmHID
  * @language C++
  */
 
@@ -114,7 +127,7 @@ namespace dmHID
      */
     const HTouchDevice INVALID_TOUCH_DEVICE_HANDLE = 0;
 
-    /*# Maximum number of gamepads supported
+    /*# Maximum number of native gamepads supported
      * @constant
      * @name dmHID::MAX_GAMEPAD_COUNT [type: uint32_t]
      */
@@ -139,12 +152,12 @@ namespace dmHID
      * @name dmHID::MAX_TOUCH_COUNT [type: uint32_t]
      */
     const static uint32_t MAX_TOUCH_COUNT = HID_NATIVE_MAX_TOUCH_COUNT;
-    /*# Maximum number of keyboards supported
+    /*# Maximum number of native keyboards supported
      * @constant
      * @name dmHID::MAX_KEYBOARD_COUNT [type: uint32_t]
      */
     const static uint32_t MAX_KEYBOARD_COUNT = HID_NATIVE_MAX_KEYBOARD_COUNT;
-    /*# Maximum number of mice supported
+    /*# Maximum number of native mice supported
      * @constant
      * @name dmHID::MAX_MOUSE_COUNT [type: uint32_t]
      */
@@ -164,11 +177,16 @@ namespace dmHID
      * @name dmHID::MAX_GAMEPAD_GUID_LENGTH
      */
     const uint8_t MAX_GAMEPAD_GUID_LENGTH = 32;
-    /*# max number of characters for a guid
+    /*# Device name buffer size in bytes including the terminating zero.
      * @constant
-     * @name dmHID::MAX_GAMEPAD_GUID_LENGTH
+     * @name dmHID::MAX_DEVICE_NAME_LENGTH
      */
-    const uint8_t MAX_GAMEPAD_NAME_LENGTH = 128;
+    const uint8_t MAX_DEVICE_NAME_LENGTH = 128;
+    /*# Gamepad name buffer size in bytes including the terminating zero.
+     * @constant
+     * @name dmHID::MAX_GAMEPAD_NAME_LENGTH
+     */
+    const uint8_t MAX_GAMEPAD_NAME_LENGTH = MAX_DEVICE_NAME_LENGTH;
 
     /*# touch phase enumeration
      * @note By convention the enumeration corresponds to the iOS values
@@ -635,6 +653,81 @@ namespace dmHID
      */
     HGamepad GetGamepad(HContext context, uint8_t index);
 
+    /*# Creates a virtual keyboard.
+     * Use `dmHID::SetKey` to press or release keys on this keyboard.
+     * @name NewVirtualKeyboard
+     * @param context [type: dmHID::HContext] owning HID context
+     * @param name [type: const char*] device name. Pass 0 or an empty string for "Virtual Keyboard".
+     * @return keyboard [type: dmHID::HKeyboard] virtual keyboard handle
+     */
+    HKeyboard NewVirtualKeyboard(HContext context, const char* name);
+
+    /*# Creates a virtual mouse with its own cursor, buttons and wheel.
+     * @name NewVirtualMouse
+     * @param context [type: dmHID::HContext] owning HID context
+     * @param name [type: const char*] device name. Pass 0 or an empty string for "Virtual Mouse".
+     * @return mouse [type: dmHID::HMouse] virtual mouse handle
+     */
+    HMouse NewVirtualMouse(HContext context, const char* name);
+
+    /*# Creates a virtual gamepad with raw buttons, axes and hats.
+     * The first packet reports a connection. Virtual gamepads have no hardware
+     * GUID, platform user or driver mapping and do not trigger native connection callbacks.
+     * @name NewVirtualGamepad
+     * @param context [type: dmHID::HContext] owning HID context
+     * @param name [type: const char*] device name. Pass 0 or an empty string for "Virtual Gamepad".
+     * @return gamepad [type: dmHID::HGamepad] virtual gamepad handle
+     */
+    HGamepad NewVirtualGamepad(HContext context, const char* name);
+
+    /*# Gets a virtual keyboard by index.
+     * @name GetVirtualKeyboard
+     * @param context [type: dmHID::HContext] owning HID context
+     * @param index [type: uint32_t] zero-based virtual keyboard index
+     * @return keyboard [type: dmHID::HKeyboard] keyboard handle or dmHID::INVALID_KEYBOARD_HANDLE
+     */
+    HKeyboard GetVirtualKeyboard(HContext context, uint32_t index);
+
+    /*# Gets a virtual mouse by index.
+     * @name GetVirtualMouse
+     * @param context [type: dmHID::HContext] owning HID context
+     * @param index [type: uint32_t] zero-based virtual mouse index
+     * @return mouse [type: dmHID::HMouse] mouse handle or dmHID::INVALID_MOUSE_HANDLE
+     */
+    HMouse GetVirtualMouse(HContext context, uint32_t index);
+
+    /*# Gets a virtual gamepad by index.
+     * @name GetVirtualGamepad
+     * @param context [type: dmHID::HContext] owning HID context
+     * @param index [type: uint32_t] zero-based virtual gamepad index
+     * @return gamepad [type: dmHID::HGamepad] gamepad handle or dmHID::INVALID_GAMEPAD_HANDLE
+     */
+    HGamepad GetVirtualGamepad(HContext context, uint32_t index);
+
+    /*# Deletes a virtual keyboard and invalidates its handle.
+     * @name DeleteVirtualKeyboard
+     * @param context [type: dmHID::HContext] owning HID context
+     * @param keyboard [type: dmHID::HKeyboard] virtual keyboard handle
+     * @return deleted [type: bool] true if the context owned and deleted the virtual keyboard
+     */
+    bool DeleteVirtualKeyboard(HContext context, HKeyboard keyboard);
+
+    /*# Deletes a virtual mouse and invalidates its handle.
+     * @name DeleteVirtualMouse
+     * @param context [type: dmHID::HContext] owning HID context
+     * @param mouse [type: dmHID::HMouse] virtual mouse handle
+     * @return deleted [type: bool] true if the context owned and deleted the virtual mouse
+     */
+    bool DeleteVirtualMouse(HContext context, HMouse mouse);
+
+    /*# Deletes a virtual gamepad and invalidates its handle.
+     * @name DeleteVirtualGamepad
+     * @param context [type: dmHID::HContext] owning HID context
+     * @param gamepad [type: dmHID::HGamepad] virtual gamepad handle
+     * @return deleted [type: bool] true if the context owned and deleted the virtual gamepad
+     */
+    bool DeleteVirtualGamepad(HContext context, HGamepad gamepad);
+
     /*# gets a gamepad device handle
      *
      * @name GetGamePad
@@ -645,8 +738,24 @@ namespace dmHID
      */
     bool GetGamepadUserId(HContext context, HGamepad gamepad, uint32_t* out);
 
+    /*# Gets the name of a virtual keyboard or an empty string for a native keyboard.
+     * @name GetKeyboardDeviceName
+     * @param context [type: dmHID::HContext] owning HID context
+     * @param keyboard [type: dmHID::HKeyboard] keyboard handle
+     * @param device_name [type: char*] output buffer of size dmHID::MAX_DEVICE_NAME_LENGTH
+     */
+    void GetKeyboardDeviceName(HContext context, HKeyboard keyboard, char device_name[MAX_DEVICE_NAME_LENGTH]);
+
+    /*# Gets the name of a virtual mouse or an empty string for a native mouse.
+     * @name GetMouseDeviceName
+     * @param context [type: dmHID::HContext] owning HID context
+     * @param mouse [type: dmHID::HMouse] mouse handle
+     * @param device_name [type: char*] output buffer of size dmHID::MAX_DEVICE_NAME_LENGTH
+     */
+    void GetMouseDeviceName(HContext context, HMouse mouse, char device_name[MAX_DEVICE_NAME_LENGTH]);
+
     /*#
-     * Retrieves the platform-specific device name of a given gamepad.
+     * Gets the name of a virtual gamepad or the platform-specific name of a native gamepad.
      *
      * @name GetGamepadDeviceName
      * @param context [type: dmHID::HContext] context in which to find the gamepad
@@ -701,6 +810,14 @@ namespace dmHID
      */
     void SetGamepadAxis(HGamepad gamepad, uint32_t axis, float value);
 
+    /*# Sets the direction of a gamepad hat.
+     * @name SetGamepadHat
+     * @param gamepad [type: dmHID::HGamepad] gamepad handle
+     * @param hat [type: uint32_t] hat index in the range [0, dmHID::MAX_GAMEPAD_HAT_COUNT)
+     * @param value [type: uint8_t] direction bitmask (up 1, right 2, down 4, left 8). Use 0 for centered.
+     */
+    void SetGamepadHat(HGamepad gamepad, uint32_t hat, uint8_t value);
+
     /*# Sets the state of a mouse button.
      * @name SetMouseButton
      * @param mouse [type: dmHID::HMouse] device handle
@@ -744,9 +861,25 @@ namespace dmHID
      */
     bool GetMouseButton(MousePacket* packet, MouseButton button);
 
+    /*# Copies the current key state of a native or virtual keyboard.
+     * @name GetKeyboardPacket
+     * @param keyboard [type: dmHID::HKeyboard] keyboard handle
+     * @param out_packet [type: dmHID::KeyboardPacket*] output packet, unchanged on failure
+     * @return success [type: bool] true if the keyboard is connected and the packet was copied
+     */
+    bool GetKeyboardPacket(HKeyboard keyboard, KeyboardPacket* out_packet);
+
+    /*# Checks whether a key was down when the keyboard packet was captured.
+     * @name GetKey
+     * @param packet [type: dmHID::KeyboardPacket*] packet from `dmHID::GetKeyboardPacket`
+     * @param key [type: dmHID::Key] key to check
+     * @return down [type: bool] true if the key was down
+     */
+    bool GetKey(KeyboardPacket* packet, Key key);
+
     /*# Sets the state of a key.
      * @name SetKey
-     * @param keyboard [type: dmHID::HKeyboard] context handle
+     * @param keyboard [type: dmHID::HKeyboard] keyboard handle
      * @param key [type: dmHID::Key] The requested key
      * @param value [type: bool] Key state
      */

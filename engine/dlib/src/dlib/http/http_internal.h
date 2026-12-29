@@ -21,10 +21,14 @@
 
 #ifdef __cplusplus
 #include <dlib/array.h>
+#include <dlib/mutex.h>
 
 namespace dmHttpService
 {
     bool AppendResponseBuffer(dmArray<char>& buffer, const void* data, uint32_t data_size, int32_t content_length = -1);
+    // Hold this mutex across the last IsStopping check and the message post.
+    dmMutex::HMutex GetRequestMutex(HttpService* service);
+    bool            IsStopping(HttpService* service);
 }
 
 extern "C"
@@ -33,6 +37,8 @@ extern "C"
 
     HttpResult HttpNewServiceInternal(uint32_t max_concurrent_requests, HttpService** service);
     HttpResult HttpNewServiceWithCacheInternal(uint32_t max_concurrent_requests, void* http_cache, HttpService** service);
+    // Cancel transfers and stop accepting work before engine teardown closes the connections.
+    void       HttpStopServiceInternal(HttpService* service);
     void       HttpDeleteServiceInternal(HttpService* service);
 
 #ifdef __cplusplus

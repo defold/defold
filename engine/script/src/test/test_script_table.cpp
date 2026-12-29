@@ -1906,8 +1906,8 @@ TEST_F(LuaTableTest, Stress)
             }
 
             // Add eight to ensure there is room for the header too.
-            char* buf;
-            dmMemory::AlignedMalloc((void**)&buf, 16, 8 + buf_size + 4); // add 4 extra at end for GUARD BYTES
+            char* buf = (char*)AlignedAlloc(16, 8 + buf_size + 4); // add 4 extra at end for GUARD BYTES
+            ASSERT_TRUE(buf != 0);
             buf[8 + buf_size + 0] = 0xBA;
             buf[8 + buf_size + 1] = 0xAD;
             buf[8 + buf_size + 2] = 0xF0;
@@ -1940,7 +1940,7 @@ TEST_F(LuaTableTest, Stress)
             ASSERT_EQ(d, rd);
 
             lua_pop(L, 1);
-            dmMemory::AlignedFree(buf);
+            AlignedFree(buf);
         }
     }
 }

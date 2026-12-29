@@ -571,9 +571,10 @@ bool J2C_CreateResourceTypeInfo(JNIEnv* env, TypeInfos* types, jobject obj, Reso
     {
         jobject field_object = env->GetObjectField(obj, types->m_ResourceTypeInfoJNI.members);
         if (field_object) {
-            uint32_t tmp_count;
-            ResourceMember* tmp = J2C_CreateResourceMemberArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Members.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Members.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Members.Size();
+            if (count) memset(out->m_Members.Begin(), 0, sizeof(ResourceMember) * count);
+            J2C_CreateResourceMemberArrayInPlace(env, types, (jobjectArray)field_object, out->m_Members.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
@@ -608,54 +609,60 @@ bool J2C_CreateShaderReflection(JNIEnv* env, TypeInfos* types, jobject obj, Shad
     {
         jobject field_object = env->GetObjectField(obj, types->m_ShaderReflectionJNI.inputs);
         if (field_object) {
-            uint32_t tmp_count;
-            ShaderResource* tmp = J2C_CreateShaderResourceArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Inputs.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Inputs.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Inputs.Size();
+            if (count) memset(out->m_Inputs.Begin(), 0, sizeof(ShaderResource) * count);
+            J2C_CreateShaderResourceArrayInPlace(env, types, (jobjectArray)field_object, out->m_Inputs.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_ShaderReflectionJNI.outputs);
         if (field_object) {
-            uint32_t tmp_count;
-            ShaderResource* tmp = J2C_CreateShaderResourceArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Outputs.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Outputs.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Outputs.Size();
+            if (count) memset(out->m_Outputs.Begin(), 0, sizeof(ShaderResource) * count);
+            J2C_CreateShaderResourceArrayInPlace(env, types, (jobjectArray)field_object, out->m_Outputs.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_ShaderReflectionJNI.uniformBuffers);
         if (field_object) {
-            uint32_t tmp_count;
-            ShaderResource* tmp = J2C_CreateShaderResourceArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_UniformBuffers.Set(tmp, tmp_count, tmp_count, false);
+            out->m_UniformBuffers.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_UniformBuffers.Size();
+            if (count) memset(out->m_UniformBuffers.Begin(), 0, sizeof(ShaderResource) * count);
+            J2C_CreateShaderResourceArrayInPlace(env, types, (jobjectArray)field_object, out->m_UniformBuffers.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_ShaderReflectionJNI.storageBuffers);
         if (field_object) {
-            uint32_t tmp_count;
-            ShaderResource* tmp = J2C_CreateShaderResourceArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_StorageBuffers.Set(tmp, tmp_count, tmp_count, false);
+            out->m_StorageBuffers.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_StorageBuffers.Size();
+            if (count) memset(out->m_StorageBuffers.Begin(), 0, sizeof(ShaderResource) * count);
+            J2C_CreateShaderResourceArrayInPlace(env, types, (jobjectArray)field_object, out->m_StorageBuffers.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_ShaderReflectionJNI.textures);
         if (field_object) {
-            uint32_t tmp_count;
-            ShaderResource* tmp = J2C_CreateShaderResourceArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Textures.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Textures.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Textures.Size();
+            if (count) memset(out->m_Textures.Begin(), 0, sizeof(ShaderResource) * count);
+            J2C_CreateShaderResourceArrayInPlace(env, types, (jobjectArray)field_object, out->m_Textures.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_ShaderReflectionJNI.types);
         if (field_object) {
-            uint32_t tmp_count;
-            ResourceTypeInfo* tmp = J2C_CreateResourceTypeInfoArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Types.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Types.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Types.Size();
+            if (count) memset(out->m_Types.Begin(), 0, sizeof(ResourceTypeInfo) * count);
+            J2C_CreateResourceTypeInfoArrayInPlace(env, types, (jobjectArray)field_object, out->m_Types.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
@@ -689,9 +696,9 @@ bool J2C_CreateShaderCompileResult(JNIEnv* env, TypeInfos* types, jobject obj, S
     {
         jobject field_object = env->GetObjectField(obj, types->m_ShaderCompileResultJNI.data);
         if (field_object) {
-            uint32_t tmp_count;
-            uint8_t* tmp = dmJNI::J2C_CreateUByteArray(env, (jbyteArray)field_object, &tmp_count);
-            out->m_Data.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Data.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Data.Size();
+            if (count) env->GetByteArrayRegion((jbyteArray)field_object, 0, count, (jbyte*)out->m_Data.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
@@ -699,27 +706,29 @@ bool J2C_CreateShaderCompileResult(JNIEnv* env, TypeInfos* types, jobject obj, S
     {
         jobject field_object = env->GetObjectField(obj, types->m_ShaderCompileResultJNI.mSLResourceMappings);
         if (field_object) {
-            uint32_t tmp_count;
-            MSLResourceMapping* tmp = J2C_CreateMSLResourceMappingArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_MSLResourceMappings.Set(tmp, tmp_count, tmp_count, false);
+            out->m_MSLResourceMappings.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_MSLResourceMappings.Size();
+            if (count) memset(out->m_MSLResourceMappings.Begin(), 0, sizeof(MSLResourceMapping) * count);
+            J2C_CreateMSLResourceMappingArrayInPlace(env, types, (jobjectArray)field_object, out->m_MSLResourceMappings.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_ShaderCompileResultJNI.hLSLResourceMappings);
         if (field_object) {
-            uint32_t tmp_count;
-            HLSLResourceMapping* tmp = J2C_CreateHLSLResourceMappingArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_HLSLResourceMappings.Set(tmp, tmp_count, tmp_count, false);
+            out->m_HLSLResourceMappings.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_HLSLResourceMappings.Size();
+            if (count) memset(out->m_HLSLResourceMappings.Begin(), 0, sizeof(HLSLResourceMapping) * count);
+            J2C_CreateHLSLResourceMappingArrayInPlace(env, types, (jobjectArray)field_object, out->m_HLSLResourceMappings.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_ShaderCompileResultJNI.hLSLRootSignature);
         if (field_object) {
-            uint32_t tmp_count;
-            uint8_t* tmp = dmJNI::J2C_CreateUByteArray(env, (jbyteArray)field_object, &tmp_count);
-            out->m_HLSLRootSignature.Set(tmp, tmp_count, tmp_count, false);
+            out->m_HLSLRootSignature.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_HLSLRootSignature.Size();
+            if (count) env->GetByteArrayRegion((jbyteArray)field_object, 0, count, (jbyte*)out->m_HLSLRootSignature.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
@@ -736,9 +745,9 @@ bool J2C_CreateHLSLRootSignature(JNIEnv* env, TypeInfos* types, jobject obj, HLS
     {
         jobject field_object = env->GetObjectField(obj, types->m_HLSLRootSignatureJNI.hLSLRootSignature);
         if (field_object) {
-            uint32_t tmp_count;
-            uint8_t* tmp = dmJNI::J2C_CreateUByteArray(env, (jbyteArray)field_object, &tmp_count);
-            out->m_HLSLRootSignature.Set(tmp, tmp_count, tmp_count, false);
+            out->m_HLSLRootSignature.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_HLSLRootSignature.Size();
+            if (count) env->GetByteArrayRegion((jbyteArray)field_object, 0, count, (jbyte*)out->m_HLSLRootSignature.Begin());
             env->DeleteLocalRef(field_object);
         }
     }

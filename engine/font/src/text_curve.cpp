@@ -219,7 +219,7 @@ HFontTextCurve FontTextCurveCreate(const FontTextCurveKnot* knots, uint32_t coun
     {
         return 0;
     }
-    const float up_component = Vectormath::Aos::maxElem(AbsPerElem(initial_up));
+    const float up_component = MaxElem(AbsPerElem(initial_up));
     if (up_component == 0.0f)
     {
         return 0;

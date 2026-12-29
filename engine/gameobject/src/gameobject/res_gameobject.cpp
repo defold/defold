@@ -15,6 +15,7 @@
 //#include "res_gameobject.h"
 
 #include <dlib/log.h>
+#include <dlib/memory.h>
 
 #include <dmsdk/resource/resource.h>
 #include "gameobject_private.h"
@@ -54,7 +55,13 @@ namespace dmGameObject
             return dmResource::RESULT_OK;
         }
 
-        proto->m_Components = (Prototype::Component*)malloc(sizeof(Prototype::Component) * proto_desc->m_Components.m_Count);
+        void* storage = 0;
+        if (dmMemory::AlignedMalloc(&storage, alignof(Prototype::Component), sizeof(Prototype::Component) * proto_desc->m_Components.m_Count) != dmMemory::RESULT_OK)
+        {
+            return dmResource::RESULT_OUT_OF_RESOURCES;
+        }
+
+        proto->m_Components = (Prototype::Component*)storage;
 
         for (uint32_t i = 0; i < proto_desc->m_Components.m_Count; ++i)
         {

@@ -12,10 +12,10 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#ifndef DM_SIMD_512_H
-#define DM_SIMD_512_H
+#ifndef DMSDK_SIMD_512_H
+#define DMSDK_SIMD_512_H
 
-#include "simd.h"
+#include <dmsdk/dlib/simd.h>
 
 /*# Native 512-bit SIMD primitives for AVX-512F/BW.
  * Values stay within one kernel and must not cross an ISA dispatch
@@ -57,7 +57,7 @@ typedef __m512i dsimd_uint16_t;
 typedef __m512i dsimd_ushort32_t;
 typedef __m512i dsimd_byte64_t;
 
-#include "simd_avx512.h"
+#include <dmsdk/dlib/simd/simd_avx512.h>
 
 #ifdef __cplusplus
 } // extern "C"
@@ -65,4 +65,4 @@ typedef __m512i dsimd_byte64_t;
 
 #endif // DM_SIMD_AVX512
 
-#endif // DM_SIMD_512_H
+#endif // DMSDK_SIMD_512_H

@@ -36,6 +36,8 @@ namespace dmGraphics
     typedef dmHashTable64<MetalPipeline> PipelineCache;
     typedef dmArray<MetalResourceToDestroy>   MetalResourcesToDestroyList;
 
+    void MetalFlushResourcesToDestroy(MetalContext* context, MetalResourcesToDestroyList* resource_list);
+
     const static uint8_t  MAX_FRAMES_IN_FLIGHT       = 2; // Keep two frames in flight for better CPU/GPU overlap
     const static uint16_t MAX_ENCODER_RESOURCE_CACHE = 256;
     const static uint8_t  MAX_VERTEX_BUFFER_SLOTS    = MAX_BINDINGS_PER_SET_COUNT + MAX_VERTEX_BUFFERS;
@@ -82,6 +84,7 @@ namespace dmGraphics
             MTL::Texture* m_Texture;
         };
         MetalResourceType m_ResourceType;
+        MemoryType        m_MemoryType;
     };
 
     struct MetalDeviceBuffer
@@ -89,6 +92,7 @@ namespace dmGraphics
         Buffer           m_Base;
         MTL::Buffer*     m_Buffer;
         MTL::StorageMode m_StorageMode;
+        MemoryType       m_MemoryType;
         uint8_t          m_Destroyed;
 
         const static MetalResourceType GetType()
@@ -174,6 +178,7 @@ namespace dmGraphics
         uint16_t           m_TextureSamplerIndex : 10;
         uint32_t           m_Destroyed           : 1;
         uint8_t            m_LayerCount;
+        MemoryType         m_MemoryType;
 
         const static MetalResourceType GetType()
         {

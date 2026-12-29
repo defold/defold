@@ -138,8 +138,8 @@ range_error:
                         uint32_t shape_count = shapes.Size();
                         uint32_t total_shapes_count = embedded_shape_count + shape_count;
                         resource->m_Shapes2D = (dmPhysics::HCollisionShape2D*)malloc(sizeof(dmPhysics::HCollisionShape2D) * total_shapes_count);
-                        resource_base->m_ShapeTranslation = (dmVMath::Vector3*)malloc(sizeof(dmVMath::Vector3) * total_shapes_count);
-                        resource_base->m_ShapeRotation = (dmVMath::Quat*)malloc(sizeof(dmVMath::Quat) * total_shapes_count);
+                        resource_base->m_ShapeTranslation = new dmVMath::Vector3[total_shapes_count];
+                        resource_base->m_ShapeRotation = new dmVMath::Quat[total_shapes_count];
                         for (uint32_t i = 0; i < shape_count; ++i)
                         {
                             resource->m_Shapes2D[i] = resource->m_TileGridResource->m_GridShapes[i];
@@ -158,8 +158,8 @@ range_error:
             if (!resource->m_TileGrid)
             {
                 resource->m_Shapes2D = (dmPhysics::HCollisionShape2D*)malloc(sizeof(dmPhysics::HCollisionShape2D) * embedded_shape_count);
-                resource_base->m_ShapeTranslation = (dmVMath::Vector3*)malloc(sizeof(dmVMath::Vector3) * embedded_shape_count);
-                resource_base->m_ShapeRotation = (dmVMath::Quat*)malloc(sizeof(dmVMath::Quat) * embedded_shape_count);
+                resource_base->m_ShapeTranslation = new dmVMath::Vector3[embedded_shape_count];
+                resource_base->m_ShapeRotation = new dmVMath::Quat[embedded_shape_count];
                 resource_base->m_ShapeTypes = (dmPhysicsDDF::CollisionShape::Type*)malloc(sizeof(dmPhysicsDDF::CollisionShape::Type) * embedded_shape_count);
             }
 
@@ -211,8 +211,8 @@ range_error:
                 dmPhysics::DeleteCollisionShape2D(resource->m_Shapes2D[i]);
             }
             free(resource->m_Shapes2D);
-            free(resource_base->m_ShapeTranslation);
-            free(resource_base->m_ShapeRotation);
+            delete[] resource_base->m_ShapeTranslation;
+            delete[] resource_base->m_ShapeRotation;
             free(resource_base->m_ShapeTypes);
         }
         if (resource_base->m_DDF)

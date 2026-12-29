@@ -23,6 +23,7 @@
 #include <jc_test/jc_test.h>
 
 #include "dlib/hashtable.h"
+#include "dlib/vmath.h"
 
 static uint64_t MixKey(uint32_t key)
 {
@@ -109,6 +110,44 @@ TEST(dmHashTable, UserAllocated64Alignment)
     }
 
     delete []data;
+}
+
+// A vector must be aligned after rehashing and fit in a buffer aligned only for buckets.
+TEST(dmHashTable, VectorAlignment)
+{
+    typedef dmHashTable<uint32_t, dmVMath::Vector4> Table;
+    Table table;
+    table.SetCapacity(1, 1);
+    table.Put(0, dmVMath::Vector4(2.0f));
+    table.SetCapacity(4, 4);
+    ASSERT_EQ(0u, (uint32_t)((uintptr_t)table.Get(0) % alignof(dmVMath::Vector4)));
+    ASSERT_EQ(2.0f, table.Get(0)->getX());
+
+    const uint32_t size = Table::GetMemorySize(4, 1);
+    uint32_t DM_ALIGNED(16) storage[1 + size / sizeof(uint32_t)];
+    Table external(storage + 1, 4, 1);
+    external.Put(0, dmVMath::Vector4(3.0f));
+    AlignmentContext<Table> alignment = {};
+    external.Iterate(CaptureAlignment<Table>, &alignment);
+    ASSERT_EQ(1u, alignment.m_Count);
+    ASSERT_EQ(0u, (uint32_t)(alignment.m_Entry % alignof(Table::Entry)));
+    ASSERT_LE(alignment.m_Entry + sizeof(Table::Entry), (uintptr_t)(storage + 1) + size);
+}
+
+// A failed rehash must preserve the original entries and capacity.
+TEST(dmHashTable, CapacityOverflow)
+{
+    typedef dmHashTable<uint64_t, dmVMath::Matrix4> Table;
+    Table table;
+    const uint32_t capacity = UINT32_MAX / sizeof(Table::Entry) + 1;
+    table.SetCapacity(32, capacity);
+    ASSERT_EQ(0u, table.Capacity());
+    table.SetCapacity(1);
+    table.Put(17, dmVMath::Matrix4::identity());
+    table.SetCapacity(32, capacity);
+    ASSERT_EQ(1u, table.Capacity());
+    ASSERT_EQ(1u, table.Size());
+    ASSERT_EQ(1.0f, (*table.Get(17))[3][3]);
 }
 
 TEST(dmHashTable, UserAllocatedSetCapacityDeath)

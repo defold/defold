@@ -1932,8 +1932,8 @@ namespace dmRig
             normals_buffer  = (float*) normals.Begin();
             tangents_buffer = (float*) tangents.Begin();
 
-            Matrix4 normal_matrix = Vectormath::Aos::inverse(world_matrix);
-            normal_matrix = Vectormath::Aos::transpose(normal_matrix);
+            Matrix4 normal_matrix = dmVMath::Inverse(world_matrix);
+            normal_matrix = dmVMath::Transpose(normal_matrix);
             dmRig::GenerateNormalData(mesh, normal_matrix, pose_matrices, normals_buffer, tangents_buffer);
         }
 

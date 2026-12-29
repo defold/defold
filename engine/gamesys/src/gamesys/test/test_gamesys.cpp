@@ -539,7 +539,7 @@ TEST_F(RenderTargetResourceTest, InvalidCubemapFailsToReload)
     ASSERT_NE((uint8_t*) 0, invalid_data);
 
     ASSERT_EQ(dmResource::RESULT_FORMAT_ERROR, dmResource::SetResource(m_Factory, dmHashString64(valid_path), invalid_data, invalid_data_size));
-    dmMemory::AlignedFree(invalid_data);
+    AlignedFree(invalid_data);
 
     ASSERT_EQ(original_render_target, resource->m_RenderTarget);
     ASSERT_TRUE(dmGraphics::IsAssetHandleValid(m_GraphicsContext, resource->m_RenderTarget));

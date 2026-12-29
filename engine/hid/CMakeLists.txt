@@ -23,12 +23,13 @@ file(GLOB_RECURSE HID_DMSDK_HEADERS CONFIGURE_DEPENDS
     "${HID_SRC_DIR}/dmsdk/*.h"
     "${HID_SRC_DIR}/dmsdk/*.hpp")
 
-# hid (native backend)
-set(hid_SOURCES
+set(HID_COMMON_SOURCES
     "${HID_SRC_DIR}/hid.cpp"
     "${HID_SRC_DIR}/hid_guid.cpp"
 )
 
+# hid (native backend)
+set(hid_SOURCES ${HID_COMMON_SOURCES})
 if(TARGET_PLATFORM MATCHES "arm64-macos|x86_64-macos|arm64-ios|arm64_sim-ios")
     list(APPEND hid_SOURCES
         "${HID_SRC_DIR}/native/hid_native.cpp"
@@ -91,8 +92,7 @@ if(HID_PRIVATE_SRC_DIR)
 endif()
 
 defold_add_library(hid_null STATIC
-    "${HID_SRC_DIR}/hid.cpp"
-    "${HID_SRC_DIR}/hid_guid.cpp"
+    ${HID_COMMON_SOURCES}
     "${HID_SRC_DIR}/hid_null.cpp"
 )
 target_include_directories(hid_null PUBLIC
@@ -143,9 +143,17 @@ if(BUILD_TESTS)
         hid_null
     )
 
-    if (TARGET_PLATFORM MATCHES "arm64-linux|x86_64-linux")
-        find_package(Threads REQUIRED)
-        target_link_libraries(test_hid PRIVATE Threads::Threads dl)
+    if(TARGET_PLATFORM_OS MATCHES "^(macos|linux|win32)$")
+        # Test native polling and driver lookup without a window system or connected controllers.
+        defold_add_executable(test_hid_native
+            ${HID_COMMON_SOURCES}
+            "${HID_SRC_DIR}/native/hid_native.cpp"
+            "${HID_SRC_DIR}/test/test_hid_native.cpp"
+        )
+        target_include_directories(test_hid_native PRIVATE "${HID_SRC_DIR}")
+        defold_target_link_libraries(test_hid_native "${TARGET_PLATFORM}" platform_null dlib profile_null testmain)
+        defold_target_link_socket(test_hid_native "${TARGET_PLATFORM}" PRIVATE)
+        defold_register_test_target(test_hid_native ON "${CMAKE_CURRENT_LIST_DIR}")
     endif()
 
     if(TARGET_PLATFORM STREQUAL "x86_64-win32")
@@ -225,8 +233,10 @@ if(BUILD_TESTS)
     elseif (TARGET_PLATFORM STREQUAL "x86_64-win32")
         target_link_libraries(test_app_hid PRIVATE user32 gdi32 shell32)
 
-    elseif (TARGET_PLATFORM MATCHES "arm64-linux|x86_64-linux")
+    elseif (TARGET_PLATFORM_OS STREQUAL "linux")
         find_package(Threads REQUIRED)
+        target_link_libraries(test_hid PRIVATE Threads::Threads dl)
+        target_link_libraries(test_hid_native PRIVATE Threads::Threads dl)
         target_link_libraries(test_app_hid PRIVATE Threads::Threads dl)
     endif()
 

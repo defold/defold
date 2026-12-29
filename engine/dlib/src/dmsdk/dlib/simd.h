@@ -12,15 +12,16 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#ifndef DM_SIMD_H
-#define DM_SIMD_H
+#ifndef DMSDK_SIMD_H
+#define DMSDK_SIMD_H
 
-#include <math.h>
-#include <stdint.h>
-#include <string.h>
+#include <dmsdk/dlib/simd_float.h>
+#if defined(DM_SIMD_WASM)
+#include <wasm_simd128.h>
+#endif
 
 /*# SIMD primitive API
- * 128-bit float, integer and byte registers with scalar, SSE3/SSE4.2, NEON
+ * 128-bit float, integer and byte registers with scalar, SSE2/SSE3/SSE4.2, NEON
  * and Wasm implementations.
  * Simd* uses 128-bit registers. Include simd_128.h for explicit Simd128* names.
  * The element type determines the lane count.
@@ -28,95 +29,39 @@
  * computation values; their representation/alignment depends on the backend.
  * DM_SIMD_NATIVE is defined for a native 128-bit backend and undefined for scalar.
  * DM_SIMD_FORCE_SCALAR=1 forces scalar primitives. Capability macros remain
- * independent of this choice, so sound's DSP selection is unaffected.
+ * independent of this choice. In C++, dmSimd provides the float operations
+ * used by dmVMath, which stay scalar on Emscripten even with Wasm SIMD128.
  *
  * @document
  * @name SIMD
  * @language C
  */
 
-/*
- * dsimd_float4_t: four 32-bit float lanes, numbered X=0, Y=1, Z=2, W=3.
- * SimdMake(x,y,z,w): construct all four lanes in that order.
- * SimdLane(value,index): extract a lane; index must be in [0,3].
- * SimdAdd/Sub/Mul/Div(a,b): component-wise arithmetic. Division is accurate.
- * SimdMulAdd(a,b,c): component-wise a*b+c; ARM64 uses fused multiply-add.
- * Other backends use multiply/add and may contract under native compiler rules.
- * This operation does not promise identical rounding across backends.
- * SimdSqrt(a): component-wise accurate square root, including IEEE NaN/zero.
- * SimdNeg/Abs(a): negate or take the absolute value of each lane.
- * SimdXor(a,b): bitwise XOR of each lane's 32-bit representation, including
- * NaN payloads and signed zeros. No floating-point arithmetic is performed.
- * SimdDot3/4(a,b): return the sum of the first three/all four products.
- * SimdShuffle(a,x,y,z,w): select lanes in [0,3], preserving their bits;
- * use constant indices in hot paths so compilers can use native shuffle ops.
- * SimdShuffle2(a,b,x,y,z,w): select from two registers, preserving their bits;
- * indices [0,3] select a and [4,7] select b. Constant indices use native shuffles.
- * SimdTranspose(a,b,c,d): replace four distinct registers with the columns
- * of the matrix formed by their lanes. All pointers must be non-null.
- * Native floating-point modes apply. No reciprocal/square-root estimates are
- * used. Reduction rounding can differ between SIMD backends.
- */
-
-// Shared compiler capabilities and intrinsic includes. Consumer backend choices
-// are independent of these capabilities.
-#if defined(__wasm_simd128__)
-#define DM_SIMD_WASM
-#include <wasm_simd128.h>
-#elif defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(_M_ARM64)
-#define DM_SIMD_NEON
-#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
-#include <arm64_neon.h>
-#else
-#include <arm_neon.h>
-#endif
-#endif
-
-#if !defined(__wasm__)
-#if (defined(__AVX512F__) && defined(__AVX512BW__)) || (defined(_MSC_VER) && defined(DM_SIMD_X86_ISA) && DM_SIMD_X86_ISA == 512)
-#define DM_SIMD_AVX512
-#endif
-#if defined(__AVX2__) || defined(DM_SIMD_AVX512) || (defined(_MSC_VER) && defined(DM_SIMD_X86_ISA) && DM_SIMD_X86_ISA == 256)
-#define DM_SIMD_AVX2
-#endif
-#if defined(__AVX__) || defined(DM_SIMD_AVX2)
-#define DM_SIMD_AVX
-#endif
-#if defined(__SSE4_2__) || defined(DM_SIMD_AVX2) || (defined(_MSC_VER) && defined(DM_SIMD_X86_ISA) && DM_SIMD_X86_ISA == 42)
-#define DM_SIMD_SSE42
-#endif
-#if defined(__SSE4_1__) || defined(DM_SIMD_SSE42)
-#define DM_SIMD_SSE41
-#endif
-#if defined(__SSE3__) || defined(DM_SIMD_SSE41) || (defined(_MSC_VER) && defined(DM_SIMD_X86_ISA) && DM_SIMD_X86_ISA == 3)
-#define DM_SIMD_SSE3
-#endif
-#if defined(__SSE2__) || defined(DM_SIMD_SSE3) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-#define DM_SIMD_SSE2
-#endif
-#if defined(__SSE__) || defined(DM_SIMD_SSE2) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
-#define DM_SIMD_SSE
-#endif
-#if defined(DM_SIMD_AVX)
-#include <immintrin.h>
-#elif defined(DM_SIMD_SSE42)
-#include <nmmintrin.h>
-#elif defined(DM_SIMD_SSE41)
-#include <smmintrin.h>
-#elif defined(DM_SIMD_SSE3)
-#include <pmmintrin.h>
-#elif defined(DM_SIMD_SSE2)
-#include <emmintrin.h>
-#elif defined(DM_SIMD_SSE)
-#include <xmmintrin.h>
-#endif
-#endif
-
-#ifndef DM_SIMD_FORCE_SCALAR
-#define DM_SIMD_FORCE_SCALAR 0
-#endif
-
 #ifdef __cplusplus
+// Wasm kernels can opt into SIMD128 independently of scalar SDK vector math.
+#if DM_SIMD_FORCE_SCALAR || !defined(DM_SIMD_WASM)
+using dmSimd::dsimd_float4_t;
+using dmSimd::SimdMake;
+using dmSimd::SimdLane;
+using dmSimd::SimdAdd;
+using dmSimd::SimdSub;
+using dmSimd::SimdMul;
+using dmSimd::SimdMulAdd;
+using dmSimd::SimdDiv;
+using dmSimd::SimdSqrt;
+using dmSimd::SimdNeg;
+using dmSimd::SimdAbs;
+using dmSimd::SimdXor;
+using dmSimd::SimdDot3;
+using dmSimd::SimdDot4;
+using dmSimd::SimdShuffle;
+using dmSimd::SimdShuffle2;
+using dmSimd::SimdTranspose;
+using dmSimd::SimdLoad;
+using dmSimd::SimdStore;
+using dmSimd::SimdSplat;
+#endif
+
 extern "C"
 {
 #endif
@@ -175,22 +120,16 @@ extern "C"
     typedef v128_t dsimd_ushort8_t;
     typedef v128_t dsimd_byte16_t;
 #elif !DM_SIMD_FORCE_SCALAR && defined(DM_SIMD_NEON)
-typedef float32x4_t dsimd_float4_t;
 typedef uint32x4_t  dsimd_uint4_t;
 typedef int32x4_t   dsimd_int4_t;
 typedef uint16x8_t  dsimd_ushort8_t;
 typedef uint8x16_t  dsimd_byte16_t;
-#elif !DM_SIMD_FORCE_SCALAR && defined(DM_SIMD_SSE3)
-typedef __m128  dsimd_float4_t;
+#elif !DM_SIMD_FORCE_SCALAR && defined(DM_SIMD_SSE2)
 typedef __m128i dsimd_uint4_t;
 typedef __m128i dsimd_int4_t;
 typedef __m128i dsimd_ushort8_t;
 typedef __m128i dsimd_byte16_t;
 #else
-typedef struct dsimd_float4_t
-{
-    float m[4];
-} dsimd_float4_t;
 typedef struct dsimd_uint4_t
 {
     uint32_t m[4];
@@ -210,36 +149,15 @@ typedef struct dsimd_byte16_t
 #endif
 
     // Public C interface. Backend definitions follow below.
-    static inline dsimd_float4_t SimdMake(float x, float y, float z, float w);
-    static inline float          SimdLane(dsimd_float4_t value, int index);
-
-    static inline dsimd_float4_t SimdAdd(dsimd_float4_t a, dsimd_float4_t b);
-    static inline dsimd_float4_t SimdSub(dsimd_float4_t a, dsimd_float4_t b);
-    static inline dsimd_float4_t SimdMul(dsimd_float4_t a, dsimd_float4_t b);
-    static inline dsimd_float4_t SimdMulAdd(dsimd_float4_t a, dsimd_float4_t b, dsimd_float4_t c);
-    static inline dsimd_float4_t SimdDiv(dsimd_float4_t a, dsimd_float4_t b);
-    static inline dsimd_float4_t SimdSqrt(dsimd_float4_t a);
-    static inline dsimd_float4_t SimdNeg(dsimd_float4_t a);
-    static inline dsimd_float4_t SimdAbs(dsimd_float4_t a);
-    static inline dsimd_float4_t SimdXor(dsimd_float4_t a, dsimd_float4_t b);
-
-    static inline float          SimdDot3(dsimd_float4_t a, dsimd_float4_t b);
-    static inline float          SimdDot4(dsimd_float4_t a, dsimd_float4_t b);
-
-    static inline dsimd_float4_t SimdShuffle(dsimd_float4_t a, int x, int y, int z, int w);
-    static inline dsimd_float4_t SimdShuffle2(dsimd_float4_t a, dsimd_float4_t b, int x, int y, int z, int w);
     // Split eight interleaved lanes in a,b into distinct left/right output registers,
     // preserving all bits: left=[a0,a2,b0,b2], right=[a1,a3,b1,b3].
     static inline void SimdUnzip(dsimd_float4_t a, dsimd_float4_t b, dsimd_float4_t* left, dsimd_float4_t* right);
-    static inline void           SimdTranspose(dsimd_float4_t* a, dsimd_float4_t* b, dsimd_float4_t* c, dsimd_float4_t* d);
 
     // End a kernel after its last vector use, before an ordinary pointer/scalar return.
     // AVX targets clear upper register state; other targets need no cleanup here.
     static inline void SimdFinish(void);
 
     // Unaligned memory transfers.
-    static inline dsimd_float4_t  SimdLoad(const void* source);
-    static inline void            SimdStore(void* destination, dsimd_float4_t value);
     static inline dsimd_uint4_t   SimdLoadUint(const void* source);
     static inline void            SimdStoreUint(void* destination, dsimd_uint4_t value);
     static inline dsimd_int4_t    SimdLoadInt(const void* source);
@@ -260,7 +178,6 @@ typedef struct dsimd_byte16_t
     static inline void SimdLoadInterleavedU16x2(const void* source, dsimd_ushort8_t* a, dsimd_ushort8_t* b);
 
     // Broadcasts, tail-safe transfers and bit reinterpretation.
-    static inline dsimd_float4_t  SimdSplat(float value);
     // Four consecutive gains: start+i*step, i in [0,4).
     static inline dsimd_float4_t SimdRamp(float start, float step);
     static inline dsimd_uint4_t   SimdMakeUint(uint32_t x, uint32_t y, uint32_t z, uint32_t w);
@@ -371,57 +288,40 @@ typedef struct dsimd_byte16_t
     static inline dsimd_byte16_t SimdPackSignedBytes(dsimd_ushort8_t low, dsimd_ushort8_t high);
 
 #if !DM_SIMD_FORCE_SCALAR && defined(DM_SIMD_WASM)
-#include "simd_wasm.h"
+#include <dmsdk/dlib/simd/simd_wasm.h>
 #define DM_SIMD_BACKEND "wasm"
 #define DM_SIMD_NATIVE
 #elif !DM_SIMD_FORCE_SCALAR && defined(DM_SIMD_NEON)
-#include "simd_neon.h"
+#include <dmsdk/dlib/simd/simd_neon.h>
 #define DM_SIMD_BACKEND "neon"
 #define DM_SIMD_NATIVE
-#elif !DM_SIMD_FORCE_SCALAR && defined(DM_SIMD_SSE3)
-#include "simd_sse3.h"
+#elif !DM_SIMD_FORCE_SCALAR && defined(DM_SIMD_SSE2)
+#include <dmsdk/dlib/simd/simd_sse3.h>
 #define DM_SIMD_BACKEND "x86"
 #define DM_SIMD_NATIVE
 #else
-#include "simd_scalar.h"
+#include <dmsdk/dlib/simd/simd_scalar.h>
 #define DM_SIMD_BACKEND "scalar"
 #endif
 
-#if !defined(DM_SIMD_SCALAR_H)
-    static inline dsimd_float4_t SimdShuffle2(dsimd_float4_t a, dsimd_float4_t b, int x, int y, int z, int w)
-    {
-        return SimdMake(SimdLane(x < 4 ? a : b, x & 3), SimdLane(y < 4 ? a : b, y & 3), SimdLane(z < 4 ? a : b, z & 3), SimdLane(w < 4 ? a : b, w & 3));
-    }
-#endif
-
-// Preserve immediate shuffles through the C API, including in C++98 callers.
-// Indices select only the first register; the unused second operand avoids
-// evaluating a twice. Runtime indices use the inline function fallback.
-#if (defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 12)) && !defined(DM_SIMD_SCALAR_H)
+// Keep immediate shuffles in C. C++ uses inline functions so qualified calls
+// like dmSimd::SimdShuffle work. The builtin requires constant indices even
+// in the unused branch of a runtime shuffle.
+#if !defined(__cplusplus) && (defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 12)) && !defined(DM_SIMD_SCALAR_H)
+#define DM_SIMD_SHUFFLE_INDEX(i) __builtin_choose_expr(__builtin_constant_p(i), (i), 0)
+#define DM_SIMD_SHUFFLE_CONSTANT(x, y, z, w) (__builtin_constant_p(x) && __builtin_constant_p(y) && __builtin_constant_p(z) && __builtin_constant_p(w))
+// The unused second register avoids evaluating a twice.
 #define SimdShuffle(a, x, y, z, w) \
-    ((__builtin_constant_p(x) && __builtin_constant_p(y) && __builtin_constant_p(z) && __builtin_constant_p(w)) ? __builtin_shufflevector((a), SimdMake(0, 0, 0, 0), __builtin_constant_p(x) ? (x) : 0, __builtin_constant_p(y) ? (y) : 0, __builtin_constant_p(z) ? (z) : 0, __builtin_constant_p(w) ? (w) : 0) : SimdShuffle((a), (x), (y), (z), (w)))
+    (DM_SIMD_SHUFFLE_CONSTANT(x, y, z, w) ? \
+        (dsimd_float4_t)__builtin_shufflevector((a), SimdMake(0, 0, 0, 0), DM_SIMD_SHUFFLE_INDEX(x), DM_SIMD_SHUFFLE_INDEX(y), DM_SIMD_SHUFFLE_INDEX(z), DM_SIMD_SHUFFLE_INDEX(w)) : \
+        SimdShuffle((a), (x), (y), (z), (w)))
 #define SimdShuffle2(a, b, x, y, z, w) \
-    ((__builtin_constant_p(x) && __builtin_constant_p(y) && __builtin_constant_p(z) && __builtin_constant_p(w)) ? __builtin_shufflevector((a), (b), __builtin_constant_p(x) ? (x) : 0, __builtin_constant_p(y) ? (y) : 0, __builtin_constant_p(z) ? (z) : 0, __builtin_constant_p(w) ? (w) : 0) : SimdShuffle2((a), (b), (x), (y), (z), (w)))
+    (DM_SIMD_SHUFFLE_CONSTANT(x, y, z, w) ? \
+        (dsimd_float4_t)__builtin_shufflevector((a), (b), DM_SIMD_SHUFFLE_INDEX(x), DM_SIMD_SHUFFLE_INDEX(y), DM_SIMD_SHUFFLE_INDEX(z), DM_SIMD_SHUFFLE_INDEX(w)) : \
+        SimdShuffle2((a), (b), (x), (y), (z), (w)))
 #endif
 
     // Shared implementations using the selected backend.
-    static inline dsimd_float4_t SimdLoad(const void* source)
-    {
-        dsimd_float4_t result;
-        memcpy(&result, source, sizeof(result));
-        return result;
-    }
-
-    static inline void SimdStore(void* destination, dsimd_float4_t value)
-    {
-#if defined(DM_SIMD_NEON_H)
-        // Avoid an addressable temporary in Android's fortified memcpy wrapper.
-        vst1q_u8((uint8_t*)destination, vreinterpretq_u8_f32(value));
-#else
-        memcpy(destination, &value, sizeof(value));
-#endif
-    }
-
     static inline dsimd_uint4_t SimdLoadUint(const void* source)
     {
         dsimd_uint4_t result;
@@ -468,11 +368,6 @@ typedef struct dsimd_byte16_t
     static inline void SimdStoreBytes(void* destination, dsimd_byte16_t value)
     {
         memcpy(destination, &value, sizeof(value));
-    }
-
-    static inline dsimd_float4_t SimdSplat(float value)
-    {
-        return SimdMake(value, value, value, value);
     }
 
 #if !defined(DM_SIMD_WASM_H)
@@ -663,10 +558,12 @@ typedef struct dsimd_byte16_t
 #else
         return vcombine_f32(vpadd_f32(vget_low_f32(a), vget_high_f32(a)), vpadd_f32(vget_low_f32(b), vget_high_f32(b)));
 #endif
-#elif defined(DM_SIMD_SSE3_H)
+#elif defined(DM_SIMD_SSE3_H) && defined(DM_SIMD_SSE3)
         return _mm_hadd_ps(a, b);
 #else
-        return SimdAdd(SimdShuffle2(a, b, 0, 2, 4, 6), SimdShuffle2(a, b, 1, 3, 5, 7));
+        dsimd_float4_t even, odd;
+        SimdUnzip(a, b, &even, &odd);
+        return SimdAdd(even, odd);
 #endif
     }
 
@@ -675,7 +572,7 @@ typedef struct dsimd_byte16_t
 #if defined(DM_SIMD_NEON_H)
         float32x2_t pairs = vpadd_f32(vget_low_f32(value), vget_high_f32(value));
         return vget_lane_f32(vpadd_f32(pairs, pairs), 0);
-#elif defined(DM_SIMD_SSE3_H) && !defined(DM_SIMD_SSE41)
+#elif defined(DM_SIMD_SSE3_H) && defined(DM_SIMD_SSE3) && !defined(DM_SIMD_SSE41)
         // Keep reductions in registers on SSE3-only targets.
         dsimd_float4_t pairs = _mm_hadd_ps(value, value);
         return _mm_cvtss_f32(_mm_hadd_ps(pairs, pairs));
@@ -709,4 +606,4 @@ typedef struct dsimd_byte16_t
 } // extern "C"
 #endif
 
-#endif // DM_SIMD_H
+#endif // DMSDK_SIMD_H

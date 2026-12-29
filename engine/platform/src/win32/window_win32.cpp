@@ -19,6 +19,7 @@
 
 #include <shellapi.h>
 #include <dlib/log.h>
+#include <dlib/memprofile.h>
 #include <dlib/math.h>
 #include <stdlib.h>
 #include <new>
@@ -379,6 +380,7 @@ namespace dmPlatform
 
     HWindow NewWindow()
     {
+        DM_MEMORY_SCOPE("Platform/Window");
         if (!g_Win32.m_Windows && !InitPlatform())
         {
             return 0;
@@ -473,6 +475,7 @@ namespace dmPlatform
 
     WindowResult OpenWindow(HWindow window, const WindowCreateParams& params)
     {
+        DM_MEMORY_SCOPE("Platform/Window");
         if (window->m_Window)
         {
             return WINDOW_RESULT_WINDOW_ALREADY_OPENED;

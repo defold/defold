@@ -152,6 +152,10 @@ function(defold_target_link_libraries target platform)
   # mirrors Waf's LUA uselib and resolves to the platform runtime, not
   # necessarily the vanilla lua target.
   set(_SDK_LIBS ${DLIB_UNPARSED_ARGUMENTS})
+  # Apply the executable's layout choice to indirect font dependencies from render and gamesys.
+  if("font_skribidi" IN_LIST _SDK_LIBS)
+    set_property(TARGET ${target} PROPERTY DEFOLD_USE_FONT_SKRIBIDI ON)
+  endif()
   if(platform MATCHES "(macos|ios)$")
     defold_feature_enabled(mbedtls _use_mbedtls)
     if(NOT _use_mbedtls)
@@ -177,6 +181,8 @@ function(defold_target_link_libraries target platform)
     elseif(_lib STREQUAL "image")
       # Resolve image for the final consumer so graphics, render and resource respect its choice.
       list(APPEND _LIBS "$<IF:$<BOOL:$<TARGET_PROPERTY:DEFOLD_USE_IMAGE_NULL>>,image_null,image>")
+    elseif(_lib STREQUAL "font" AND DLIB_SCOPE STREQUAL "PUBLIC")
+      list(APPEND _LIBS "$<IF:$<BOOL:$<TARGET_PROPERTY:DEFOLD_USE_FONT_SKRIBIDI>>,font_skribidi,font>")
     elseif(_lib STREQUAL "graphics" AND DEFINED DEFOLD_PLATFORM_GRAPHICS_LIBS)
       list(APPEND _LIBS ${DEFOLD_PLATFORM_GRAPHICS_LIBS})
     elseif(_lib STREQUAL "graphics" AND platform MATCHES "android$" AND WITH_VULKAN AND NOT WITH_OPENGL)
