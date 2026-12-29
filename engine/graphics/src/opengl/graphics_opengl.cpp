@@ -167,6 +167,7 @@
 
     // Uniform buffer objects
     PFNGLBINDBUFFERBASEPROC          glBindBufferBase          = NULL;
+    PFNGLBINDBUFFERRANGEPROC         glBindBufferRange         = NULL;
     PFNGLBUFFERDATAPROC              glBufferData              = NULL;
     PFNGLGETINTEGERI_VPROC           glGetIntegeri_v           = NULL;
     PFNGLGETUNIFORMBLOCKINDEXPROC    glGetUniformBlockIndex    = NULL;
@@ -560,6 +561,9 @@ static void LogFrameBufferError(GLenum status)
 
     typedef void (* DM_PFNGLBINDBUFFERBASEPROC) (GLenum target, GLuint index, GLuint buffer);
     DM_PFNGLBINDBUFFERBASEPROC glBindBufferBase = NULL;
+
+    typedef void (* DM_PFNGLBINDBUFFERRANGEPROC) (GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size);
+    DM_PFNGLBINDBUFFERRANGEPROC glBindBufferRange = NULL;
 
     typedef GLuint (* DM_PFNGLGETUNIFORMBLOCKINDEXPROC) (GLuint program, const GLchar *uniformBlockName);
     DM_PFNGLGETUNIFORMBLOCKINDEXPROC glGetUniformBlockIndex = NULL;
@@ -1546,6 +1550,7 @@ static void LogFrameBufferError(GLenum status)
         GET_PROC_ADDRESS_OPTIONAL(glBindImageTexture,     "glBindImageTexture",     PFNGLBINDIMAGETEXTUREPROC);
 
         GET_PROC_ADDRESS(glBindBufferBase, "glBindBufferBase", PFNGLBINDBUFFERBASEPROC);
+        GET_PROC_ADDRESS(glBindBufferRange, "glBindBufferRange", PFNGLBINDBUFFERRANGEPROC);
         GET_PROC_ADDRESS(glBufferData, "glBufferData", PFNGLBUFFERDATAPROC);
         GET_PROC_ADDRESS(glGetIntegeri_v, "glGetIntegeri_v", PFNGLGETINTEGERI_VPROC);
         GET_PROC_ADDRESS(glGetUniformBlockIndex, "glGetUniformBlockIndex", PFNGLGETUNIFORMBLOCKINDEXPROC);
@@ -1711,6 +1716,7 @@ static void LogFrameBufferError(GLenum status)
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glDispatchCompute,             "glDispatchCompute",         "compute_shader",          "glDispatchCompute",         DM_PFNGLDISPATCHCOMPUTEPROC,         _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glDrawElementsIndirect,        "glDrawElementsIndirect",    NULL,                      "glDrawElementsIndirect",    DM_PFNGLDRAWELEMENTSINDIRECTPROC,    _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glBindBufferBase,              "glBindBufferBase",           "",                       "glBindBufferBase",          DM_PFNGLBINDBUFFERBASEPROC,          _context);
+        DMGRAPHICS_GET_PROC_ADDRESS_EXT(glBindBufferRange,             "glBindBufferRange",          "",                       "glBindBufferRange",         DM_PFNGLBINDBUFFERRANGEPROC,         _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glGetUniformBlockIndex,        "glGetUniformBlockIndex",     "",                       "glGetUniformBlockIndex",    DM_PFNGLGETUNIFORMBLOCKINDEXPROC,    _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glGetActiveUniformBlockiv,     "glGetActiveUniformBlockiv",  "",                       "glGetActiveUniformBlockiv", DM_PFNGLGETACTIVEUNIFORMBLOCKIVPROC, _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(glGetActiveUniformsiv,         "glGetActiveUniformsiv",      "",                       "glGetActiveUniformsiv",     DM_PFNGLGETACTIVEUNIFORMSIVPROC,     _context);
@@ -3257,6 +3263,10 @@ static void LogFrameBufferError(GLenum status)
             for (int i = 0; i < program->m_UniformBuffers.Size(); ++i)
             {
                 OpenGLScratchUniformBuffer& ubo = program->m_UniformBuffers[i];
+                // The linked program doesn't use this block
+                if (!ubo.m_BlockMemory)
+                    continue;
+
                 OpenGLUniformBuffer* bound_ubo = context->m_CurrentUniformBuffers[ubo.m_ResourceSet][ubo.m_ResourceBinding];
 
                 if (bound_ubo)
@@ -3279,7 +3289,10 @@ static void LogFrameBufferError(GLenum status)
 
                 if (bound_ubo)
                 {
-                    glBindBufferBase(GL_UNIFORM_BUFFER, ubo.m_BindPoint, GetGLHandle(context, bound_ubo->m_Id));
+                    // The buffer can be larger than the block (see the light buffer). Bind only what the program declares,
+                    // so that a driver never copies more than the block holds (#14076).
+                    GLsizeiptr size = dmMath::Min((uint32_t) ubo.m_BlockSize, bound_ubo->m_BaseUniformBuffer.m_Size);
+                    glBindBufferRange(GL_UNIFORM_BUFFER, ubo.m_BindPoint, GetGLHandle(context, bound_ubo->m_Id), 0, size);
                     CHECK_GL_ERROR;
                 }
                 else
