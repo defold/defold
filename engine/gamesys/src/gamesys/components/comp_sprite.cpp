@@ -590,11 +590,16 @@ namespace dmGameSystem
 
     // The pool can move sprites on deletion. Sort pointers to the survivors
     // by their old order so gaps cost no space and the pool stays untouched.
-    static void CompactSpriteOrder(SpriteWorld* world)
+    static bool CompactSpriteOrder(SpriteWorld* world)
     {
         dmArray<SpriteComponent>& components = world->m_Components.GetRawObjects();
         dmArray<SpriteComponent*>& ordered = world->m_OrderScratch;
         ordered.EnsureSize(components.Size());
+        if (ordered.Size() != components.Size())
+        {
+            return false;
+        }
+
         for (uint32_t i = 0; i < components.Size(); ++i)
         {
             ordered[i] = &components[i];
@@ -608,6 +613,7 @@ namespace dmGameSystem
 
         world->m_NextRenderOrder = ordered.Size();
         ordered.SetSize(0);
+        return true;
     }
 
     dmGameObject::CreateResult CompSpriteCreate(const dmGameObject::ComponentCreateParams& params)
@@ -629,7 +635,11 @@ namespace dmGameSystem
         }
         else if (sprite_world->m_NextRenderOrder >= 2 * sprite_world->m_Components.Capacity())
         {
-            CompactSpriteOrder(sprite_world);
+            if (!CompactSpriteOrder(sprite_world))
+            {
+                dmLogError("Failed to allocate temporary storage for sprite draw order.");
+                return dmGameObject::CREATE_RESULT_UNKNOWN_ERROR;
+            }
         }
 
         uint32_t index = sprite_world->m_Components.Alloc();

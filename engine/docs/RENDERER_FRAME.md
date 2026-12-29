@@ -83,9 +83,11 @@ Use `RetainComponentRenderResource(params, resource)` to
    stay the same. A change in size or atlas pivot updates bounds even if the
    sprite has stayed in place.
 3. Each pass culls, sorts and batches those items. When two sprites in a batch
-   have identical sort keys, their logical sprite indices break the tie. Deleting
-   another sprite can move them in memory without changing which one draws first.
+   have identical sort keys, they draw in creation order within their world.
+   Deleting a sprite and reusing its slot leaves the other sprites in order.
    The sprite dispatch builds and uploads geometry for the visible batches.
+   On devices limited to 16-bit indices, large draws are split between sprites
+   and each draw indexes from its own starting point in the vertex buffer.
    `EndSpriteFrame` releases pointers into the packet after the last pass.
 
 ## Inline frame boundaries

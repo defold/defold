@@ -1096,6 +1096,53 @@ class LargeSpriteTest : public SpriteTest
 
 };
 
+// The worst-case padding estimate can exceed 16 bits even when both
+// batches fit. The second draw must start at the first narrow vertex.
+TEST_F(LargeSpriteTest, MixedVertexStridesWith16BitIndicesOnly)
+{
+    dmGraphics::TestSet32BitIndexSupport(dmRender::GetGraphicsContext(m_RenderContext), false);
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const uint32_t batch_size = 6500;
+    for (uint32_t id = 1; id <= 2 * batch_size; ++id)
+    {
+        bool wide = id <= batch_size;
+        const char* path = wide ? "/sprite/valid_sprite.goc" : "/sprite/attribute_stride.goc";
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, path, id, 0, Point3(0, 0, wide ? 1 : 0), Quat::identity(), Vector3(1)));
+    }
+
+    dmGraphics::ResetDrawCount();
+    DrawAndCheckIndices<uint16_t>(2 * batch_size, 0, (batch_size - 1) * 4);
+    ASSERT_EQ(2u, dmGraphics::GetDrawCount());
+    const dmRender::RenderObject* second = dmGameSystem::GetSpriteRenderObject(GetSpriteRenderState(m_RenderContext), 1);
+    ASSERT_EQ(batch_size * 4 * 24, second->m_VertexBufferOffsets[0]);
+    ASSERT_EQ(batch_size * 6 * sizeof(uint16_t), second->m_VertexStart);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// The first draw uses the full 16-bit range. The last quad must start
+// a new draw with indices relative to its own vertex buffer offset.
+TEST_F(LargeSpriteTest, SplitBatchWith16BitIndicesOnly)
+{
+    dmGraphics::TestSet32BitIndexSupport(dmRender::GetGraphicsContext(m_RenderContext), false);
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const uint32_t batch_size = 16384;
+    for (uint32_t id = 1; id <= batch_size + 1; ++id)
+    {
+        ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", id));
+    }
+
+    dmGraphics::ResetDrawCount();
+    DrawAndCheckIndices<uint16_t>(batch_size + 1, 0, 0);
+    ASSERT_EQ(2u, dmGraphics::GetDrawCount());
+    void* state = GetSpriteRenderState(m_RenderContext);
+    ASSERT_EQ(batch_size * 6, dmGameSystem::GetSpriteRenderObject(state, 0)->m_VertexCount);
+    const dmRender::RenderObject* second = dmGameSystem::GetSpriteRenderObject(state, 1);
+    ASSERT_EQ(batch_size * 4 * 24, second->m_VertexBufferOffsets[0]);
+    ASSERT_EQ(batch_size * 6 * sizeof(uint16_t), second->m_VertexStart);
+    ASSERT_EQ(6u, second->m_VertexCount);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 // Resizing the vertex buffer must keep 32-bit indices when switching to a
 // smaller stride pushes the last quad past the 16-bit limit.
 TEST_F(LargeSpriteTest, MixedVertexStridesAfterResize)

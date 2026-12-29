@@ -74,8 +74,9 @@ namespace dmGameSystem
         uint32_t                                 m_RenderObjectsInUse;
         uint32_t                                 m_VertexMemorySize;
         uint32_t                                 m_VertexCount;
-        uint32_t                                 m_MaxVertices16Bit;
         uint32_t                                 m_DispatchCount;
+        uint8_t                                  m_Supports32BitIndices : 1;
+        uint8_t                                  m_UseLocalIndices : 1;
         uint8_t                                  m_Is16BitIndex : 1;
     };
 
@@ -730,6 +731,12 @@ namespace dmGameSystem
         uint8_t* indices = renderer->m_IndexBufferWritePtr;
         uint32_t index_type_size = renderer->m_Is16BitIndex ? sizeof(uint16_t) : sizeof(uint32_t);
 
+        // The render object supplies the byte offset when indices start at this batch.
+        if (renderer->m_UseLocalIndices)
+        {
+            vertex_offset = 0;
+        }
+
         // The list of pointers to the scratch uvs and page indices
         float* scratch_uv_ptrs[dmRender::RenderObject::MAX_TEXTURE_COUNT] = {};
         float* scratch_pi_ptrs[dmRender::RenderObject::MAX_TEXTURE_COUNT] = {};
@@ -1096,6 +1103,11 @@ namespace dmGameSystem
 
         ro.Init();
         ro.m_VertexDeclaration = vx_decl;
+        if (renderer->m_UseLocalIndices)
+        {
+            ro.m_VertexBufferOffsets[0] = vertex_offset * material_attribute_info.m_VertexStride;
+        }
+
         ro.m_VertexBuffer = (dmGraphics::HVertexBuffer) dmRender::GetBuffer(render_context, renderer->m_VertexBuffer);
         ro.m_IndexBuffer = (dmGraphics::HIndexBuffer) dmRender::GetBuffer(render_context, renderer->m_IndexBuffer);
         ro.m_Material = GetSpriteMaterial(first);
@@ -1219,7 +1231,29 @@ namespace dmGameSystem
             {
                 assert(params.m_Operation == dmRender::RENDER_LIST_OPERATION_BATCH);
 
-                RenderBatch(state, params.m_Context, params.m_Buf, params.m_Begin, params.m_End);
+                // On devices with only 16-bit indices, each draw can address
+                // 65,536 vertices. Split larger batches between whole sprites.
+                uint32_t* begin = params.m_Begin;
+                const uint32_t max_vertices = UINT16_MAX + 1u;
+                if (renderer->m_UseLocalIndices && renderer->m_VertexCount > max_vertices)
+                {
+                    uint32_t vertices = 0;
+                    for (uint32_t* i = begin; i != params.m_End; ++i)
+                    {
+                        uint32_t item_index = (uint32_t)params.m_Buf[*i].m_UserData;
+                        uint32_t count = state->m_Items[item_index].m_VertexCount;
+                        if (vertices + count > max_vertices)
+                        {
+                            RenderBatch(state, params.m_Context, params.m_Buf, begin, i);
+                            begin = i;
+                            vertices = 0;
+                        }
+
+                        vertices += count;
+                    }
+                }
+
+                RenderBatch(state, params.m_Context, params.m_Buf, begin, params.m_End);
             }
         }
     }
@@ -1369,9 +1403,11 @@ namespace dmGameSystem
 
     static bool CanUse16BitIndices(const SpriteRenderState* state)
     {
+        // WebGL 2 reserves index 0xffff for primitive restart.
+        const uint32_t vertex_limit = UINT16_MAX;
+
         // A single stride needs no padding. A pass material override also
         // gives every batch the same stride.
-        const uint32_t vertex_limit = state->m_Buffers->m_MaxVertices16Bit;
         if (state->m_MinVertexStride >= state->m_MaxVertexStride)
         {
             return state->m_Buffers->m_VertexCount <= vertex_limit;
@@ -1409,11 +1445,8 @@ namespace dmGameSystem
             state->m_Buffers->m_VertexBuffer = dmRender::NewBufferedRenderBuffer(context, dmRender::RENDER_BUFFER_TYPE_VERTEX_BUFFER);
             state->m_Buffers->m_IndexBuffer = dmRender::NewBufferedRenderBuffer(context, dmRender::RENDER_BUFFER_TYPE_INDEX_BUFFER);
 
-            // WebGL 2 reserves 0xffff for primitive restart. Keep that index
-            // available only on devices that cannot switch to 32-bit indices.
             dmGraphics::HContext graphics = dmRender::GetGraphicsContext(context);
-            bool supports_32_bit = dmGraphics::IsIndexBufferFormatSupported(graphics, dmGraphics::INDEXBUFFER_FORMAT_32);
-            state->m_Buffers->m_MaxVertices16Bit = supports_32_bit ? UINT16_MAX : UINT16_MAX + 1;
+            state->m_Buffers->m_Supports32BitIndices = dmGraphics::IsIndexBufferFormatSupported(graphics, dmGraphics::INDEXBUFFER_FORMAT_32);
         }
 
         // A shorter capture must not draw leftover items from the previous frame.
@@ -1477,7 +1510,9 @@ namespace dmGameSystem
 
         // Choose the width for this frame independently of the storage retained
         // from previous frames. A smaller upload can reuse a larger allocation.
-        renderer->m_Is16BitIndex = CanUse16BitIndices(state);
+        bool fits_16_bit = CanUse16BitIndices(state);
+        renderer->m_UseLocalIndices = !fits_16_bit && !renderer->m_Supports32BitIndices;
+        renderer->m_Is16BitIndex = fits_16_bit || renderer->m_UseLocalIndices;
         size_t index_bytes = state->m_IndexCount * (renderer->m_Is16BitIndex ? sizeof(uint16_t) : sizeof(uint32_t));
         if (index_bytes > renderer->m_IndexMemorySize)
         {
@@ -1560,6 +1595,11 @@ namespace dmGameSystem
         SpriteDrawBuffers* renderer = ((SpriteRenderState*)dispatch_data)->m_Buffers;
         *vertices = renderer->m_VertexBuffer;
         *indices = renderer->m_IndexBuffer;
+    }
+
+    const dmRender::RenderObject* GetSpriteRenderObject(void* dispatch_data, uint32_t index)
+    {
+        return ((SpriteRenderState*)dispatch_data)->m_Buffers->m_RenderObjects[index];
     }
 
     uint32_t GetSpriteVertexBufferCapacity(void* dispatch_data)
