@@ -81,6 +81,12 @@ namespace dmHID
         return context;
     }
 
+    void SetGamepadMappingChangedCallback(HContext context, FGamepadMappingChanged callback, void* callback_ctx)
+    {
+        context->m_GamepadMappingChanged = callback;
+        context->m_GamepadMappingUserdata = callback_ctx;
+    }
+
     void SetGamepadConnectivityCallback(HContext context, FHIDGamepadFunc callback, void* callback_ctx)
     {
         context->m_GamepadConnectivityCallback = callback;

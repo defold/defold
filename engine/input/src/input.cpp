@@ -23,6 +23,7 @@
 #include <dlib/profile.h>
 #include <dlib/dstrings.h>
 #include <dlib/static_assert.h>
+#include <hid_gamepad_mapping.h>
 
 #include "input.h"
 #include "input_private.h"
@@ -75,6 +76,7 @@ namespace dmInput
         if (context->m_HidContext)
         {
             dmHID::SetGamepadConnectivityCallback(context->m_HidContext, 0, 0);
+            dmHID::SetGamepadMappingChangedCallback(context->m_HidContext, 0, 0);
         }
         for (uint32_t i = 0; i < context->m_GamepadConfigs.Size(); ++i)
         {
@@ -617,8 +619,56 @@ namespace dmInput
         return 0x0;
     }
 
+    // Both reconnects and driver changes need the correct layout before HID decodes the first packet.
+    static void PrepareGamepadMapping(HBinding binding, GamepadBinding* gamepad_binding)
+    {
+        char device_name_out[dmHID::MAX_GAMEPAD_NAME_LENGTH] = {};
+        GamepadConfig* config = GetGamepadConfig(binding, gamepad_binding->m_Gamepad, device_name_out, &gamepad_binding->m_Mapping);
+        gamepad_binding->m_DeviceNameHash = device_name_out[0] ? dmHashString64(device_name_out) : 0;
+        if (config)
+        {
+            gamepad_binding->m_DeviceId = config->m_DeviceId;
+            ConfigureGamepadPacketLayout(binding, gamepad_binding, config);
+            gamepad_binding->m_MappingPrepared = true;
+            gamepad_binding->m_NoMapWarning = 0;
+            LogGamepadMapping(binding, gamepad_binding->m_Index, gamepad_binding->m_Gamepad, config, device_name_out);
+        }
+    }
+
+    static void OnGamepadMappingChanged(dmHID::HGamepad gamepad, void* userdata)
+    {
+        HBinding binding = ((Context*)userdata)->m_Binding;
+        if (!binding)
+        {
+            return;
+        }
+
+        for (uint32_t i = 0; i < binding->m_GamepadBindings.Size(); ++i)
+        {
+            GamepadBinding* pad = binding->m_GamepadBindings[i];
+            if (pad->m_Gamepad == gamepad)
+            {
+                // Triggers and action history belong to the player, even if the driver changes.
+                PrepareGamepadMapping(binding, pad);
+                for (uint32_t j = 0; j < pad->m_Triggers.Size(); ++j)
+                {
+                    Action* action = pad->m_Actions.Get(pad->m_Triggers[j].m_ActionId);
+                    action->m_GamepadUnknown = pad->m_DeviceId == UNKNOWN_GAMEPAD_CONFIG_ID;
+                }
+
+                return;
+            }
+        }
+    }
+
     static void SetupGamepadBindings(HBinding binding)
     {
+        Context* context = binding->m_Context;
+        if (context->m_HidContext)
+        {
+            dmHID::SetGamepadMappingChangedCallback(context->m_HidContext, OnGamepadMappingChanged, context);
+        }
+
         for (uint32_t i = 0; i < binding->m_GamepadBindings.Size(); ++i)
         {
             delete binding->m_GamepadBindings[i];
@@ -1220,6 +1270,18 @@ namespace dmInput
         action->m_Released = (action->m_PrevValue >= pressed_threshold && action->m_Value < pressed_threshold) ? 1 : 0;
     }
 
+    // A control omitted by the new mapping has no trigger update to release it.
+    // Controls still mapped will replace this initial zero with the current sample.
+    static void ClearRemappedGamepadAction(Context* context, const dmhash_t* id, Action* action)
+    {
+        ClearAction(0, id, action);
+        if (action->m_PrevValue != 0.0f)
+        {
+            action->m_Dirty = 1;
+            UpdateActionPressedReleased(action, context);
+        }
+    }
+
     static void UpdateActionRepeat(Action* action, const Context* context, float dt)
     {
         if (action->m_Value >= context->m_PressedThreshold)
@@ -1415,7 +1477,15 @@ namespace dmInput
                 if (gamepad_binding == 0x0) {
                     continue;
                 }
-                gamepad_binding->m_Actions.Iterate<void>(ClearAction, 0x0);
+
+                if (gamepad_binding->m_MappingPrepared && gamepad_binding->m_Connected)
+                {
+                    gamepad_binding->m_Actions.Iterate<Context>(ClearRemappedGamepadAction, binding->m_Context);
+                }
+                else
+                {
+                    gamepad_binding->m_Actions.Iterate<void>(ClearAction, 0x0);
+                }
 
                 dmHID::Gamepad* gamepad = gamepad_binding->m_Gamepad;
                 const bool connected = dmHID::IsGamepadConnected(gamepad);
@@ -2115,19 +2185,7 @@ namespace dmInput
                     QueueGamepadDisconnect(binding, gamepad_binding);
                 }
 
-                // Apply the mapping before HID captures the first reconnect packet.
-                char device_name_out[dmHID::MAX_GAMEPAD_NAME_LENGTH] = {};
-                GamepadConfig* selected_config = GetGamepadConfig(binding, gamepad_binding->m_Gamepad, device_name_out, &gamepad_binding->m_Mapping);
-                gamepad_binding->m_DeviceNameHash = device_name_out[0] ? dmHashString64(device_name_out) : 0;
-                if (selected_config)
-                {
-                    gamepad_binding->m_DeviceId = selected_config->m_DeviceId;
-                    ConfigureGamepadPacketLayout(binding, gamepad_binding, selected_config);
-                    // Preserve the layout for the first sample. UpdateBinding records the observed connection.
-                    gamepad_binding->m_MappingPrepared = true;
-                    gamepad_binding->m_NoMapWarning = 0;
-                    LogGamepadMapping(binding, gamepad_index, gamepad_binding->m_Gamepad, selected_config, device_name_out);
-                }
+                PrepareGamepadMapping(binding, gamepad_binding);
                 ResetGamepadBindings(binding, gamepad_binding, gamepad_index);
             } else {
                 gamepad_binding = NewGamepadBinding(binding, gamepad_index, true);

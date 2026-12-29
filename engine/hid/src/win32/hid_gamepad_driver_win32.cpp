@@ -685,7 +685,7 @@ namespace dmHID
 
     void ConfigurePlatformGamepad(PlatformGamepadDevice* device)
     {
-        // A reused slot may switch drivers. Reset it before the connection callback selects a mapping.
+        // Both a replacement and a driver handoff can change the packet layout.
         const dmPlatform::Win32JoystickPacket* sample = dmPlatform::GetWin32JoystickPacket(device->m_Id);
         device->m_IsXInput = sample && sample->m_IsXInput;
         device->m_HasAutomaticIdentity = false;
@@ -708,7 +708,12 @@ namespace dmHID
             device->m_Gamepad->m_ResolveMapping = physical_buttons ? ResolveDirectInputMapping<false, true> : ResolveDirectInputMapping<false, false>;
         }
 
-        device->m_Gamepad->m_LayoutLegacy = true;
+        // A connected recorder may have selected the physical layout explicitly.
+        if (!device->m_Gamepad->m_Connected)
+        {
+            device->m_Gamepad->m_LayoutLegacy = true;
+        }
+
         ClearWin32GamepadControls(device);
     }
 
@@ -800,7 +805,7 @@ namespace dmHID
         }
     }
 
-    void UpdatePlatformGamepad(HContext, PlatformGamepadDevice* device, uint8_t* buttons)
+    void UpdatePlatformGamepad(HContext context, PlatformGamepadDevice* device, uint8_t* buttons)
     {
         Gamepad* gamepad = device->m_Gamepad;
         GamepadPacket& packet = gamepad->m_Packet;
@@ -811,6 +816,17 @@ namespace dmHID
             // Preserve the connection events until the application consumes the packet.
             ClearWin32GamepadControls(device);
             return;
+        }
+
+        // A one-to-one handoff keeps the HID slot connected. Select the new
+        // mapping before it determines button order and stick orientation.
+        if (sample->m_IsXInput != device->m_IsXInput)
+        {
+            ConfigurePlatformGamepad(device);
+            if (gamepad->m_Connected && context->m_GamepadMappingChanged)
+            {
+                context->m_GamepadMappingChanged(gamepad, context->m_GamepadMappingUserdata);
+            }
         }
 
         DM_STATIC_ASSERT(sizeof(packet.m_Axis) >= sizeof(sample->m_Axes), win32_axes_must_fit);

@@ -74,7 +74,9 @@ An anonymous user remains provisional while another live handle could own it.
 When a filter appears on a timer tick, discovery counts previously filtered
 interfaces before displacing a provisional player. A failed enumeration
 leaves working slots in place until the retry. Raw Input can confirm an
-alias without identifying which XInput user owns it.
+alias without identifying which XInput user owns it. A newly resolved
+device path can narrow the remaining users to one after earlier pairings.
+A change in Raw Input counts alone cannot distinguish identical players.
 
 When a complete scan accounts for every XInput interface, an identified
 user counts even before it receives a slot. This lets discovery retire a
@@ -83,7 +85,51 @@ a mixture of ordinary and XInput interfaces for one model and hardware
 IDs cover all its XInput interfaces, that group can keep its handles
 while a different model recovers a lost input sample.
 
+Discovery checks that a proposed DirectInput fallback can open before
+assigning slots. At startup a failed fallback leaves the working XInput
+user eligible on the first frame. When all four XInput users have hardware
+IDs for other models, a Bluetooth filter alone cannot claim a fifth pad.
+It stays on DirectInput until a matching user becomes available. If a
+timer discovers the fourth user, discovery rechecks previously filtered
+Bluetooth devices once. Hardware ID markers and XUSB classes still take
+precedence.
+
+Windows can reuse a user index between polls. A change from one known
+hardware ID to another starts a new assignment with the sample already
+read for that frame. A confirmed handoff keeps the DirectInput player's
+slot. Otherwise the replacement keeps the previous user's slot. Discovery
+assigns slots and retires all replaced identities before notifying callbacks.
+A callback can queue a fresh scan for other arrivals. All confirmed driver
+changes and replacements still publish the sample from this poll.
+
+A one-to-one handoff changes drivers without reconnecting the player.
+HID selects the new layout before decoding the first XInput sample.
+The game keeps the previous action values and repeat timers. A control
+missing from the new mapping returns to zero once. GDC keeps its selected
+packet layout and restarts calibration on a driver change so it never
+compares the new trigger rest values with the old baseline.
+
+A slot alone does not establish continuity. When another unmarked HID
+device or an unresolved path for another model could own an anonymous
+user, the match remains provisional.
+A provisional match, a group transfer without individual assignments,
+or a different controller reusing a slot still uses connection events.
+
 ### Controller limitations
+
+A single new XInput user can arrive one timer tick before its Bluetooth
+filter. If it matches one readable, unmarked player, discovery waits for
+one more check before connecting a second player. Already paired devices
+of the same model do not participate in this decision. A filter at that
+check lets the user inherit the original slot. Otherwise a separate pad
+of the same model waits at most one discovery interval (three seconds).
+A later filter can still leave a temporary duplicate. Several simultaneous
+arrivals do not establish which player to hold back.
+
+During hotplug, a new XInput user without a hardware ID can also belong
+to a live unmarked pad. If opening a second DirectInput device fails,
+discovery can wait one interval before exposing the new user. The live
+pad keeps its slot and input during that interval.
 
 At startup, Windows can report one XInput user without a hardware ID,
 one visible XInput filter and two unmarked HID controllers. Even with

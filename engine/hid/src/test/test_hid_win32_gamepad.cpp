@@ -390,6 +390,26 @@ TEST_F(Win32GamepadTest, DisconnectReleasesXInputTriggers)
     }
 }
 
+// A recorder that selected the physical layout keeps it when the same pad gains an XInput user.
+TEST_F(Win32GamepadTest, RecordingLayoutOnHandoff)
+{
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    ConnectDirectInput();
+    dmHID::SetGamepadLayoutLegacy(m_Gamepad, false);
+    g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[0];
+    g_Mock.m_Connected[3] = true;
+    g_Mock.m_State[3].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::IsGamepadConnected(m_Gamepad));
+    EXPECT_STREQ("J", m_Name);
+    EXPECT_EQ((uint32_t)dmHID::GAMEPAD_MAPPING_SUPPORT_AUTOMATIC, dmHID::GetGamepadMappingSupport(m_Context, m_Gamepad));
+    dmHID::GamepadPacket packet;
+    ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));
+    EXPECT_EQ(1U << dmHID::GAMEPAD_MAPPED_BUTTON_A, packet.m_Buttons[0]);
+    EXPECT_FALSE(packet.m_GamepadDisconnected);
+}
+
 // A slot can change drivers in a single poll. The callback must see the replacement's identity and layout.
 TEST_F(Win32GamepadTest, ReuseSlotAcrossDrivers)
 {

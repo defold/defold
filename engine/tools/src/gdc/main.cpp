@@ -34,6 +34,7 @@
 #include <ddf/ddf.h>
 
 #include <hid/hid.h>
+#include <hid_gamepad_mapping.h>
 #include "mapping.h"
 
 extern "C" void dmExportedSymbols();
@@ -217,7 +218,6 @@ static void sig_handler(int _)
 
 static bool GamepadConnectivityCallback(uint32_t gamepad_index, bool connected, void* userdata)
 {
-    dmHID::HGamepad* selected = (dmHID::HGamepad*)userdata;
     dmHID::HGamepad pad = dmHID::GetGamepad(g_HidContext, gamepad_index);
 
     if (connected)
@@ -237,10 +237,7 @@ static bool GamepadConnectivityCallback(uint32_t gamepad_index, bool connected, 
     else
     {
         // A replacement may reconnect in the same slot during this update.
-        if (*selected == pad)
-        {
-            *selected = dmHID::INVALID_GAMEPAD_HANDLE;
-        }
+        InvalidateCalibration(pad, userdata);
 
         dmLogInfo("Gamepad %u disconnected.", gamepad_index);
     }
@@ -309,6 +306,9 @@ int main(int argc, char *argv[])
     g_HidContext = dmHID::NewContext(new_hid_params);
     dmHID::SetWindow(g_HidContext, window);
     dmHID::SetGamepadConnectivityCallback(g_HidContext, GamepadConnectivityCallback, &gamepad);
+    // A new driver can change trigger rest values without disconnecting the player.
+    // Restart before comparing the first new packet with the old calibration.
+    dmHID::SetGamepadMappingChangedCallback(g_HidContext, InvalidateCalibration, &gamepad);
     bool hid_result = dmHID::Init(g_HidContext);
     if (!hid_result)
     {

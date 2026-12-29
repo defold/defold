@@ -16,6 +16,7 @@
 #define HID_PRIVATE_H
 
 #include "hid.h"
+#include "hid_gamepad_mapping.h"
 
 #include <dlib/array.h>
 #include <dlib/hash.h>
@@ -95,8 +96,12 @@ namespace dmHID
         TextPacket         m_TextPacket;
         MarkedTextPacket   m_MarkedTextPacket;
         AccelerationPacket m_AccelerationPacket;
-        FHIDGamepadFunc    m_GamepadConnectivityCallback;
-        void*              m_GamepadConnectivityUserdata;
+
+        FHIDGamepadFunc        m_GamepadConnectivityCallback;
+        void*                  m_GamepadConnectivityUserdata;
+        FGamepadMappingChanged m_GamepadMappingChanged;
+        void*                  m_GamepadMappingUserdata;
+
         void*              m_NativeContext;
         void*              m_NativeContextUserData;
         dmhash_t           m_StateHash;

@@ -105,6 +105,7 @@ namespace dmPlatform
         uint8_t                   m_Rescan : 1;
         uint8_t                   m_Arrival : 1;
         uint8_t                   m_DeferredPathless : 1;
+        uint8_t                   m_FilteredHid : 1; // A Bluetooth filter may lose its last possible XInput owner.
     };
 
     // Window callbacks and the hidden device listener share the lifetime of the window list.

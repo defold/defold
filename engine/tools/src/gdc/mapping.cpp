@@ -20,6 +20,15 @@
 
 static const uint16_t USB_VENDOR_NINTENDO = 0x057e;
 
+void InvalidateCalibration(dmHID::HGamepad gamepad, void* userdata)
+{
+    dmHID::HGamepad* selected = (dmHID::HGamepad*)userdata;
+    if (*selected == gamepad)
+    {
+        *selected = dmHID::INVALID_GAMEPAD_HANDLE;
+    }
+}
+
 CalibrationSample AcceptSample(bool connected, const dmHID::GamepadPacket& sample, dmHID::GamepadPacket* packet)
 {
     if (!connected || sample.m_GamepadDisconnected)

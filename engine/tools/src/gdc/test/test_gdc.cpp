@@ -111,6 +111,20 @@ TEST(Gdc, LostSamplePreservesRest)
     EXPECT_EQ(SAMPLE_DISCONNECTED, AcceptSample(true, rest, &packet));
 }
 
+// A new driver changes the resting trigger values. Discard only the selected pad's old baseline.
+TEST(Gdc, RestartCalibrationOnDriverChange)
+{
+    dmHID::NewContextParams params;
+    dmHID::HContext context = dmHID::NewContext(params);
+    dmHID::HGamepad first = dmHID::GetGamepad(context, 0);
+    dmHID::HGamepad selected = first;
+    InvalidateCalibration(dmHID::GetGamepad(context, 1), &selected);
+    EXPECT_EQ(first, selected);
+    InvalidateCalibration(first, &selected);
+    EXPECT_EQ(dmHID::INVALID_GAMEPAD_HANDLE, selected);
+    dmHID::DeleteContext(context);
+}
+
 // An XInput pad can acquire a hardware GUID while the user is still assigning buttons.
 TEST(Gdc, LateHardwareIdentity)
 {

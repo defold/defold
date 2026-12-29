@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "mock_win32_joystick.h"
+#include "../../../platform/src/win32/platform_context.h"
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 #include <ddf/ddf.h>
@@ -126,6 +127,8 @@ class Win32GamepadInput : public jc_test_base_class
         ASSERT_EQ(product, config.m_Guid.m_Product);
     }
 
+    void PrepareDriverHandoff(unsigned slot);
+    void CheckDriverHandoff(unsigned slot, unsigned user, bool user_first, bool device_change);
     void CheckXInputButtons(const XInputButtonLayout* layouts, uint32_t count);
     void CheckSparseGdcRecording(const char* name);
     void CheckDirectInputTriggers(bool has_stick, bool has_left);
@@ -177,6 +180,24 @@ class Win32GamepadHotplug : public Win32GamepadInput
         OpenInput(TEST_GAMEPADS);
     }
 
+    void PreparePairedHandoff(unsigned paired, WORD product, bool late_id)
+    {
+        g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+        g_Mock.m_DirectButtonCount = 10;
+        g_Mock.m_DirectDeviceCount = 1;
+        g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+        g_Mock.m_DirectPaths[1] = L"HID#PAD#B";
+        g_Mock.m_DirectProducts[0] = MAKELONG(0x045e, product);
+        g_Mock.m_Connected[paired] = true;
+        g_Mock.m_XInputProduct[paired] = late_id ? 0 : product;
+        DeviceChanged();
+
+        g_Mock.m_DirectDeviceCount = 2;
+        PrepareDriverHandoff(1);
+        // A delayed ID becomes readable on the same scan as the second pad's XInput user.
+        g_Mock.m_XInputProduct[paired] = product;
+    }
+
     void CheckXInputFallback(const char* name)
     {
         for (unsigned raw = 0; raw < 2; ++raw)
@@ -208,6 +229,173 @@ class Win32GamepadHotplug : public Win32GamepadInput
     }
 
 };
+
+void Win32GamepadInput::PrepareDriverHandoff(unsigned slot)
+{
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_RPAD_DOWN, "button" },
+        { dmInputDDF::GAMEPAD_RSTICK_RIGHT, "stick" },
+        { dmInputDDF::GAMEPAD_RTRIGGER, "trigger" },
+        { dmInputDDF::GAMEPAD_LTRIGGER, "other" },
+        { dmInputDDF::GAMEPAD_CONNECTED, "connect" },
+        { dmInputDDF::GAMEPAD_DISCONNECTED, "disconnect" },
+    };
+    Bind(triggers, DM_ARRAY_SIZE(triggers));
+    dmInput::SetRepeat(m_Context, 0.01f, 1.0f);
+    g_Mock.m_DirectStates[slot].rgdwPOV[0] = 0xffffffff;
+    DeviceChanged();
+}
+
+void Win32GamepadInput::CheckDriverHandoff(unsigned slot, unsigned user, bool user_first, bool device_change)
+{
+    g_Mock.m_XInputProduct[user] = HIWORD(MockDirectProductId());
+    if (user_first)
+    {
+        g_Mock.m_Connected[user] = true;
+        dmPlatform::g_Win32.m_Joysticks.m_LastScan = GetTickCount() - 3000;
+        Update();
+        EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(slot + 1));
+    }
+
+    const dmhash_t held[] = { dmHashString64("button"), dmHashString64("stick"), dmHashString64("trigger") };
+    g_Mock.m_DirectStates[slot].rgbButtons[0] = 0x80;
+    g_Mock.m_DirectStates[slot].lRx = 32767;
+    g_Mock.m_DirectStates[slot].lZ = -32768;
+    g_Mock.m_State[user].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+    for (unsigned frame = 0; frame < 4; ++frame)
+    {
+        if (frame == 1)
+        {
+            // The same pad gains independent triggers. Only the newly visible left trigger should press.
+            g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[slot];
+            g_Mock.m_Connected[user] = true;
+            g_Mock.m_State[user].Gamepad.sThumbRX = 32767;
+            g_Mock.m_State[user].Gamepad.bRightTrigger = 255;
+            g_Mock.m_State[user].Gamepad.bLeftTrigger = 255;
+            if (device_change)
+            {
+                SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
+            }
+            else
+            {
+                dmPlatform::g_Win32.m_Joysticks.m_LastScan = GetTickCount() - 3000;
+            }
+        }
+        else if (frame == 2)
+        {
+            g_Mock.m_State[user] = XINPUT_STATE();
+        }
+
+        Update();
+        const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(slot);
+        EXPECT_TRUE(packet && packet->m_IsXInput == (frame != 0));
+        unsigned seen[DM_ARRAY_SIZE(held)] = {};
+        unsigned other = 0;
+        dmInput::ActionIterator it = dmInput::IterateActions(m_Context);
+        while (dmInput::ActionIterateNext(&it))
+        {
+            const dmInput::InputAction* action = dmInput::GetInputAction(&it);
+            EXPECT_EQ(slot, action->m_GamepadIndex);
+            EXPECT_FALSE(action->m_GamepadConnected);
+            EXPECT_FALSE(action->m_GamepadDisconnected);
+            if (action->m_ActionId == dmHashString64("other"))
+            {
+                ++other;
+                EXPECT_EQ(frame == 1, (bool)action->m_Pressed);
+                EXPECT_EQ(frame == 2, (bool)action->m_Released);
+            }
+
+            for (unsigned i = 0; i < DM_ARRAY_SIZE(held); ++i)
+            {
+                if (action->m_ActionId == held[i])
+                {
+                    ++seen[i];
+                    EXPECT_EQ(frame == 0, (bool)action->m_Pressed);
+                    EXPECT_EQ(frame == 1, (bool)action->m_Repeated);
+                    EXPECT_EQ(frame == 2, (bool)action->m_Released);
+                    EXPECT_EQ(frame < 2 ? 1.0f : 0.0f, action->m_Value);
+                }
+            }
+        }
+
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(held); ++i)
+        {
+            EXPECT_EQ(frame < 3 ? 1U : 0U, seen[i]);
+        }
+
+        EXPECT_EQ(frame == 1 || frame == 2 ? 1U : 0U, other);
+    }
+}
+
+// Simultaneous filter and user discovery must preserve the held actions and their repeat timers.
+TEST_F(Win32GamepadInput, BluetoothHandoff)
+{
+    PrepareDriverHandoff(0);
+    CheckDriverHandoff(0, 3, false, false);
+}
+
+// A timer-only user can precede its filter. The intervening press must survive the driver switch.
+TEST_F(Win32GamepadInput, BluetoothHandoffAfterUser)
+{
+    PrepareDriverHandoff(0);
+    CheckDriverHandoff(0, 3, true, false);
+}
+
+// An already paired pad of the same model cannot turn the next pad's held button into two player presses.
+TEST_F(Win32GamepadHotplug, BluetoothHandoffBesidePairedPlayer)
+{
+    for (unsigned timing = 0; timing < 4; ++timing)
+    {
+        if (timing)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        PreparePairedHandoff(0, 0x028e, false);
+        const bool user_first = (timing & 1) != 0;
+        const bool device_change = (timing & 2) != 0;
+        CheckDriverHandoff(1, 3, user_first, device_change);
+    }
+}
+
+// Resolving another player's hardware ID on a timer must not give one Bluetooth pad two player slots.
+TEST_F(Win32GamepadHotplug, BluetoothUserBeforeFilterBesidePairedPlayer)
+{
+    unsigned cases = 0;
+    for (unsigned paired = 0; paired < XUSER_MAX_COUNT; ++paired)
+    {
+        for (unsigned user = 0; user < XUSER_MAX_COUNT; ++user)
+        {
+            if (user == paired)
+            {
+                continue;
+            }
+
+            for (unsigned variant = 0; variant < 8; ++variant)
+            {
+                if (cases)
+                {
+                    TearDown();
+                    SetUp();
+                }
+
+                const bool late_id = (variant & 1) != 0;
+                const WORD product = (variant & 2) ? 0x02fd : 0x028e;
+                const bool device_change = (variant & 4) != 0;
+                PreparePairedHandoff(paired, product, late_id);
+                CheckDriverHandoff(1, user, true, device_change);
+
+                const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
+                EXPECT_TRUE(first && first->m_IsXInput && first->m_XInputHardwareId == g_Mock.m_DirectProducts[0]);
+                EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(2));
+                ++cases;
+            }
+        }
+    }
+
+    EXPECT_EQ(96U, cases);
+}
 
 // A replacement between polls must release the old button and disconnect before announcing the idle pad.
 TEST_F(Win32GamepadHotplug, ReplaceXInputBetweenPolls)
@@ -559,6 +747,40 @@ TEST_F(Win32CustomMappings, PreviousBobGenericXbox)
     EXPECT_EQ(dmHashString64("Generic Xbox"), pad->m_DeviceNameHash);
     EXPECT_EQ(1.0f, dmInput::GetValue(pad, dmHashString64("shoulder")));
     EXPECT_EQ(0.0f, dmInput::GetValue(pad, dmHashString64("back")));
+}
+
+// An anonymous XInput user can select a narrower mapping. Release the old control once without a replug.
+TEST_F(Win32CustomMappings, HandoffDropsBinding)
+{
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_START, "start" },
+        { dmInputDDF::GAMEPAD_DISCONNECTED, "disconnect" },
+        { dmInputDDF::GAMEPAD_CONNECTED, "connect" },
+    };
+    Bind(triggers, DM_ARRAY_SIZE(triggers));
+    g_Mock.m_DirectDeviceCount = 1;
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectProducts[0] = MAKELONG(0x046d, 0xc21d);
+    g_Mock.m_DirectButtonCount = 10;
+    g_Mock.m_DirectStates[0].rgbButtons[4] = 0x80;
+    DeviceChanged();
+    dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+    ASSERT_EQ(dmHashString64("Custom F310"), pad->m_DeviceNameHash);
+    ASSERT_TRUE(dmInput::Pressed(pad, dmHashString64("start")));
+
+    g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[0];
+    g_Mock.m_Connected[0] = true;
+    DeviceChanged();
+    ASSERT_EQ(dmHashString64("Generic Xbox"), pad->m_DeviceNameHash);
+    dmInput::ActionIterator it = dmInput::IterateActions(m_Context);
+    ASSERT_TRUE(dmInput::ActionIterateNext(&it));
+    const dmInput::InputAction* action = dmInput::GetInputAction(&it);
+    EXPECT_EQ(dmHashString64("start"), action->m_ActionId);
+    EXPECT_TRUE(action->m_Released);
+    EXPECT_FALSE(dmInput::ActionIterateNext(&it));
+    Update();
+    it = dmInput::IterateActions(m_Context);
+    EXPECT_FALSE(dmInput::ActionIterateNext(&it));
 }
 
 // A previous F310 recording can use the database axes and still have different button assignments.

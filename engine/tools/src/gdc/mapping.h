@@ -45,6 +45,7 @@ enum CalibrationSample
     SAMPLE_DISCONNECTED
 };
 
+void              InvalidateCalibration(dmHID::HGamepad gamepad, void* userdata);
 CalibrationSample AcceptSample(bool connected, const dmHID::GamepadPacket& sample, dmHID::GamepadPacket* packet);
 bool              FinishRecording(Driver* driver, bool xinput, const char* guid, const char* device);
 bool              IsTriggerID(uint32_t trigger_id);
