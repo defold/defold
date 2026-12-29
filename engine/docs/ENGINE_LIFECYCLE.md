@@ -43,11 +43,9 @@ The reboot sequence is connected to the lua function [sys.reboot()](https://defo
 ### App Create / Destroy
 
 The app create/destroy are calling [dmEngineInitialize()](../engine/src/engine.cpp)/[dmEngineFinalize()](../engine/src/engine.cpp) respectively.
-Logs and sockets live for the session. The engine service extension starts the debug HTTP listener in `AppInitialize()`. It closes the listener in `Unregister()`, after all `AppFinalize()` callbacks have had a chance to remove their HTTP routes.
+The log server and socket library live for the session. The engine service extension creates the debug HTTP server in `AppInitialize()` and deletes it in `Unregister()`, after all extensions have had a chance to remove their HTTP routes in `AppFinalize()`.
 
-On `APP_EXIT_CODE_REBOOT`, the service returns `RESULT_KEEP_REGISTERED` from `AppFinalize()`. This defers `Unregister()` and preserves the registration's callbacks and user data. The next engine skips `Register()` for this extension and runs `AppInitialize()` with the new context registry. Each engine still has its own instance ID. Extensions returning `RESULT_OK` register again as usual.
-
-If a reboot fails before the service attaches, a host can retry in the same session and reuse the listener. If the host ends the session instead, `dmEngineFinalize()` unregisters retained extensions before shutting down sockets. The next session creates a new listener with the current log port.
+On `APP_EXIT_CODE_REBOOT`, the extension saves the bound HTTP port in `AppFinalize()`. The next `AppInitialize()` consumes the saved port, tries to reuse it for a dynamically configured server and assigns a new engine instance ID. If the project fails to load before `AppInitialize()`, the old listener is already closed. The next engine started in the same process can still reuse the port.
 
 The initialize/finalize functions are also calling any platform specific functions that are needed to setup the app.
 
@@ -63,7 +61,7 @@ The init function is responsible for:
 
 * Loading the `game.projectc`
 * Native Extensions `AppInitialize()`
-  * The engine service creates or reuses the debug web server and publishes it in the context registry.
+  * The engine service publishes the debug web server in the context registry.
 * Setting up each internal systems
   * HID + Input
   * Window

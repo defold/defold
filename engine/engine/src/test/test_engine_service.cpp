@@ -118,7 +118,24 @@ TEST_F(EngineTest, DiscoveryRetryDelayBackoffCapsAtThirtySeconds)
 
 #if !defined(__EMSCRIPTEN__)
 
-class EngineServiceOpenAPITest : public HttpServiceTest
+class EngineServiceHttpTest : public HttpServiceTest
+{
+    public:
+    void ReadInstance(char* instance, uint32_t size)
+    {
+        m_RequestInstance = 0;
+        Fetch("GET", "/state");
+        ASSERT_EQ(200, m_Status);
+        dmJson::Document json(32);
+        ASSERT_TRUE(json.Parse(m_Body.Begin(), m_Body.Size() - 1, 0, dmJson::PARSE_DECODE_VALUES));
+        const char* value = json.String(json.Field(0, "engine_instance_id"), 0);
+        ASSERT_NE((const char*)0, value);
+        dmStrlCpy(instance, value, size);
+    }
+
+};
+
+class EngineServiceOpenAPITest : public EngineServiceHttpTest
 {
     public:
     dmEngineService::HEngineService m_Service;
@@ -170,18 +187,6 @@ class EngineServiceOpenAPITest : public HttpServiceTest
     {
         Fetch("GET", "/state");
         CheckDetachedResponse();
-    }
-
-    void ReadInstance(char* instance, uint32_t size)
-    {
-        m_RequestInstance = 0;
-        Fetch("GET", "/state");
-        ASSERT_EQ(200, m_Status);
-        dmJson::Document json(32);
-        ASSERT_TRUE(json.Parse(m_Body.Begin(), m_Body.Size() - 1, 0, dmJson::PARSE_DECODE_VALUES));
-        const char* value = json.String(json.Field(0, "engine_instance_id"), 0);
-        ASSERT_NE((const char*)0, value);
-        dmStrlCpy(instance, value, size);
     }
 
     static void ExtensionHandler(void* context, dmWebServer::Request* request)
@@ -618,7 +623,7 @@ TEST_F(EngineServiceOpenAPITest, InstanceHeaderStorageOverflow)
     }
 }
 
-// A request admitted before reboot must be revalidated when its buffered upload resumes.
+// A borrowed server must revalidate a buffered upload when a different engine attaches.
 TEST_F(EngineServiceOpenAPITest, InstanceValidationDuringUpload)
 {
     uint32_t calls[2] = {};
@@ -812,40 +817,41 @@ static dmExtension::Result ProbeListenerOnAppFinalize(dmExtension::AppParams* pa
     return dmExtension::RESULT_OK;
 }
 
-// The listener must survive reboot and all AppFinalize callbacks, then close on exit before dmEngineFinalize.
+// Each listener must outlive all AppFinalize callbacks, then release its port for the next engine.
 TEST_F(EngineTest, EngineServiceListenerAcrossReboot)
 {
     char project[512];
     dmTestUtil::MakeHostPathf(project, sizeof(project), "%s/game.projectc", CONTENT_ROOT);
     const char* argv[] = { "test_engine", "--config=dmengine.unload_builtins=0", "--config=bootstrap.main_collection=/service/runtime.collectionc", project };
-    dmWebServer::HServer servers[2] = {};
-    ListenerProbe listeners[2] = {};
-    bool window_services[2] = {};
+    uint16_t port = 0;
 
     InitializeTestEngine();
-    for (uint32_t i = 0; i < DM_ARRAY_SIZE(servers); ++i)
+    for (uint32_t i = 0; i < 3; ++i)
     {
         dmEngine::HEngine engine = dmEngineCreate(DM_ARRAY_SIZE(argv), (char**)argv);
-        if (engine)
+        EXPECT_NE((dmEngine::HEngine)0, engine);
+        if (!engine)
         {
-            servers[i] = (dmWebServer::HServer)ContextRegistryGet(engine->m_ContextRegistry, WEBSERVER_CONTEXT_NAME);
-            listeners[i].m_Port = GetTestHttpPort(engine);
-            ContextRegistrySet(engine->m_ContextRegistry, "test_listener_probe", &listeners[i]);
-            window_services[i] = ContextRegistryGet(engine->m_ContextRegistry, dmPlatformService::CONTEXT_NAME) != 0;
-            engine->m_RunResult.m_Action = i == 0 ? dmEngine::RunResult::REBOOT : dmEngine::RunResult::EXIT;
-            dmEngineDestroy(engine);
-            EXPECT_EQ(dmSocket::RESULT_ADDRINUSE, listeners[i].m_BindResult);
-            EXPECT_EQ(i == 0 ? dmSocket::RESULT_ADDRINUSE : dmSocket::RESULT_OK, TryBindServicePort(listeners[i].m_Port));
+            break;
         }
+
+        ListenerProbe listener = { GetTestHttpPort(engine), dmSocket::RESULT_OK };
+        ContextRegistrySet(engine->m_ContextRegistry, "test_listener_probe", &listener);
+        if (i == 0)
+        {
+            port = listener.m_Port;
+            EXPECT_NE(0, port);
+        }
+
+        EXPECT_EQ(port, listener.m_Port);
+        EXPECT_NE((void*)0, ContextRegistryGet(engine->m_ContextRegistry, dmPlatformService::CONTEXT_NAME));
+        engine->m_RunResult.m_Action = i < 2 ? dmEngine::RunResult::REBOOT : dmEngine::RunResult::EXIT;
+        dmEngineDestroy(engine);
+        EXPECT_EQ(dmSocket::RESULT_ADDRINUSE, listener.m_BindResult);
+        EXPECT_EQ(dmSocket::RESULT_OK, TryBindServicePort(port));
     }
 
     dmEngineFinalize();
-
-    ASSERT_NE((dmWebServer::HServer)0, servers[0]);
-    ASSERT_EQ(servers[0], servers[1]);
-    ASSERT_NE(0, listeners[0].m_Port);
-    ASSERT_EQ(listeners[0].m_Port, listeners[1].m_Port);
-    ASSERT_TRUE(window_services[0] && window_services[1]);
 }
 
 // Closing the window ends the run loop without an explicit exit action. The listener must still close.
@@ -865,12 +871,11 @@ TEST_F(EngineTest, EngineServiceListenerAfterWindowClose)
     dmEngineFinalize();
 }
 
-class FailedRebootTest : public HttpServiceTest
+class FailedRebootTest : public EngineServiceHttpTest
 {
     public:
-    dmEngine::HEngine    m_Engine;
-    dmWebServer::HServer m_Server;
-    uint16_t             m_Port;
+    dmEngine::HEngine m_Engine;
+    uint16_t          m_Port;
 
     dmEngine::HEngine CreateConnectionApp()
     {
@@ -884,8 +889,6 @@ class FailedRebootTest : public HttpServiceTest
         InitializeTestEngine();
         m_Engine = CreateConnectionApp();
         ASSERT_NE((dmEngine::HEngine)0, m_Engine);
-        m_Server = (dmWebServer::HServer)ContextRegistryGet(m_Engine->m_ContextRegistry, WEBSERVER_CONTEXT_NAME);
-        ASSERT_NE((dmWebServer::HServer)0, m_Server);
         m_Port = GetTestHttpPort(m_Engine);
         ASSERT_NE(0, m_Port);
         m_Engine->m_RunResult.m_Action = dmEngine::RunResult::REBOOT;
@@ -893,7 +896,7 @@ class FailedRebootTest : public HttpServiceTest
         const char* invalid[] = { "test_engine", "missing-m0-project.projectc" };
         m_Engine = dmEngineCreate(DM_ARRAY_SIZE(invalid), (char**)invalid);
         ASSERT_EQ((dmEngine::HEngine)0, m_Engine);
-        EXPECT_EQ(dmSocket::RESULT_ADDRINUSE, TryBindServicePort(m_Port));
+        EXPECT_EQ(dmSocket::RESULT_OK, TryBindServicePort(m_Port));
     }
 
     void TearDown()
@@ -919,20 +922,56 @@ class FailedRebootTest : public HttpServiceTest
 
 };
 
-// A load failure before AppInitialize must leave the reboot listener reusable by an in-session retry.
+// A retry after a load failure before AppInitialize can recreate the service on the saved port.
 TEST_F(FailedRebootTest, EngineServiceListenerAfterFailedReboot)
 {
     m_Engine = CreateConnectionApp();
     ASSERT_NE((dmEngine::HEngine)0, m_Engine);
-    EXPECT_EQ(m_Server, (dmWebServer::HServer)ContextRegistryGet(m_Engine->m_ContextRegistry, WEBSERVER_CONTEXT_NAME));
-    EXPECT_EQ(m_Port, GetTestHttpPort(m_Engine));
-    m_Engine->m_RunResult.m_Action = dmEngine::RunResult::EXIT;
+    ASSERT_EQ(m_Port, GetTestHttpPort(m_Engine));
+    char previous[96];
+    ReadInstance(previous, sizeof(previous));
+
+    m_Engine->m_RunResult.m_Action = dmEngine::RunResult::REBOOT;
     dmEngineDestroy(m_Engine);
-    m_Engine = 0;
-    EXPECT_EQ(dmSocket::RESULT_OK, TryBindServicePort(m_Port));
+    m_Engine = CreateConnectionApp();
+    ASSERT_NE((dmEngine::HEngine)0, m_Engine);
+    ASSERT_EQ(m_Port, GetTestHttpPort(m_Engine));
+    char current[96];
+    ReadInstance(current, sizeof(current));
+    EXPECT_NE(0, strcmp(previous, current));
+    m_RequestInstance = previous;
+    Fetch("GET", "/state");
+    ASSERT_EQ(410, m_Status);
 }
 
-// Ending the session without retrying must free the listener and its cached log port.
+// A competing listener can claim the port between engines. Only dynamic ports may fall back.
+TEST_F(FailedRebootTest, RebootPortTaken)
+{
+    dmSocket::Socket socket;
+    ASSERT_EQ(dmSocket::RESULT_OK, dmSocket::New(dmSocket::DOMAIN_IPV4, dmSocket::TYPE_STREAM, dmSocket::PROTOCOL_TCP, &socket));
+    dmSocket::Address address;
+    address.m_family = dmSocket::DOMAIN_IPV4;
+    EXPECT_EQ(dmSocket::RESULT_OK, dmSocket::Bind(socket, address, m_Port));
+    EXPECT_EQ(dmSocket::RESULT_OK, dmSocket::Listen(socket, 1));
+
+    m_Engine = CreateConnectionApp();
+    dmSocket::Delete(socket);
+    ASSERT_NE((dmEngine::HEngine)0, m_Engine);
+    if (dmEngineService::GetServicePort(8001))
+    {
+        ASSERT_EQ(0, GetTestHttpPort(m_Engine));
+        return;
+    }
+
+    ASSERT_NE(m_Port, GetTestHttpPort(m_Engine));
+    m_Port = GetTestHttpPort(m_Engine);
+    ASSERT_NE(0, m_Port);
+    Fetch("GET", "/ping");
+    ASSERT_EQ(200, m_Status);
+    ASSERT_STREQ("PONG\n", m_Body.Begin());
+}
+
+// An abandoned reboot must release the listener. The next service must advertise the current log port.
 TEST_F(FailedRebootTest, FinalizeWithoutRetry)
 {
     dmEngineFinalize();
@@ -993,7 +1032,7 @@ TEST_F(EngineServiceRuntimeTest, HeadlessWindow)
     ASSERT_EQ(0U, m_Engine->m_Stats.m_FrameCount);
 }
 
-// An existing /window owner must prevent startup and retain its route through failed-engine cleanup.
+// A /window conflict must leave the engine ready and the original handler intact through teardown.
 TEST_F(EngineServiceRuntimeTest, WindowRouteConflict)
 {
     dmWebServer::HServer server = dmEngineService::GetWebServer(m_Service);
@@ -1002,9 +1041,13 @@ TEST_F(EngineServiceRuntimeTest, WindowRouteConflict)
     params.m_Userdata = (void*)"original";
     ASSERT_EQ(dmWebServer::RESULT_OK, dmWebServer::AddHandler(server, "/window", &params));
 
-    EXPECT_FALSE(InitProject());
-    EXPECT_EQ((dmPlatformService::HService)0, PlatformService());
-    ExpectState(false, 0);
+    ASSERT_TRUE(InitProject());
+    ASSERT_EQ((dmPlatformService::HService)0, PlatformService());
+    ExpectState(true, 0);
+    Fetch("GET", "/window");
+    ASSERT_EQ(200, m_Status);
+    ASSERT_STREQ("original", m_Body.Begin());
+
     dmEngine::Delete(m_Engine);
     m_Engine = 0;
     ExpectDetachedState();
@@ -1173,7 +1216,7 @@ TEST_F(EngineServiceRuntimeTest, WindowResizeWaitsForSimulation)
     }
 }
 
-// An unread large response must allow engine frames, observations and reboot to complete.
+// A borrowed server can finish an unread response while the host replaces the engine.
 TEST_F(EngineServiceRuntimeTest, SlowReaderAcrossReboot)
 {
     ASSERT_TRUE(InitProject());
@@ -1518,7 +1561,7 @@ TEST_F(EngineServiceReloadTest, ReloadBodyLimit)
 TEST_F(EngineServiceOpenAPITest, BuiltinDocument)
 {
     dmEngineService::InitProfiler(m_Service, 0, 0);
-    dmEngineService::InitProfiler(m_Service, 0, 0); // Reboot reuses the service.
+    dmEngineService::InitProfiler(m_Service, 0, 0); // A host can reuse a borrowed server.
     Fetch("GET", "/openapi.json");
     ASSERT_EQ(dmHttpClient::RESULT_OK, m_Result);
     ASSERT_EQ(200, m_Status);
@@ -1545,7 +1588,7 @@ TEST_F(EngineServiceOpenAPITest, BuiltinDocument)
 TEST_F(EngineServiceOpenAPITest, GPUTraceRegistration)
 {
     dmEngineService::InitProfiler(m_Service, 0, 0);
-    dmEngineService::InitProfiler(m_Service, 0, 0); // Reboot reuses the service.
+    dmEngineService::InitProfiler(m_Service, 0, 0); // A host can reuse a borrowed server.
     Fetch("GET", "/openapi.json");
     ASSERT_EQ(200, m_Status);
     const char* key = "\"/profiler/gputrace\":";
@@ -1717,7 +1760,7 @@ TEST_P(EngineServiceOpenAPITest, ExtensionLifecycle)
         ASSERT_STREQ("text/plain", m_ContentType);
         ASSERT_STREQ("Profiler state is not initialized", m_Body.Begin());
 
-        dmEngineService::InitProfiler(m_Service, 0, 0); // Reboot reuses the service.
+        dmEngineService::InitProfiler(m_Service, 0, 0); // A host can reuse a borrowed server.
     }
 
     Fetch("GET", "/");

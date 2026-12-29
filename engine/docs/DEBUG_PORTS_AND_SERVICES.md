@@ -197,16 +197,19 @@ Discover the existing service port, check `/info` and `/openapi.json`, then poll
 and accept no wait/timeout parameter. On an instance change, discard old
 observations and reacquire subsystem state. Detect frame progress by a changed
 value or unsigned modular comparison: the counter wraps at 32 bits without
-changing the instance identity. Already queued responses keep the identity and
-state sampled before teardown. Intermediate startup/teardown states need not be
-observable; the service provides no event history.
+changing the instance identity. Intermediate startup and teardown states may
+be unobservable. The service provides no event history.
+
+Reboot closes the HTTP listener and its connections. Clients should reconnect
+and check `/state` again. The new server tries to reuse the previous port. If
+another process has claimed a dynamically assigned port, the engine requests
+and announces a new one. If a fixed port is busy, the engine continues
+without the HTTP service.
 
 The engine service publishes the shared HTTP server in `AppInitialize`. Extension
 initialization order is unspecified within each phase. Platform, Recording and
 Screenshot look up `WEBSERVER_CONTEXT_NAME` in `Initialize`, after all
-`AppInitialize` callbacks have run. The listener stays open across reboots.
-When the server is available, the platform service must register `/window`
-for startup to succeed. A conflicting handler causes initialization to fail.
+`AppInitialize` callbacks have run.
 
 ### Window metrics and resizing
 
@@ -219,9 +222,10 @@ remain in `/state`.
 
 The extension advances resizing through its ordinary `Update` callback, before a
 graphics frame begins. `Finalize` detaches the window and retires receipts
-before native teardown; `AppFinalize` unregisters the routes and frees the service. Reboot
-registers a new service on the same HTTP server. Release engines omit the library
-and extension; headless debug engines retain the observation routes.
+before native teardown. `AppFinalize` unregisters the routes and frees the service.
+After reboot, the extension registers its routes on the new HTTP server.
+Release engines omit the library and extension. Headless debug engines retain the
+observation routes.
 
 `GET /window` reads the surface metrics on demand. All window routes return JSON with
 `Cache-Control: no-store` and accept only their documented exact paths/methods.

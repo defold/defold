@@ -55,7 +55,6 @@ namespace dmEngineService
     // Allocate an instance ID and leave both flags false until STATE_INITIALIZED.
     void OnEngineInit(HEngineService engine_service);
     // Finish service operations that depend on the engine before its contexts are destroyed.
-    // Called on shutdown and reboot; the service itself remains alive across reboots.
     void OnEngineDelete(HEngineService engine_service);
 
     struct ResourceHandlerParams

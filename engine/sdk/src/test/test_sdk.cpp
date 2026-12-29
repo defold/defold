@@ -59,7 +59,7 @@ TEST(testSdk, Basic)
     ASSERT_TRUE(g_TestCustomEventDTValid);
     ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::Finalize(&params));
 
-    dmExtension::AppFinalize(&appparams, dmExtension::APP_FINALIZE_ENGINE);
+    dmExtension::AppFinalize(&appparams);
     dmExtension::ParamsFinalize(&params);
     dmExtension::AppParamsFinalize(&appparams);
     ASSERT_EQ(0, g_TestAppInitCount);

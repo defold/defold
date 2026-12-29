@@ -78,7 +78,7 @@ protected:
         dmExtension::AppParams app_params;
         dmExtension::AppParamsInitialize(&app_params);
         app_params.m_ConfigFile = m_ConfigFile;
-        dmExtension::AppFinalize(&app_params, dmExtension::APP_FINALIZE_ENGINE);
+        dmExtension::AppFinalize(&app_params);
         dmExtension::AppParamsFinalize(&app_params);
     }
 

@@ -154,7 +154,7 @@ TEST(ProfilerBasic, LogDispatchSpansAppInitialization)
     dmLog::LogFinalize();
     ProfileFinalize();
     app_params.m_ExitStatus = EXTENSION_APP_EXIT_CODE_EXIT;
-    dmExtension::Result finalize_result = dmExtension::AppFinalize(&app_params, dmExtension::APP_FINALIZE_ENGINE);
+    dmExtension::Result finalize_result = dmExtension::AppFinalize(&app_params);
     ExtensionAppParamsFinalize(&app_params);
     dmConfigFile::Delete(config);
     dmConditionVariable::Delete(context.m_Changed);

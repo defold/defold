@@ -59,8 +59,8 @@ extern uint32_t PROFILER_HTML_SIZE;
 
 namespace dmEngineService
 {
-    // Keep the listener and outstanding connections across engine reboots.
-    static HEngineService g_Service;
+    static HEngineService g_OwnedService;
+    static uint16_t       g_RebootPort;
 
     static const char INFO_TEMPLATE[] =
         "{\"version\": \"${ENGINE_VERSION}\", \"platform\": \"${ENGINE_PLATFORM}\", \"sha1\": \"${ENGINE_SHA1}\", \"log_port\": \"${DEFOLD_LOG_PORT}\", \"service_api_version\": 2}";
@@ -379,19 +379,36 @@ namespace dmEngineService
             dmWebServer::SendAttribute(request, "Cache-Control", "no-store");
         }
 
-        bool Init(uint16_t port)
+        static void LogServiceStartError(uint16_t port, int result)
         {
-            m_StartTime = dmTime::GetTime();
-            m_StartMonotonicTime = dmTime::GetMonotonicTime();
+            char message[128];
+            dmSnPrintf(message, sizeof(message), "Failed to start the engine web server on port %u (result %d).", (unsigned int)port, result);
+
+            // The editor must drop the previous URL even when the project filters ERROR.
+            if (dmLogGetLevel() > LOG_SEVERITY_ERROR)
+            {
+                fprintf(stderr, "ERROR:ENGINE: %s\n", message);
+            }
+            else
+            {
+                dmLogError("%s", message);
+            }
+        }
+
+        bool Init(uint16_t configured_port, uint16_t reboot_port)
+        {
             dmSys::SystemInfo info;
             dmSys::GetSystemInfo(&info);
             char host_name[128] = {0};
             dmSocket::GetHostname(host_name, sizeof(host_name));
 
+            dmWebServer::NewParams params;
+            params.m_Port = configured_port ? configured_port : reboot_port;
             dmSocket::Address local_address;
             dmSocket::Result sockr = dmSocket::GetLocalAddress(&local_address);
             if (sockr != dmSocket::RESULT_OK)
             {
+                LogServiceStartError(params.m_Port, sockr);
                 return false;
             }
 
@@ -419,13 +436,18 @@ namespace dmEngineService
             dmStrlCat(m_Name, " - ", sizeof(m_Name));
             dmStrlCat(m_Name, info.m_SystemName, sizeof(m_Name));
 
-            dmWebServer::NewParams params;
-            params.m_Port = port;
             dmWebServer::HServer web_server;
             dmWebServer::Result r = dmWebServer::New(&params, &web_server);
+            if (r == dmWebServer::RESULT_SOCKET_ERROR && !configured_port && reboot_port)
+            {
+                dmLogWarning("Failed to reuse engine service port %u after reboot. Requesting a new dynamic port.", (unsigned int)reboot_port);
+                params.m_Port = 0;
+                r = dmWebServer::New(&params, &web_server);
+            }
+
             if (r != dmWebServer::RESULT_OK)
             {
-                dmLogError("Unable to create engine web-server (%d)", r);
+                LogServiceStartError(params.m_Port, r);
                 free(local_address_str);
                 return false;
             }
@@ -574,9 +596,6 @@ namespace dmEngineService
         char                 m_InfoJson[sizeof(INFO_TEMPLATE) + 512]; // 512 is rather arbitrary :-)
         // Two uint64 clocks, uint32 process id, uint64 generation, three separators and terminator.
         char                 m_InstanceId[16 + 16 + 8 + 20 + 3 + 1];
-        uint64_t             m_Generation;
-        uint64_t             m_StartTime;
-        uint64_t             m_StartMonotonicTime;
 
         ResourceHandlerParams m_ResourceHandlerParams;
 #if defined(DM_PLATFORM_MACOS)
@@ -587,19 +606,28 @@ namespace dmEngineService
 #endif
     };
 
-    HEngineService New(uint16_t port)
+    static void LogServicePort(const char* action, uint16_t port)
+    {
+        // The editor reads these lines even when the project filters INFO.
+        if (dmLogGetLevel() > LOG_SEVERITY_INFO)
+        {
+            printf("INFO:ENGINE: Engine service %s on port %u\n", action, (unsigned int)port);
+        }
+        else
+        {
+            dmLogInfo("Engine service %s on port %u", action, (unsigned int)port);
+        }
+
+        // A reboot can block loading the next project before another frame flushes stdout.
+        fflush(stdout);
+    }
+
+    static HEngineService New(uint16_t configured_port, uint16_t reboot_port)
     {
         HEngineService service = new EngineService();
-        if (service->Init(port))
+        if (service->Init(configured_port, reboot_port))
         {
-            dmLogInfo("Engine service started on port %u", (unsigned int) GetPort(service));
-            // The editor parses this line even when the project filters INFO before AppInitialize.
-            if (dmLogGetLevel() > LOG_SEVERITY_INFO)
-            {
-                printf("INFO:ENGINE: Engine service started on port %u\n", (unsigned int)GetPort(service));
-                fflush(stdout);
-            }
-
+            LogServicePort("started", GetPort(service));
             dmLogInfo("OpenAPI: http://%s:%u/openapi.json", service->m_LocalAddress, (unsigned int) GetPort(service));
             return service;
         }
@@ -608,6 +636,11 @@ namespace dmEngineService
             delete service;
             return 0;
         }
+    }
+
+    HEngineService New(uint16_t port)
+    {
+        return New(port, 0);
     }
 
     void Delete(HEngineService engine_service)
@@ -640,12 +673,11 @@ namespace dmEngineService
 #else
         uint32_t process_id = 0; // Clocks and generation remain available on other service backends.
 #endif
-        // The service's start clocks remain constant across reboots; generation
-        // distinguishes attempts even within one clock tick. This is a correlation
-        // token, not a secret or a permanent project identifier.
+        // Distinguish engine instances even if the service is recreated within one clock tick.
+        static uint64_t generation;
         dmSnPrintf(engine_service->m_InstanceId, sizeof(engine_service->m_InstanceId), "%llx-%llx-%x-%llu",
-                   (unsigned long long)engine_service->m_StartTime, (unsigned long long)engine_service->m_StartMonotonicTime,
-                   process_id, (unsigned long long)++engine_service->m_Generation);
+                   (unsigned long long)dmTime::GetTime(), (unsigned long long)dmTime::GetMonotonicTime(),
+                   process_id, (unsigned long long)++generation);
         engine_service->m_Ready = false;
         engine_service->m_ConnectionAppMode = false;
         engine_service->m_FrameCount = 0;
@@ -1116,16 +1148,16 @@ namespace dmEngineService
 
     static dmExtension::Result AppInitialize(dmExtension::AppParams* params)
     {
+        // Consume the saved port once, even if the host supplies a service or startup fails.
+        uint16_t reboot_port = g_RebootPort;
+        g_RebootPort = 0;
+
         HContextRegistry registry = dmExtension::AppParamsGetContextRegistry(params);
         HEngineService service = (HEngineService)ContextRegistryGet(registry, CONTEXT_NAME);
         if (!service && dLib::FeaturesSupported(DM_FEATURE_BIT_SOCKET_SERVER_TCP | DM_FEATURE_BIT_SOCKET_SERVER_UDP))
         {
-            if (!g_Service)
-            {
-                g_Service = New(GetServicePort(8001));
-            }
-
-            service = g_Service;
+            service = New(GetServicePort(8001), reboot_port);
+            g_OwnedService = service;
             ContextRegistrySet(registry, CONTEXT_NAME, service);
         }
 
@@ -1140,9 +1172,10 @@ namespace dmEngineService
 
     static dmExtension::Result AppFinalize(dmExtension::AppParams* params)
     {
-        if (g_Service && dmExtension::AppParamsGetAppExitCode(params) == dmExtension::APP_EXIT_CODE_REBOOT)
+        if (g_OwnedService && dmExtension::AppParamsGetAppExitCode(params) == dmExtension::APP_EXIT_CODE_REBOOT)
         {
-            return dmExtension::RESULT_KEEP_REGISTERED;
+            g_RebootPort = GetPort(g_OwnedService);
+            LogServicePort("stopping", g_RebootPort);
         }
 
         return dmExtension::RESULT_OK;
@@ -1219,10 +1252,10 @@ namespace dmEngineService
     static dmExtension::Result UnregisterExtension(dmExtension::HExtension)
     {
         // All AppFinalize callbacks have now had a chance to remove their HTTP routes.
-        if (g_Service)
+        if (g_OwnedService)
         {
-            Delete(g_Service);
-            g_Service = 0;
+            Delete(g_OwnedService);
+            g_OwnedService = 0;
         }
 
         return dmExtension::RESULT_OK;

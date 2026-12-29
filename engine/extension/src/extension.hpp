@@ -47,9 +47,10 @@ namespace dmExtension
     Result AppInitialize(AppParams* params);
 
     /**
-     * Initialize extensions after all AppInitialize callbacks have completed.
+     * Initialize all extends level
+     * Called after AppInitialize has been called for all extensions
      * @param params parameters
-     * @return RESULT_INIT_FATAL_ERROR if an extension aborts startup, otherwise RESULT_OK
+     * @return RESULT_OK on success
      */
     Result Initialize(Params* params);
 
@@ -83,15 +84,12 @@ namespace dmExtension
      */
     void PostRender(Params* params);
 
-    enum AppFinalizeMode
-    {
-        APP_FINALIZE_ENGINE,
-        APP_FINALIZE_SESSION,
-    };
-
-    // At session end there is no engine. Pass null to unregister only the
-    // extensions still retained from a reboot, without repeating AppFinalize.
-    Result AppFinalize(AppParams* params, AppFinalizeMode mode);
+    /**
+     * Initialize all extends at application level
+     * @param params parameters
+     * @return RESULT_OK on success
+     */
+    Result AppFinalize(AppParams* params);
 
 }
 

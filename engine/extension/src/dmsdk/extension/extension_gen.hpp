@@ -47,16 +47,12 @@ namespace dmExtension
      * @enum
      * @name Result
      * @language C++
-     * @member  RESULT_OK The callback succeeded.
-     * @member  RESULT_INIT_ERROR In Initialize, skip this extension's Update and Finalize callbacks and continue startup. In Register or AppInitialize, abort startup.
-     * @member  RESULT_INIT_FATAL_ERROR In Initialize, abort engine startup.
-     * @member  RESULT_KEEP_REGISTERED In AppFinalize, defer unregistration across an engine reboot.
+     * @member  RESULT_OK
+     * @member  RESULT_INIT_ERROR
      */
     typedef ::ExtensionResult Result;
     static const Result RESULT_OK = ::EXTENSION_RESULT_OK;
     static const Result RESULT_INIT_ERROR = ::EXTENSION_RESULT_INIT_ERROR;
-    static const Result RESULT_INIT_FATAL_ERROR = ::EXTENSION_RESULT_INIT_FATAL_ERROR;
-    static const Result RESULT_KEEP_REGISTERED = ::EXTENSION_RESULT_KEEP_REGISTERED;
 
     /*# event id enumeration
      * Event id enumeration.
@@ -174,9 +170,9 @@ namespace dmExtension
     typedef HExtension HExtension;
 
     /*# configure an extension
-     * Called before any AppInitialize unless registration was retained on reboot.
-     * Configure lifecycle callbacks through the Set*Fn functions.
-     * An update-only extension does not need an Initialize callback.
+     * Called before any AppInitialize on each engine creation. Set the extension's
+     * lifecycle callbacks through the Set*Fn functions. Callbacks not
+     * set are optional. An update-only extension does not need an Initialize callback.
      * If registration fails, release any partially created state
      * before returning; unregister is called only after successful registration.
      * @typedef
@@ -188,10 +184,9 @@ namespace dmExtension
     typedef FExtensionRegister FRegister;
 
     /*# unregister an extension
-     * Called once after all AppFinalize callbacks for each successful registration,
-     * including when a later initialization callback failed. A retained registration
-     * can outlive several engines and is released at session end if still pending.
-     * The handle remains valid for this call. Release registration-owned state here.
+     * Called after all AppFinalize callbacks for each successfully registered extension,
+     * including when a later initialization callback failed. The handle remains
+     * valid for this call. Release registration-owned state here.
      * @typedef
      * @name FUnregister
      * @language C++
@@ -420,7 +415,7 @@ namespace dmExtension
      * GetUserData. Keep it valid through all callbacks, then release
      * it in unregister. If registration fails, release it before returning because
      * unregister is not called. The pointer resets to null before each registration
-     * and after unregister. It stays valid across reboots that retain registration.
+     * and after unregister, including engine reboot.
      * @name SetUserData
      * @language C++
      * @param extension [type:HExtension] borrowed extension configuration handle
@@ -511,7 +506,7 @@ namespace dmExtension
      * Call only from the register callback. One handler receives all generic
      * events; use the callback's event_id to select events. No event-name argument
      * or per-event registration is needed. Passing null clears it.
-     * A retained callback resumes after AppInitialize. Missed events are never replayed.
+     * Registration resets on engine reboot; no event is replayed to a late receiver.
      * @name SetEventFn
      * @language C++
      * @param extension [type:HExtension] extension configuration handle
@@ -672,9 +667,9 @@ namespace dmExtension
  */
 
 /*# configure an extension
- * Called before any AppInitialize unless registration was retained on reboot.
- * Configure lifecycle callbacks through the ExtensionSet*Fn functions.
- * An update-only extension does not need an Initialize callback.
+ * Called before any AppInitialize on each engine creation. Set the extension's
+ * lifecycle callbacks through the ExtensionSet*Fn functions. Callbacks not
+ * set are optional. An update-only extension does not need an Initialize callback.
  * If registration fails, release any partially created state
  * before returning; unregister is called only after successful registration.
  * @typedef
@@ -685,10 +680,9 @@ namespace dmExtension
  */
 
 /*# unregister an extension
- * Called once after all AppFinalize callbacks for each successful registration,
- * including when a later initialization callback failed. A retained registration
- * can outlive several engines and is released at session end if still pending.
- * The handle remains valid for this call. Release registration-owned state here.
+ * Called after all AppFinalize callbacks for each successfully registered extension,
+ * including when a later initialization callback failed. The handle remains
+ * valid for this call. Release registration-owned state here.
  * @typedef
  * @name FExtensionUnregister
  * @language C
@@ -804,7 +798,7 @@ namespace dmExtension
  * Call only from the register callback. One handler receives all generic
  * events; use the callback's event_id to select events. No event-name argument
  * or per-event registration is needed. Passing null clears it.
- * A retained callback resumes after AppInitialize. Missed events are never replayed.
+ * Registration resets on engine reboot; no event is replayed to a late receiver.
  * @name ExtensionSetEventFn
  * @language C
  * @param extension [type:HExtension] extension configuration handle
@@ -842,7 +836,7 @@ namespace dmExtension
  * ExtensionGetUserData. Keep it valid through all callbacks, then release
  * it in unregister. If registration fails, release it before returning because
  * unregister is not called. The pointer resets to null before each registration
- * and after unregister. It stays valid across reboots that retain registration.
+ * and after unregister, including engine reboot.
  * @name ExtensionSetUserData
  * @language C
  * @param extension [type:HExtension] borrowed extension configuration handle
@@ -894,10 +888,8 @@ namespace dmExtension
  * @enum
  * @name ExtensionResult
  * @language C
- * @member  EXTENSION_RESULT_OK The callback succeeded.
- * @member  EXTENSION_RESULT_INIT_ERROR In Initialize, skip this extension's Update and Finalize callbacks and continue startup. In Register or AppInitialize, abort startup.
- * @member  EXTENSION_RESULT_INIT_FATAL_ERROR In Initialize, abort engine startup.
- * @member  EXTENSION_RESULT_KEEP_REGISTERED In AppFinalize, defer unregistration across an engine reboot.
+ * @member  EXTENSION_RESULT_OK
+ * @member  EXTENSION_RESULT_INIT_ERROR
  */
 
 /*# event id enumeration
@@ -1124,21 +1116,16 @@ namespace dmExtension
  * @name FExtensionInitialize
  * @language C
  * @param params [type:ExtensionParams]
- * @return result [type:ExtensionResult] EXTENSION_RESULT_OK on success, EXTENSION_RESULT_INIT_ERROR to continue without this extension's updates, or EXTENSION_RESULT_INIT_FATAL_ERROR to abort startup.
+ * @return result [type:ExtensionResult] EXTENSION_RESULT_OK if all went ok
  */
 
 /*# 
- * Called when the app is being finalized. On EXTENSION_APP_EXIT_CODE_REBOOT,
- * extensions with register and unregister callbacks can return EXTENSION_RESULT_KEEP_REGISTERED.
- * The engine retains the callbacks and registration user data, skips the next
- * register call and runs AppInitialize with the new engine context. Release
- * references to the old engine, Lua state and context registry before returning.
- * If the next app never initializes, the session ends with one unregister call.
+ * Callback when the app is being finalized
  * @typedef
  * @name FExtensionAppFinalize
  * @language C
  * @param params [type:ExtensionAppParams] 
- * @return result [type:ExtensionResult] EXTENSION_RESULT_OK or EXTENSION_RESULT_KEEP_REGISTERED on reboot.
+ * @return result [type:ExtensionResult] EXTENSION_RESULT_OK if all went ok
  */
 
 /*# 
@@ -1312,8 +1299,7 @@ namespace dmExtension
  * Declare an extension using its identifier and register/unregister
  * callbacks. The identifier is also its exported registration symbol and name.
  * Register configures lifecycle callbacks on the opaque extension handle, before
- * AppInitialize. Unregister runs after AppFinalize. Both repeat on engine reboot
- * unless AppFinalize returns EXTENSION_RESULT_KEEP_REGISTERED.
+ * AppInitialize. Unregister runs after AppFinalize. Both repeat on engine reboot.
  *
  * The legacy eight-argument form remains supported and emits a compiler
  * deprecation warning: DM_DECLARE_EXTENSION(symbol, name, app_init, app_final,

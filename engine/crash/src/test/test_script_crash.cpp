@@ -79,7 +79,7 @@ protected:
         dmScript::DeleteContext(m_Context);
 
         dmExtension::Finalize(&m_Params);
-        dmExtension::AppFinalize(&m_AppParams, dmExtension::APP_FINALIZE_ENGINE);
+        dmExtension::AppFinalize(&m_AppParams);
 
         ExtensionParamsFinalize(&m_Params);
         ExtensionAppParamsFinalize(&m_AppParams);

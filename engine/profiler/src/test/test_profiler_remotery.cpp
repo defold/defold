@@ -143,7 +143,7 @@ public:
         if (ProfileIsInitialized())
             ProfileFinalize();
         m_Params.m_ExitStatus = EXTENSION_APP_EXIT_CODE_EXIT;
-        dmExtension::AppFinalize(&m_Params, dmExtension::APP_FINALIZE_ENGINE);
+        dmExtension::AppFinalize(&m_Params);
         if (m_Params.m_ConfigFile)
             dmConfigFile::Delete(m_Params.m_ConfigFile);
         ExtensionAppParamsFinalize(&m_Params);
@@ -180,7 +180,7 @@ TEST_F(ProfilerRemoteryLifecycleTest, RebootAfterFailedInitialization)
     for (uint32_t i = 0; i < 2; ++i)
     {
         m_Params.m_ExitStatus = EXTENSION_APP_EXIT_CODE_REBOOT;
-        ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_Params, dmExtension::APP_FINALIZE_ENGINE));
+        ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_Params));
         m_Params.m_ExitStatus = EXTENSION_APP_EXIT_CODE_NONE;
         ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppInitialize(&m_Params));
         ASSERT_EQ((Remotery*)0, rmt_GetGlobalInstance());
@@ -190,7 +190,7 @@ TEST_F(ProfilerRemoteryLifecycleTest, RebootAfterFailedInitialization)
 
     ProfileFinalize();
     m_Params.m_ExitStatus = EXTENSION_APP_EXIT_CODE_EXIT;
-    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_Params, dmExtension::APP_FINALIZE_ENGINE));
+    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_Params));
     dmSocket::Delete(m_BlockingSocket);
     m_BlockingSocket = dmSocket::INVALID_SOCKET_HANDLE;
 
@@ -203,7 +203,7 @@ TEST_F(ProfilerRemoteryLifecycleTest, RebootAfterFailedInitialization)
     ASSERT_NE((Remotery*)0, remotery);
 
     m_Params.m_ExitStatus = EXTENSION_APP_EXIT_CODE_REBOOT;
-    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_Params, dmExtension::APP_FINALIZE_ENGINE));
+    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_Params));
     m_Params.m_ExitStatus = EXTENSION_APP_EXIT_CODE_NONE;
     ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppInitialize(&m_Params));
     ASSERT_EQ(remotery, rmt_GetGlobalInstance());
@@ -220,7 +220,7 @@ TEST_F(ProfilerRemoteryLifecycleTest, AppFinalizeBeforeProfileFinalize)
     ASSERT_NE((Remotery*)0, rmt_GetGlobalInstance());
 
     m_Params.m_ExitStatus = EXTENSION_APP_EXIT_CODE_EXIT;
-    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_Params, dmExtension::APP_FINALIZE_ENGINE));
+    ASSERT_EQ(dmExtension::RESULT_OK, dmExtension::AppFinalize(&m_Params));
     ASSERT_EQ((Remotery*)0, rmt_GetGlobalInstance());
     ASSERT_EQ(0, dmAtomicGet32(&m_AllocationCount));
 }
@@ -274,7 +274,7 @@ TEST_F(ProfilerRemoteryLifecycleTest, AppFinalizeWithOpenWorkerScopes)
         }
 
         m_Params.m_ExitStatus = EXTENSION_APP_EXIT_CODE_EXIT;
-        result = dmExtension::AppFinalize(&m_Params, dmExtension::APP_FINALIZE_ENGINE);
+        result = dmExtension::AppFinalize(&m_Params);
         worker.m_Finalized = true;
         dmConditionVariable::Signal(worker.m_Changed);
     }

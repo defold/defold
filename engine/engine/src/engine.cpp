@@ -696,7 +696,7 @@ namespace dmEngine
 
         {
             ScopedExtensionAppParams app_params(engine);
-            dmExtension::AppFinalize(app_params, dmExtension::APP_FINALIZE_ENGINE);
+            dmExtension::AppFinalize(app_params);
         }
 
 #if !defined(DM_NO_HTTP_CACHE)
@@ -1583,10 +1583,7 @@ namespace dmEngine
         dmScript::Initialize(engine->m_ScriptContext);
         PopulateContextRegistry(engine);
         extension_params.SetLuaContext(engine->m_ScriptContext);
-        if (dmExtension::Initialize(extension_params) != dmExtension::RESULT_OK)
-        {
-            return false;
-        }
+        dmExtension::Initialize(extension_params);
 
         module_script_contexts.SetCapacity(1);
         module_script_contexts.Push(engine->m_ScriptContext);
@@ -2806,7 +2803,6 @@ void dmEngineInitialize()
 
 void dmEngineFinalize()
 {
-    dmExtension::AppFinalize(0, dmExtension::APP_FINALIZE_SESSION);
     dmGraphics::Finalize();
     dmLog::LogFinalize();
     dmMemProfile::Finalize();

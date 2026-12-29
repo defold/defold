@@ -2,7 +2,16 @@ function init(self)
     if sys.get_config_int("test.fail_bootstrap", 0) == 1 then
         error("intentional M0 bootstrap failure")
     end
-    if sys.get_config_int("test.exit_on_init", 0) == 1 then
+    local reboot_project = sys.get_config_string("test.reboot_project")
+    if reboot_project then
+        sys.reboot(
+            "--config=resource.uri=" .. sys.get_config_string("resource.uri"),
+            "--config=bootstrap.main_collection=/service/runtime.collectionc",
+            "--config=bootstrap.debug_init_script=",
+            "--config=project.minimum_log_level=" .. sys.get_config_int("project.minimum_log_level"),
+            "--config=test.exit_on_init=1",
+            reboot_project)
+    elseif sys.get_config_int("test.exit_on_init", 0) == 1 then
         sys.exit(0)
     end
 end
