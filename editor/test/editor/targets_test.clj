@@ -16,9 +16,10 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.test :refer :all]
-            [editor.app-view :as app-view]
             [editor.console :as console]
+            [editor.debug-view]
             [editor.engine :as engine]
+            [editor.handler :as handler]
             [editor.prefs :as prefs]
             [editor.process :as process]
             [editor.targets :as targets]
@@ -26,14 +27,16 @@
             [editor.web-server :as web-server]
             [integration.test-util :as test-util]
             [support.process-util :as process-util]
+            [support.test-support :as test-support]
             [util.fn :as fn]
             [util.http-client :as http]
             [util.http-server :as http-server])
   (:import [com.dynamo.system.proto System$Exit]
-           [java.io BufferedReader InputStream]
+           [java.io BufferedReader IOException InputStream]
            [java.util.concurrent TimeUnit TimeoutException]
            [javafx.scene Group Scene]
-           [javafx.stage Stage]))
+           [javafx.stage Stage]
+           [util.http_server ServerWithHandler]))
 
 (set! *warn-on-reflection* true)
 
@@ -169,40 +172,245 @@
                (try
                  ~@body
                  (finally
+                   ;; Log fixtures can report ports outside this test.
+                   (targets/update-launched-target! ~'target {:url nil})
                    (targets/kill-launched-target! ~'target)))))
            (finally
              (ui/run-now (.close stage#))))))))
 
-;; Apply the saved resolution once both startup lines have arrived, in either
-;; order, and once more on reboot without a second port announcement.
+;; Apply the saved resolution once per service announcement. A reboot can
+;; reuse the port or choose another one while the target still has the old URL.
 (deftest launched-log-sink-test
   (with-launched-target (constantly http-server/internal-server-error)
-    (let [version-line "INFO:ENGINE: Defold Engine 1.14.4 (0123456)"
-          service-line "INFO:ENGINE: Engine service started on port 8001"
-          service-url (:url local-target)]
-      (doseq [[first-line second-line] [[version-line service-line]
-                                        [service-line version-line]]]
-        (testing (str first-line " before " second-line)
-          (let [launched-target
-                (targets/update-launched-target! target {:url nil})
+    (let [launched-target (targets/update-launched-target! target {:url nil})
+          version-line "INFO:ENGINE: Defold Engine 1.14.4 (0123456)"
+          reboot-line "INFO:ENGINE: Engine service started on port 9001"
+          service-url (:url local-target)
+          reboot-url "http://127.0.0.1:9001"
+          urls (atom [])
 
-                urls (atom [])
+          sink
+          (targets/make-launched-log-sink
+            launched-target
+            (fn record-service-url [updated-target]
+              (swap! urls conj (:url updated-target))))]
+      (testing "Initial launch"
+        (sink version-line)
+        (is (= [] @urls))
+        (sink "INFO:ENGINE: Engine service started on port 8001")
+        (is (= [service-url] @urls)))
 
-                sink
-                (#'app-view/make-launched-log-sink
-                  launched-target
-                  (fn record-service-url [updated-target]
-                    (swap! urls conj (:url updated-target))))]
+      (testing "Reboot on a different port"
+        (sink version-line)
+        (sink "INFO:DLIB: Log server started on port 8002")
+        (sink "Lua DAP debugger listening on 127.0.0.1:49152")
+        (is (= [service-url] @urls))
+        (sink reboot-line)
+        (is (= [service-url reboot-url] @urls))
+        (let [updated-target (targets/latest launched-target)]
+          (is (= reboot-url (:url updated-target)))
+          (is (= "8002" (:log-port updated-target)))
+          (is (= 49152 (:debugger-port updated-target)))))
+
+      (testing "Reboot with the version line filtered out and the same port"
+        (sink reboot-line)
+        (is (= [service-url reboot-url reboot-url] @urls))))))
+
+;; If a reboot loses the service port, stop sending commands to its previous
+;; owner until the engine announces another listener.
+(deftest launched-target-service-failure-test
+  (with-launched-target (constantly http-server/internal-server-error)
+    (let [urls (atom [])
+
+          sink
+          (targets/make-launched-log-sink
+            target
+            (fn record-service-url [updated-target]
+              (swap! urls conj (:url updated-target))))]
+      (sink "INFO:ENGINE: Engine service started on port 8001")
+      (sink "INFO:DLIB: Log server started on port 8002")
+      (is (targets/controllable-target? (targets/latest target)))
+
+      (sink "ERROR:ENGINE: Failed to start the engine web server on port 8001 (result -1).")
+      (let [updated-target (targets/latest target)]
+        (is (nil? (:url updated-target)))
+        (is (not (targets/controllable-target? updated-target)))
+        (is (= "8002" (:log-port updated-target))))
+      (is (= [(:url local-target)] @urls))
+
+      (sink "INFO:ENGINE: Engine service started on port 9001")
+      (is (targets/controllable-target? (targets/latest target)))
+      (is (= [(:url local-target) "http://127.0.0.1:9001"] @urls)))))
+
+(defn- start-request-server!
+  ^ServerWithHandler [requests]
+  (http-server/start!
+    (fn record-request [{:keys [body method path]}]
+      (slurp body)
+      (swap! requests conj [method path])
+      (if (= "/post/@system/exit" path)
+        http-server/internal-server-error
+        http-server/ok))
+    :host "127.0.0.1"))
+
+;; Delay applying the saved resolution until after reboot or Stop. Only the
+;; current service should receive a request, even when it reuses the port.
+(deftest delayed-launched-target-resolution-test
+  (with-launched-target (constantly http-server/internal-server-error)
+    (let [settings (test-util/make-test-prefs)
+          requests (atom [])
+          pending (atom [])
+
+          sink
+          (targets/make-launched-log-sink
+            target
+            (fn queue-resize [updated-target]
+              (swap! pending conj updated-target)))]
+      (prefs/set! settings [:run :simulated-resolution] {:width 640 :height 360})
+      (with-open [server (start-request-server! requests)]
+        (let [announcement
+              (str "INFO:ENGINE: Engine service started on port " (http-server/port server))]
+          (testing "A same-port reboot supersedes a pending resize"
+            (sink announcement)
+            (sink announcement)
             (sink "INFO:DLIB: Log server started on port 8002")
-            (sink first-line)
-            (is (= [] @urls))
-            (sink second-line)
-            (is (= [service-url] @urls))
-
             (sink "Lua DAP debugger listening on 127.0.0.1:49152")
-            (is (= [service-url] @urls))
-            (sink version-line)
-            (is (= [service-url service-url] @urls))))))))
+            (is (= 2 (count @pending)))
+            (targets/apply-launched-target-resolution! settings (first @pending))
+            (is (= [] @requests))
+            (targets/apply-launched-target-resolution! settings (second @pending))
+            (is (= [["POST" "/window/resize"]] @requests)))
+
+          (testing "A failed restart discards the pending resize"
+            (reset! requests [])
+            (sink announcement)
+            (is (= 3 (count @pending)))
+            (sink (str "ERROR:ENGINE: Failed to start the engine web server on port "
+                       (http-server/port server)
+                       " (result -1)."))
+            (targets/apply-launched-target-resolution! settings (peek @pending))
+            (is (= [] @requests)))
+
+          (testing "Stop asks the current listener to exit and discards the pending resize"
+            (sink announcement)
+            (is (= 4 (count @pending)))
+            (targets/kill-launched-target! target)
+            (targets/apply-launched-target-resolution! settings (peek @pending))
+            (is (= [["POST" "/post/@system/exit"]] @requests))))))))
+
+;; A game can call sys.reboot() without going through the editor. Stop
+;; publishing the old URL until the replacement listener reports its port.
+(deftest game-initiated-reboot-test
+  (with-launched-target (constantly http-server/internal-server-error)
+    (let [sink (targets/make-launched-log-sink target (constantly nil))]
+      (sink "INFO:ENGINE: Engine service started on port 8001")
+      (sink "INFO:DLIB: Log server started on port 8002")
+      (sink "Lua DAP debugger listening on 127.0.0.1:49152")
+      (sink "INFO:ENGINE: Engine service stopping on port 8001")
+      (let [current (targets/latest target)]
+        (is (nil? (:url current)))
+        (is (nil? (:debugger-port current)))
+        (is (= "8002" (:log-port current))))
+      (sink "INFO:ENGINE: Engine service started on port 9001")
+      (is (= "http://127.0.0.1:9001" (:url (targets/latest target)))))))
+
+;; An accepted local reboot must wait for the next service announcement.
+;; A rejected request leaves the original listener available.
+(deftest reboot-command-target-test
+  (with-launched-target (constantly http-server/internal-server-error)
+    (let [requests (atom [])
+          sink (targets/make-launched-log-sink target (constantly nil))]
+      (is (thrown? IOException (targets/reboot! target "http://editor:8000" false false)))
+      (is (= (:url target) (:url (targets/latest target))))
+      (with-open [server (start-request-server! requests)]
+        (let [started
+              (str "INFO:ENGINE: Engine service started on port " (http-server/port server))]
+          (sink started)
+          (let [pending
+                (targets/reboot! target "http://editor:8000" false false)
+
+                reported (promise)
+                cancel! (targets/when-url-or-removed (:id pending) reported)]
+            (try
+              (is (nil? (:url pending)))
+              (is (nil? (:url (targets/latest target))))
+              (sink "Lua DAP debugger listening on 127.0.0.1:49152")
+              (is (thrown? IOException (targets/reboot! target "http://editor:8000" false false)))
+              (is (= 49152 (:debugger-port (targets/latest target))))
+              (is (= [["POST" "/post/@system/reboot"]] @requests))
+              (is (not (realized? reported)))
+              (sink started)
+              (is (= (http-server/url server) (deref reported 0 nil)))
+              (finally
+                (cancel!)))))))))
+
+;; The log pump can report a replacement on the same port before the old
+;; listener's reboot response reaches the editor. Keep that replacement.
+(deftest service-announced-during-reboot-test
+  (with-launched-target (constantly http-server/internal-server-error)
+    (let [sink (targets/make-launched-log-sink target (constantly nil))
+          started (promise)]
+      (with-open [server
+                  (http-server/start!
+                    (bound-fn [{:keys [body]}]
+                      (slurp body)
+                      (sink @started)
+                      http-server/ok)
+                    :host "127.0.0.1")]
+        (deliver started (str "INFO:ENGINE: Engine service started on port " (http-server/port server)))
+        (sink @started)
+        (let [pending
+              (targets/reboot! (targets/latest target) "http://editor:8000" false false)]
+          (is (= (http-server/url server) (:url (targets/latest pending)))))))))
+
+;; Debugger Stop retains a target while disconnecting. A listener failure
+;; during that wait must prevent an exit request to the old port.
+(deftest stop-after-listener-failure-test
+  (let [requests (atom [])]
+    (with-launched-target
+      (fn record-exit [{:keys [path]}]
+        (swap! requests conj path)
+        http-server/internal-server-error)
+      (let [sink (targets/make-launched-log-sink target (constantly nil))]
+        (sink "ERROR:ENGINE: Failed to start the engine web server on port 8001 (result -1).")
+        (targets/kill-launched-target! target)
+        (is (.waitFor process 10 TimeUnit/SECONDS))
+        (is (= [] @requests))))))
+
+;; A player that lost its listener must not prevent later players from
+;; receiving a simulated resolution change.
+(deftest resolution-with-unavailable-player-test
+  (with-launched-target (constantly http-server/internal-server-error)
+    (let [sink (targets/make-launched-log-sink target (constantly nil))]
+      (sink "ERROR:ENGINE: Failed to start the engine web server on port 8001 (result -1).")
+      (is (.isAlive process)))
+    (process-util/with-child-process {} '(.read System/in) []
+      (let [settings (test-util/make-test-prefs)
+            requests (atom [])]
+        (with-open [server (start-request-server! requests)]
+          (let [other
+                (targets/add-launched-target! settings 2 {:process process})
+
+                all (targets/selected-target settings)
+                sink (targets/make-launched-log-sink other (constantly nil))]
+            (try
+              (sink (str "INFO:ENGINE: Engine service started on port " (http-server/port server)))
+              (is (targets/all-launched-targets? all))
+              (test-support/with-clean-system
+                (let [command
+                      (handler/active :run.set-resolution
+                                      [(handler/->context :global {:project nil
+                                                                   :prefs settings
+                                                                   :localization test-util/localization})]
+                                      {:width 640 :height 360})]
+                  (is command)
+                  (handler/run command)
+                  (is (= [["POST" "/window/resize"]] @requests))
+                  (targets/select-target! settings (targets/latest target))
+                  (handler/run command)
+                  (is (= [["POST" "/window/resize"]] @requests))))
+              (finally
+                (targets/kill-launched-target! other)))))))))
 
 ;; Discovered devices expose their display name and engine URL only.
 (deftest remote-target-info-test

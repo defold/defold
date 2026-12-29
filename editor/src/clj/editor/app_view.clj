@@ -917,34 +917,15 @@
       (report-build-launch-progress! (localization/message "progress.engine-launch-failed"))
       (throw e))))
 
-(defn- make-launched-log-sink [launched-target on-service-url-found]
-  (fn launched-log-sink [line]
-    ;; Metadata may arrive after startup, e.g. when attaching a debugger.
-    (when-let [target-info (engine/parse-launched-target-info line)]
-      (targets/update-launched-target! launched-target target-info))
-
-    ;; The port can arrive on either side of the version line.
-    ;; On reboot the listener stays open and no new port is announced.
-    (when (engine/parse-engine-version-line line)
-      (targets/when-url
-        (:id launched-target)
-        (fn on-engine-url [url]
-          (on-service-url-found (assoc launched-target :url url)))))
-
-    (when (console/current-stream? (:log-stream launched-target))
-      (console/append-console-line! line))))
-
 (defn- reboot-engine! [target web-server debug focus]
   (try
     (report-build-launch-progress!
       (localization/message "progress.rebooting-engine" {"engine" (targets/target-message target)}))
-    (let [target (assoc target :debugger-port nil)]
-      (when (targets/launched-target? target)
-        (targets/update-launched-target! target (select-keys target [:debugger-port])))
-      (engine/reboot! target (local-url target web-server) debug focus)
+    (let [url (local-url target web-server)
+          rebooted-target (targets/reboot! target url debug focus)]
       (report-build-launch-progress!
         (localization/message "progress.rebooted-engine" {"engine" (targets/target-message target)}))
-      target)
+      rebooted-target)
     (catch Exception e
       (report-build-launch-progress! (localization/message "progress.engine-reboot-failed"))
       (throw e))))
@@ -970,7 +951,7 @@
       (loop []
         (if (or (console/current-stream? (:log-stream target))
                 (>= (System/currentTimeMillis) deadline))
-          (engine/apply-simulated-resolution! prefs target)
+          (targets/apply-launched-target-resolution! prefs target)
           (do
             (Thread/sleep step-ms)
             (recur)))))))
@@ -987,7 +968,9 @@
                                                      (on-launched-hook! project (:process launched-target) url)))
                                  (console/start-log-pump!
                                    (:log-stream launched-target)
-                                   (make-launched-log-sink launched-target (partial on-service-url-found prefs))))
+                                   (targets/make-launched-log-sink
+                                     launched-target
+                                     (partial on-service-url-found prefs))))
                                last-launched-target))]
     (try
       {:target

@@ -31,7 +31,7 @@
             [editor.workspace :as workspace]
             [util.coll :as coll])
   (:import [com.dynamo.discovery MDNS MDNS$Logger MDNSServiceInfo]
-           [java.io ByteArrayOutputStream]
+           [java.io ByteArrayOutputStream IOException]
            [java.net InetAddress NetworkInterface URL URLConnection]
            [java.util UUID]
            [java.util.concurrent TimeUnit]))
@@ -63,6 +63,9 @@
 (defn- invalidate-target-menu! []
   (ui/invalidate-menubar-item! ::target))
 
+(defn- find-by-id [targets id]
+  (coll/first-where #(= (:id %) id) targets))
+
 (defn- kill-launched-target-process! [target]
   (let [^Process process (:process target)]
     (when (.isAlive process)
@@ -76,11 +79,13 @@
 
 (defn kill-launched-target! [target]
   ;; Remove before terminating so the monitor recognizes an intentional exit.
-  (let [[old new] (swap-vals! launched-targets coll/filterv-> #(not= (:id %) (:id target)))]
-    (when (not= old new)
+  ;; The listener may have changed while the debugger was disconnecting.
+  (let [id (:id target)
+        [old _] (swap-vals! launched-targets coll/filterv-> #(not= id (:id %)))]
+    (when-let [removed (find-by-id old id)]
       (clear-selected-target-hint!)
       (invalidate-target-menu!)
-      (kill-launched-target-process! target))))
+      (kill-launched-target-process! removed))))
 
 (defn kill-launched-targets! []
   (let [[targets _] (reset-vals! launched-targets [])]
@@ -99,12 +104,17 @@
 (defn remote-target? [target]
   (not (launched-target? target)))
 
-(defn- find-by-id [targets id]
-  (coll/first-where #(= (:id %) id) targets))
-
 (defn latest [target]
   (or (find-by-id @launched-targets (:id target))
       target))
+
+(defn- same-announcement? [target current]
+  (identical? (::service-announcement target) (::service-announcement current)))
+
+(defn apply-launched-target-resolution! [prefs target]
+  (let [current (find-by-id @launched-targets (:id target))]
+    (when (and (:url current) (same-announcement? target current))
+      (engine/apply-simulated-resolution! prefs current))))
 
 (defn when-url-or-removed [id callback]
   (let [key (Object.)
@@ -125,18 +135,68 @@
 (defn when-url [id callback]
   (when-url-or-removed id #(when % (callback %))))
 
-(defn update-launched-target! [target target-info]
-  (let [target-id (:id target)
-        [old new] (swap-vals! launched-targets
-                              coll/mapv->
-                              (fn [launched-target]
-                                (if (= target-id (:id launched-target))
-                                  (merge launched-target target-info)
-                                  launched-target)))]
+(defn- update-launched-target-by-id! [id f]
+  (let [[old new]
+        (swap-vals!
+          launched-targets
+          coll/mapv->
+          (fn [current]
+            (if (= id (:id current))
+              (f current)
+              current)))]
     (when (not= old new)
       (clear-selected-target-hint!)
       (invalidate-target-menu!))
-    (find-by-id new target-id)))
+    (find-by-id new id)))
+
+(defn update-launched-target! [target target-info]
+  ;; A new listener may reuse the same URL after a reboot.
+  (update-launched-target-by-id!
+    (:id target)
+    (fn apply-target-info [current]
+      (cond-> (merge current target-info)
+        (:url target-info) (assoc ::service-announcement (Object.))))))
+
+(defn make-launched-log-sink [launched-target on-service-url-found]
+  (fn launched-log-sink [line]
+    ;; Metadata may arrive after startup, e.g. when attaching a debugger.
+    (when-let [target-info (engine/parse-launched-target-info line)]
+      (when-let [updated-target (update-launched-target! launched-target target-info)]
+        ;; Each reboot announces its port, even when it reuses the previous URL.
+        (when (:url target-info)
+          (on-service-url-found updated-target))))
+
+    (when (console/current-stream? (:log-stream launched-target))
+      (console/append-console-line! line))))
+
+(defn- prepare-reboot [target]
+  ;; A reboot already in progress may have reported its new debugger port.
+  (cond-> target
+    (:url target) (assoc :debugger-port nil)))
+
+(defn reboot! [target local-url debug focus]
+  (let [launched (launched-target? target)
+
+        target
+        (if launched
+          (update-launched-target-by-id! (:id target) prepare-reboot)
+          (prepare-reboot target))]
+    (when-not (:url target)
+      (throw (IOException. "Engine service is unavailable.")))
+    (engine/reboot! target local-url debug focus)
+    (if-not launched
+      target
+      (do
+        ;; Retire the old URL only after the reboot succeeds. The log pump
+        ;; may have already reported the new listener, even on the same port.
+        (update-launched-target-by-id!
+          (:id target)
+          (fn clear-previous-url [current]
+            (if (same-announcement? target current)
+              (dissoc current :url)
+              current)))
+        ;; Wait for an announcement newer than the one we rebooted.
+        (dissoc target :url)))))
 
 (defn launched-targets? []
   (seq @launched-targets))
