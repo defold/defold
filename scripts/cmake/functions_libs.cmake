@@ -58,6 +58,7 @@ set(DEFOLD_EXACT_WINDOWS_STATIC_LIBS
   gui_null
   hid
   hid_null
+  hid_service
   image
   image_noasan
   image_null

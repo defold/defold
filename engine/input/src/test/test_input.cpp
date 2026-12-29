@@ -357,6 +357,93 @@ TEST_F(InputTest, Keyboard)
 }
 #endif // DM_HAVE_KEYBOARD_SUPPORT
 
+static void SimulateClick(void* user_data, dmHID::DevicePackets& packets)
+{
+    packets.m_Click.m_Phase = dmHID::MouseClick::PRESS;
+    packets.m_Click.m_Button = dmHID::MOUSE_BUTTON_LEFT;
+    packets.m_Click.m_X = 17;
+    packets.m_Click.m_Y = 32;
+
+    dmHID::MousePacket raw;
+    EXPECT_TRUE(dmHID::GetMousePacket((dmHID::HMouse)user_data, &raw));
+    EXPECT_EQ(40, raw.m_PositionX);
+    EXPECT_EQ(50, raw.m_PositionY);
+    EXPECT_FALSE(dmHID::GetMouseButton(&raw, dmHID::MOUSE_BUTTON_LEFT));
+}
+
+// An injected left click must leave raw HID and simultaneous right-button and wheel actions at the native position.
+TEST_F(InputTest, BindingPacketIsolation)
+{
+    dmInputDDF::MouseTrigger triggers[] = {
+        { dmInputDDF::MOUSE_BUTTON_LEFT, "MOUSE_CLICK" },
+        { dmInputDDF::MOUSE_BUTTON_MIDDLE, "MOUSE_CLICK" },
+        { dmInputDDF::MOUSE_BUTTON_RIGHT, "MOUSE_RIGHT" },
+        { dmInputDDF::MOUSE_WHEEL_UP, "WHEEL" },
+        { dmInputDDF::MOUSE_BUTTON_LEFT, "LEFT_FIRST" },
+        { dmInputDDF::MOUSE_BUTTON_RIGHT, "LEFT_FIRST" },
+        { dmInputDDF::MOUSE_BUTTON_RIGHT, "RIGHT_FIRST" },
+        { dmInputDDF::MOUSE_BUTTON_LEFT, "RIGHT_FIRST" },
+    };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_MouseTrigger.m_Data = triggers;
+    ddf.m_MouseTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+    dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+    dmInput::SetBinding(binding, &ddf);
+    dmHID::HMouse mouse = dmHID::GetMouse(m_HidContext, 0);
+    dmHID::SetMousePosition(mouse, 35, 48);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_DT);
+    dmHID::SetMousePosition(mouse, 40, 50);
+    dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_RIGHT, true);
+    dmHID::SetMouseWheel(mouse, 1);
+    dmHID::Update(m_HidContext);
+
+    dmHID::SetSimulator(m_HidContext, SimulateClick, mouse);
+    dmHID::DevicePackets packets = dmInput::ReadDevicePackets(binding);
+    dmHID::ApplySimulation(m_HidContext, packets);
+    dmInput::UpdateBinding(binding, m_DT, 0, packets);
+    dmHID::SetSimulator(m_HidContext, 0, 0);
+    EXPECT_TRUE(dmInput::Pressed(binding, dmHashString64("MOUSE_CLICK")));
+    const dmInput::Action* click = dmInput::GetAction(binding, dmHashString64("MOUSE_CLICK"));
+    const dmInput::Action* right = dmInput::GetAction(binding, dmHashString64("MOUSE_RIGHT"));
+    const dmInput::Action* wheel = dmInput::GetAction(binding, dmHashString64("WHEEL"));
+    EXPECT_EQ(17, click->m_X);
+    EXPECT_EQ(32, click->m_Y);
+    EXPECT_EQ(-18, click->m_DX);
+    EXPECT_EQ(-16, click->m_DY);
+    EXPECT_TRUE(right->m_Pressed);
+    EXPECT_EQ(40, right->m_X);
+    EXPECT_EQ(50, right->m_Y);
+    EXPECT_EQ(5, right->m_DX);
+    EXPECT_EQ(2, right->m_DY);
+    EXPECT_TRUE(wheel->m_Pressed);
+    EXPECT_EQ(40, wheel->m_X);
+    EXPECT_EQ(50, wheel->m_Y);
+    EXPECT_EQ(5, wheel->m_DX);
+    EXPECT_EQ(2, wheel->m_DY);
+
+    // Both triggers are active. The physical button owns the shared action in either order.
+    const char* shared[] = { "LEFT_FIRST", "RIGHT_FIRST" };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(shared); ++i)
+    {
+        const dmInput::Action* action = dmInput::GetAction(binding, dmHashString64(shared[i]));
+        ASSERT_NE((const dmInput::Action*)0, action);
+        EXPECT_TRUE(action->m_Pressed);
+        EXPECT_EQ(40, action->m_X);
+        EXPECT_EQ(50, action->m_Y);
+        EXPECT_EQ(5, action->m_DX);
+        EXPECT_EQ(2, action->m_DY);
+    }
+
+    dmInput::UpdateBinding(binding, m_DT);
+    EXPECT_TRUE(dmInput::Released(binding, dmHashString64("MOUSE_CLICK")));
+    EXPECT_TRUE(wheel->m_Released);
+    EXPECT_EQ(40, right->m_X);
+    EXPECT_EQ(0, right->m_DX);
+    EXPECT_EQ(0, right->m_DY);
+    dmInput::DeleteBinding(binding);
+}
+
 void MouseCallback(dmhash_t action_id, dmInput::Action* action, void* user_data)
 {
     dmHashTable64<dmInput::Action*>* actions = (dmHashTable64<dmInput::Action*>*)user_data;

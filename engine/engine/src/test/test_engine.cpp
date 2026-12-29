@@ -68,6 +68,7 @@
 
 extern "C" void dmExportedSymbols();
 #if !defined(__EMSCRIPTEN__)
+extern "C" void TestInputWriter();
 extern "C" void TestEngineServiceObserver();
 #endif
 
@@ -5010,6 +5011,9 @@ int main(int argc, char **argv)
 #endif
     dmExportedSymbols();
     TestDatastoreExtension();
+#if !defined(__EMSCRIPTEN__)
+    TestInputWriter();
+#endif
     EngineDeltaTimeTestExt();
     EngineInputObserverTestExt();
     EngineInputObserverSecondTestExt();

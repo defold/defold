@@ -26,6 +26,9 @@ namespace dmInput
 {
     typedef ::dmInputContext Context;
 
+    // Maps an input binding token (e.g. KEY_ENTER) to its platform HID key.
+    bool FindKey(const char* name, dmHID::Key* key);
+
     // TODO: Make proper subtypes, to keep the combinations apart, and struct small
     struct Action
     {
@@ -169,6 +172,11 @@ namespace dmInput
     void DeleteBinding(HBinding binding);
 
     void RegisterGamepads(HContext context, const dmInputDDF::GamepadMapsRuntime* ddf);
+
+    // Borrow the bound device packets for one update after extensions have updated HID.
+    dmHID::DevicePackets ReadDevicePackets(HBinding binding);
+    // Resolve the prepared packets without reading the devices again.
+    void UpdateBinding(HBinding binding, float dt, const WindowMetrics* window_metrics, const dmHID::DevicePackets& packets);
 
     void UpdateBinding(HBinding binding, float dt);
     // Resolve and store the delivery batch, converting positions using the borrowed

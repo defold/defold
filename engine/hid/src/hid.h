@@ -46,6 +46,36 @@ namespace dmHID
         uint32_t m_Size;
     };
 
+    // A simulated click has its own cursor. The physical mouse packet still
+    // supplies coordinates for other buttons and the wheel in the same frame.
+    struct MouseClick
+    {
+        enum Phase
+        {
+            NONE,
+            PRESS,
+            RELEASE
+        };
+
+        Phase       m_Phase;
+        MouseButton m_Button;
+        int32_t     m_X;
+        int32_t     m_Y;
+    };
+
+    // Packet copies borrowed for one update. Unbound or unavailable devices
+    // have null packets. A simulator can augment them without changing raw HID.
+    struct DevicePackets
+    {
+        KeyboardPacket* m_Keyboard;
+        TextPacket*     m_Text;
+        MousePacket*    m_Mouse;
+        uint32_t        m_BlockedMouseButtons; // Clicks must wait through a physical release on the same action.
+        MouseClick      m_Click;
+    };
+
+    typedef void (*FSimulate)(void* user_data, DevicePackets& packets);
+
     struct MarkedTextPacket
     {
         char     m_Text[MAX_CHAR_COUNT];
@@ -143,6 +173,11 @@ namespace dmHID
      * @return true if it has any input events
      */
     bool Update(HContext context);
+
+    // Attach while work is pending and detach with null when the queue drains.
+    void SetSimulator(HContext context, FSimulate simulate, void* user_data);
+    bool HasSimulator(HContext context);
+    void ApplySimulation(HContext context, DevicePackets& packets);
 
     /**
      * Tells the gamepad to use legacy (non SDL) button/axis layout
@@ -277,6 +312,9 @@ namespace dmHID
      * @return If the packet was successfully updated or not.
      */
     bool GetKeyboardPacket(HKeyboard keyboard, KeyboardPacket* out_packet);
+
+    // Modify a packet copy using the same key mapping as SetKey.
+    void SetPacketKey(KeyboardPacket* packet, Key key, bool value);
 
     /**
      * Get text-input package

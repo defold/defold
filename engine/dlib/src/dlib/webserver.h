@@ -83,6 +83,9 @@ namespace dmWebServer
     // Write the registered OpenAPI Paths Object, including a terminating zero.
     void GetOpenAPIPaths(HServer server, dmArray<char>* paths);
 
+    // Match application/json case-insensitively, allowing whitespace and media type parameters.
+    bool HasJsonContentType(Request* request);
+
     // Close after sending the response, without draining unread request data.
     // Call before sending any response headers or data.
     Result CloseConnection(Request* request);
