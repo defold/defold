@@ -396,6 +396,26 @@ add_subdirectory("${DEFOLD_HOME}/share/extender" extender)
         self.assertIn('ScriptRecord', registered)
         self.assertEqual(memory_scopes, 'DM_MEMORY_SCOPES' in defines)
 
+    # LLD must find Windows extension registration symbols in the archive index even with LTO.
+    def test_extender_win32_lto_archive(self):
+        if not all(shutil.which(tool) for tool in ('clang++', 'llvm-ar', 'lld-link')):
+            self.skipTest('Clang, llvm-ar and lld-link are required')
+
+        import pystache
+        import yaml
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            extender = self.build_extender(root, 'x86_64-win32', '')
+            platforms = yaml.safe_load((extender / 'build.yml').read_text())['platforms']
+            flags = platforms['x86_64-win32']['context']['flags']
+            (root / 'extension.cpp').write_text('extern "C" void RegisterExtension() {}\n')
+            subprocess.check_call(['clang++', *flags, '-flto', '-c', 'extension.cpp', '-o', 'extension.o'], cwd=root)
+            command = pystache.render(platforms['win32']['libCmd'], tgt='extension.lib', objs=['extension.o'])
+            subprocess.check_call(command.split(), cwd=root)
+            subprocess.check_call(['lld-link', '/machine:x64', '/nodefaultlib', '/subsystem:console',
+                                   '/entry:RegisterExtension', 'extension.lib'], cwd=root)
+
     # Reconfiguring an SDK must keep Extender's debug link inputs in sync with the screenshot feature.
     def test_extender_screenshot_exclusions(self):
         with tempfile.TemporaryDirectory() as directory:
