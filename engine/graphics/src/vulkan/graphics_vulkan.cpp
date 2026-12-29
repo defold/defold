@@ -24,7 +24,7 @@
 #include <dlib/thread.h>
 #include <dlib/time.h>
 
-#include <dmsdk/vectormath/cpp/vectormath_aos.h>
+#include <dlib/vmath.h>
 
 #include "../graphics_private.h"
 #include "../graphics_native.h"
@@ -1979,17 +1979,20 @@ namespace dmGraphics
         SwapChainCapabilities* swap_chain_capabilities_out, VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT* fragment_shader_interlock_features_out,
         SwapChainPresentSync* present_sync)
     {
-        uint32_t device_count = GetPhysicalDeviceCount(instance);
+        dmArray<PhysicalDevice> device_list;
+        VkResult res = GetPhysicalDevices(instance, device_list, NULL);
+        if (res != VK_SUCCESS)
+        {
+            dmLogError("Failed to enumerate Vulkan physical devices: %s", VkResultToStr(res));
+            return res;
+        }
 
+        const uint32_t device_count = device_list.Size();
         if (device_count == 0)
         {
             dmLogError("Could not get any Vulkan devices.");
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-
-        PhysicalDevice* device_list = new PhysicalDevice[device_count];
-        memset(device_list, 0, sizeof(PhysicalDevice) * device_count);
-        GetPhysicalDevices(instance, &device_list, device_count, NULL);
 
         dmArray<const char*> required_device_extensions;
         AddRequiredDeviceExtensions(required_device_extensions);
@@ -2044,7 +2047,6 @@ namespace dmGraphics
             {
                 DestroyPhysicalDevice(&device_list[i]);
             }
-            delete[] device_list;
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
@@ -2187,7 +2189,7 @@ namespace dmGraphics
         LogicalDevice logical_device;
         memset(&logical_device, 0, sizeof(logical_device));
 
-        VkResult res = CreateLogicalDevice(selected_device, surface, selected_queue_family,
+        res = CreateLogicalDevice(selected_device, surface, selected_queue_family,
             device_extensions.Begin(), (uint8_t)device_extensions.Size(),
             validation_layers, (uint8_t)validation_layers_count, device_pNext_chain, &logical_device);
         if (res != VK_SUCCESS)
@@ -2254,7 +2256,6 @@ namespace dmGraphics
         {
             DestroyPhysicalDevice(&device_list[i]);
         }
-        delete[] device_list;
 
         return res;
     }

@@ -16,6 +16,7 @@
 #include "window_linux.h"
 
 #include <dlib/log.h>
+#include <dlib/memprofile.h>
 #include <math.h>
 #include <string.h>
 
@@ -41,6 +42,7 @@ namespace dmPlatform
 
     HWindow NewWindow()
     {
+        DM_MEMORY_SCOPE("Platform/Window");
         HWindow w = new dmWindow();
         if (!LinuxConnectX11(w) && !LinuxConnectWayland(w))
         {
@@ -184,6 +186,7 @@ namespace dmPlatform
 
     WindowResult OpenWindow(HWindow w, const WindowCreateParams& params)
     {
+        DM_MEMORY_SCOPE("Platform/Window");
         if (!w)
         {
             return WINDOW_RESULT_WINDOW_OPEN_ERROR;

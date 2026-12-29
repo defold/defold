@@ -18,6 +18,7 @@
 #include <dmsdk/gamesys/resources/res_texture.h>
 
 #include <dlib/log.h>
+#include <dlib/memory.h>
 #include <dlib/profile.h>
 #include <dlib/time.h>
 #include <dlib/math.h>
@@ -435,7 +436,7 @@ namespace dmGameSystem
             }
         }
 
-        delete[] image_desc->m_Memory;
+        dmMemory::AlignedFree(image_desc->m_Memory);
         delete image_desc;
     }
 

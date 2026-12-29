@@ -236,6 +236,28 @@ TEST_F(Win32GamepadTest, XInputPhysicalPermutations)
     }
 }
 
+// A positive half of physical Ry still belongs to the DirectInput stick when the triggers share Z.
+TEST_F(Win32GamepadTest, PreviousBobSharedZWithPositiveRightY)
+{
+    g_Mock.m_XInputProduct[0] = 0x02e3;
+    g_Mock.m_Connected[0] = true;
+    SendMessageW(dmPlatform::GetWindowsHWND(m_Window), WM_DEVICECHANGE, 0, 0);
+    dmHID::Update(m_Context);
+    dmHID::GamepadGuid guid;
+    ASSERT_TRUE(dmHID::GetGamepadDeviceGuid(m_Context, m_Gamepad, &guid));
+
+    const char* rows[] = {
+        "030000005e040000e302000000000000,Skipped Up,rightx:a3,+righty:+a4,lefttrigger:+a2,righttrigger:-a2,",
+        "030000005e040000e302000000000000,Positive Y,rightx:a3,righty:+a4,lefttrigger:+a2,righttrigger:-a2,",
+        "030000005e040000e302000000000000,Split Y,rightx:a3,-righty:-a4,+righty:+a4,lefttrigger:+a2,righttrigger:-a2,",
+    };
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(rows); ++i)
+    {
+        dmHID::GamepadMapping mapping = {};
+        EXPECT_FALSE(dmHID::ResolveGamepadMapping(m_Gamepad, guid, dmHID::GAMEPAD_LAYOUT_UNSPECIFIED, rows[i], false, &mapping));
+    }
+}
+
 // Selecting a GUID row must leave raw XInput buttons in automatic order and legacy bits intact.
 TEST_F(Win32GamepadTest, XInputButtonLayouts)
 {

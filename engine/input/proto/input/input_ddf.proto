@@ -251,6 +251,7 @@ enum GamepadMapLayout
     GAMEPAD_LAYOUT_SHARED_Z = 8;    // DirectInput with centered Z between the two stick pairs
     GAMEPAD_LAYOUT_DEVICE = 9;      // Unmodified packet, also valid on an exact XInput match
     GAMEPAD_LAYOUT_DEVICE_FALLBACK = 10;     // Unmodified packet, also valid on hardware fallback
+    GAMEPAD_LAYOUT_XINPUT_HID_EXACT = 11;    // XInput in HID order, only on an exact GUID match
 }
 
 message GamepadMapRuntime

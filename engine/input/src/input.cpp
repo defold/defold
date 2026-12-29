@@ -17,6 +17,7 @@
 #include <stdlib.h>
 
 #include <dlib/hash.h>
+#include <dlib/memprofile.h>
 #include <dlib/log.h>
 #include <dlib/math.h>
 #include <dlib/profile.h>
@@ -45,6 +46,7 @@ namespace dmInput
 
     HContext NewContext(const NewContextParams& params)
     {
+        DM_MEMORY_SCOPE("Input");
         if (!g_Init)
         {
             InitKeyMap();
@@ -390,7 +392,8 @@ namespace dmInput
             {
                 mapping->m_StickLayout = dmHID::GAMEPAD_STICKS_SDL;
             }
-            else if (config->m_Layout == dmInputDDF::GAMEPAD_LAYOUT_XINPUT || config->m_Layout == dmInputDDF::GAMEPAD_LAYOUT_XINPUT_HID)
+            else if (config->m_Layout == dmInputDDF::GAMEPAD_LAYOUT_XINPUT || config->m_Layout == dmInputDDF::GAMEPAD_LAYOUT_XINPUT_HID ||
+                     config->m_Layout == dmInputDDF::GAMEPAD_LAYOUT_XINPUT_HID_EXACT)
             {
                 mapping->m_StickLayout = dmHID::GAMEPAD_STICKS_MAPPED;
             }
@@ -950,6 +953,8 @@ namespace dmInput
 
     void RegisterGamepads(HContext context, const dmInputDDF::GamepadMapsRuntime* ddf)
     {
+        DM_MEMORY_SCOPE("Input/Gamepads");
+
         const uint32_t config_count = ddf->m_Mappings.m_Count + 2;
         if (config_count > context->m_GamepadConfigs.Capacity())
         {
@@ -1208,14 +1213,16 @@ namespace dmInput
         action->m_HasGamepadPacket = 0;
     }
 
-    void UpdateActionPressedReleasedRepeated(Action* action, Context* context, float dt)
+    static void UpdateActionPressedReleased(Action* action, const Context* context)
     {
         float pressed_threshold = context->m_PressedThreshold;
         action->m_Pressed = (action->m_PrevValue < pressed_threshold && action->m_Value >= pressed_threshold) ? 1 : 0;
         action->m_Released = (action->m_PrevValue >= pressed_threshold && action->m_Value < pressed_threshold) ? 1 : 0;
+    }
 
-        action->m_Repeated = false;
-        if (action->m_Value > 0.0f)
+    static void UpdateActionRepeat(Action* action, const Context* context, float dt)
+    {
+        if (action->m_Value >= context->m_PressedThreshold)
         {
             if (action->m_Pressed)
             {
@@ -1233,7 +1240,7 @@ namespace dmInput
         }
     }
 
-    static void CollectInputActions(HBinding binding, const WindowMetrics* window_metrics);
+    static void CollectInputActions(HBinding binding, float dt, const WindowMetrics* window_metrics);
 
     void UpdateBinding(HBinding binding, float dt)
     {
@@ -1268,7 +1275,8 @@ namespace dmInput
                         {
                             action->m_Value = v;
                         }
-                        UpdateActionPressedReleasedRepeated(action, binding->m_Context, dt);
+
+                        UpdateActionPressedReleased(action, binding->m_Context);
                     }
                 }
             }
@@ -1376,7 +1384,7 @@ namespace dmInput
                         action->m_DX = packet->m_PositionX - prev_packet->m_PositionX;
                         action->m_DY = packet->m_PositionY - prev_packet->m_PositionY;
                         action->m_PositionSet = 1;
-                        UpdateActionPressedReleasedRepeated(action, binding->m_Context, dt);
+                        UpdateActionPressedReleased(action, binding->m_Context);
                     }
 
                 }
@@ -1502,7 +1510,7 @@ namespace dmInput
                                 {
                                     action->m_GamepadPacket = gamepad_binding->m_Packet;
                                     action->m_HasGamepadPacket = 1;
-                                    UpdateActionPressedReleasedRepeated(action, binding->m_Context, dt);
+                                    UpdateActionPressedReleased(action, binding->m_Context);
                                 }
                             }
                             else
@@ -1524,7 +1532,8 @@ namespace dmInput
                                         {
                                             action->m_Dirty = 1;
                                         }
-                                        UpdateActionPressedReleasedRepeated(action, binding->m_Context, dt);
+
+                                        UpdateActionPressedReleased(action, binding->m_Context);
                                     }
                                 }
                             }
@@ -1582,7 +1591,8 @@ namespace dmInput
                                 action->m_Value = 1.0;
                             }
                         }
-                        UpdateActionPressedReleasedRepeated(action, binding->m_Context, dt);
+
+                        UpdateActionPressedReleased(action, binding->m_Context);
                         action->m_Count = packet->m_TouchCount;
                     }
                 }
@@ -1608,7 +1618,8 @@ namespace dmInput
         {
             binding->m_AccelerationBinding->m_Action.m_AccelerationSet = 0;
         }
-        CollectInputActions(binding, window_metrics);
+
+        CollectInputActions(binding, dt, window_metrics);
     }
 
     const Action* GetAction(HBinding binding, dmhash_t action_id)
@@ -1757,6 +1768,7 @@ namespace dmInput
     {
         HBinding              m_Binding;
         dmArray<InputAction>* m_Actions;
+        float                 m_DT;
         float                 m_WidthRatio;
         float                 m_HeightRatio;
         float                 m_Height;
@@ -1782,9 +1794,14 @@ namespace dmInput
     static void CollectInputAction(dmhash_t id, Action* source, void* user_data)
     {
         CollectInputContext* data = (CollectInputContext*)user_data;
+        Context* context = data->m_Binding->m_Context;
+        // Advance the timer once per active action, after all its triggers have contributed.
+        UpdateActionRepeat(source, context, data->m_DT);
+
         dmArray<InputAction>& actions = *data->m_Actions;
         if (actions.Full())
         {
+            DM_MEMORY_SCOPE("Input/Actions");
             actions.OffsetCapacity(64);
         }
         actions.SetSize(actions.Size() + 1);
@@ -1851,7 +1868,7 @@ namespace dmInput
         }
     }
 
-    static void CollectInputActions(HBinding binding, const WindowMetrics* window_metrics)
+    static void CollectInputActions(HBinding binding, float dt, const WindowMetrics* window_metrics)
     {
         dmArray<InputAction>& actions = binding->m_Context->m_InputActions;
         actions.SetSize(0);
@@ -1863,6 +1880,7 @@ namespace dmInput
         CollectInputContext data;
         data.m_Binding = binding;
         data.m_Actions = &actions;
+        data.m_DT = dt;
         data.m_ConvertPosition = window_metrics != 0;
         if (window_metrics)
         {
@@ -2059,7 +2077,7 @@ namespace dmInput
             if (action->m_PrevValue != 0.0f)
             {
                 action->m_Dirty = 1;
-                UpdateActionPressedReleasedRepeated(action, binding->m_Context, 0.0f);
+                UpdateActionPressedReleased(action, binding->m_Context);
             }
         }
 

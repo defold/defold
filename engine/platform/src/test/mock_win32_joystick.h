@@ -62,6 +62,7 @@ struct MockJoystickContext
     uint32_t                 m_DirectReads;
     uint32_t                 m_DirectEnumerations;
     uint16_t                 m_OmittedInstances;
+    uint16_t                 m_LostDevices;
     uint32_t                 m_CreateAttempts;
     uint32_t                 m_FailCreateAttempt;
     uint32_t                 m_DirectReleases;
@@ -316,7 +317,13 @@ static HRESULT STDMETHODCALLTYPE MockGetDeviceState(IDirectInputDevice8W* device
         return DIERR_INVALIDPARAM;
     }
 
-    *(DIJOYSTATE2*)data = g_Mock.m_DirectStates[device - g_Mock.m_DirectDevices];
+    const unsigned index = (unsigned)(device - g_Mock.m_DirectDevices);
+    if (g_Mock.m_LostDevices & (1U << index))
+    {
+        return DIERR_INPUTLOST;
+    }
+
+    *(DIJOYSTATE2*)data = g_Mock.m_DirectStates[index];
     return g_Mock.m_DirectRead;
 }
 

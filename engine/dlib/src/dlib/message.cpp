@@ -21,6 +21,7 @@
 #include "array.h"
 #include "condition_variable.h"
 #include "dstrings.h"
+#include "memprofile.h"
 #include <dlib/mutex.h>
 #include <dlib/static_assert.h>
 #include <dlib/spinlock.h>
@@ -34,7 +35,7 @@ namespace dmMessage
     // Alignment of allocations
     const uint32_t DM_MESSAGE_ALIGNMENT = 16U;
 
-    struct MemoryPage
+    struct DM_ALIGNED(DM_MESSAGE_ALIGNMENT) MemoryPage
     {
         uint8_t     m_Memory[DM_MESSAGE_PAGE_SIZE];
         uint32_t    m_Current;
@@ -176,6 +177,7 @@ namespace dmMessage
 
     Result NewSocket(const char* name, HSocket* socket)
     {
+        DM_MEMORY_SCOPE("Message");
         if (dmAtomicGet32(&g_ContextDestroyer.m_Deleted))
         {
             return RESULT_SOCKET_OUT_OF_RESOURCES;

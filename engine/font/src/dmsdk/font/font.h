@@ -226,7 +226,8 @@ typedef struct Font* HFont;
 // Fonts
 
 /*#
- * Loads a font using a path
+ * Loads a font using a path.
+ * Loading TrueType and OpenType fonts requires runtime font generation.
  * @name FontLoadFromPath
  * @param path [type: const char*] The path to the resource
  * @return font [type: HFont] The loaded font, or null if it failed to load.
@@ -234,7 +235,8 @@ typedef struct Font* HFont;
 HFont FontLoadFromPath(const char* path);
 
 /*#
- * Loads a font from memory
+ * Loads a font from memory.
+ * Loading TrueType and OpenType fonts requires runtime font generation.
  * @name FontLoadFromMemory
  * @param name [type: const char*] The name of the resource. For easier debugging
  * @param data [type: void*] The raw data

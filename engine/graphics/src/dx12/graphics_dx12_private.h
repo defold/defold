@@ -24,8 +24,6 @@
 #include <dlib/time.h>
 #include <platform/window.h>
 
-#include <dmsdk/vectormath/cpp/vectormath_aos.h>
-
 #if defined(DM_PLATFORM_XBOX)
     #include "graphics_dx12_xbox.h"
 #else
