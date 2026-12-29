@@ -82,6 +82,7 @@ namespace dmPlatform
         uint8_t                 m_HasRaw : 1;
         uint8_t                 m_PathPending : 1;
         uint8_t                 m_CanOpen : 1;
+        uint8_t                 m_AllAliases : 1;
     };
 
     struct Win32JoystickContext
@@ -95,6 +96,7 @@ namespace dmPlatform
         Win32DirectInputRetry     m_DirectRetries[16];
         Win32PathlessModel        m_PathlessModels[16];
         Win32DeferredInstance     m_DeferredInstances[16];
+        uint8_t                   m_DeferredXInputUsers; // A user can be deferred before its product ID is available.
         uint8_t                   m_DeferredInstanceCount;
         uint8_t                   m_PathlessModelCount;
         uint8_t                   m_RetryCount;

@@ -667,6 +667,8 @@ struct Win32JoystickDiscovery : public jc_test_base_class
         ORDINARY_PATH_FIRST,
     };
     void CheckStaggeredAliases(unsigned first, AliasArrival arrival);
+    void CheckHandoffUsers(const unsigned* users, unsigned count, bool staggered);
+    void CheckNewPlayer(unsigned count);
     void CheckLateThirdController(bool partial_list);
     void CheckLateDirectPath(bool reverse, HRESULT path_result, bool fail_query);
     void CheckLateRawInput(bool empty);
@@ -1270,6 +1272,194 @@ TEST_F(Win32JoystickDiscovery, CrossedInterfacesAfterPartialRawInput)
     EXPECT_EQ(1U, m_Events.m_Connected[0]);
 }
 
+// Capabilities alone can announce a new user, but cannot replace a working pad before its first sample.
+TEST_F(Win32JoystickDiscovery, WaitForHandoffSample)
+{
+    for (unsigned i = 0; i < 2 * XUSER_MAX_COUNT; ++i)
+    {
+        if (i)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        // Both a late filter and a complete Raw Input list can identify the alias.
+        const unsigned user = i % XUSER_MAX_COUNT;
+        g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+        g_Mock.m_PathResults[0] = i < XUSER_MAX_COUNT ? DI_OK : DIERR_UNSUPPORTED;
+        g_Mock.m_RawListEmpty = true;
+        Open();
+        DWORD now = GetTickCount();
+        PollDiscovery(now, 5);
+        g_Mock.m_RawListEmpty = false;
+        g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[0];
+        g_Mock.m_Connected[user] = true;
+        g_Mock.m_XInputProduct[user] = 0x028e;
+        g_Mock.m_State[user].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+        g_Mock.m_StateResult[user] = ERROR_NOT_READY;
+        for (unsigned tick = 0; tick < 3; ++tick)
+        {
+            PollDiscovery(now, 1);
+            const dmPlatform::Win32JoystickPacket* pad = dmPlatform::GetWin32JoystickPacket(0);
+            EXPECT_TRUE(pad && !pad->m_IsXInput && !pad->m_InputLost && pad->m_Buttons[0]);
+            EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+            EXPECT_EQ(0U, m_Events.m_Connected[1]);
+        }
+
+        g_Mock.m_StateResult[user] = ERROR_SUCCESS;
+        PollDiscovery(now, 1);
+        const dmPlatform::Win32JoystickPacket* pad = dmPlatform::GetWin32JoystickPacket(0);
+        EXPECT_TRUE(pad && pad->m_IsXInput && !pad->m_InputLost && pad->m_Buttons[0]);
+        EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
+        EXPECT_EQ(2U, m_Events.m_Connected[0]);
+        EXPECT_EQ(0U, m_Events.m_Connected[1]);
+    }
+}
+
+// Choose each value from the unused suffix. The first N choices cover
+// every assignment to N players without repeating the remaining users.
+static void Permute(unsigned* values, unsigned count, unsigned order)
+{
+    for (unsigned i = 0; i + 1 < count; ++i)
+    {
+        const unsigned index = i + order % (count - i);
+        order /= count - i;
+        const unsigned value = values[index];
+        values[index] = values[i];
+        values[i] = value;
+    }
+}
+
+void Win32JoystickDiscovery::CheckHandoffUsers(const unsigned* users, unsigned count, bool staggered)
+{
+    const wchar_t* paths[] = {
+        L"HID#VID_045E&PID_028E&IG_00#A",
+        L"HID#VID_045E&PID_028E&IG_00#B",
+        L"HID#VID_045E&PID_028E&IG_00#C",
+        L"HID#VID_045E&PID_028E&IG_00#D",
+    };
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectDeviceCount = count;
+    g_Mock.m_RawListEmpty = !staggered;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        g_Mock.m_PathResults[i] = staggered ? DI_OK : DIERR_UNSUPPORTED;
+        g_Mock.m_DirectStates[i].rgbButtons[0] = 0;
+    }
+
+    Open();
+    DWORD now = GetTickCount();
+    g_Mock.m_RawListEmpty = false;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        g_Mock.m_Connected[users[i]] = true;
+        g_Mock.m_XInputProduct[users[i]] = 0x028e;
+    }
+
+    // The first filter may appear a tick before its neighbors.
+    if (staggered)
+    {
+        g_Mock.m_DirectPaths[0] = paths[0];
+        PollDiscovery(now, 1);
+    }
+
+    for (unsigned i = 0; i < count; ++i)
+    {
+        g_Mock.m_DirectPaths[i] = paths[i];
+        g_Mock.m_PathResults[i] = DI_OK;
+    }
+
+    PollDiscovery(now, 3);
+    for (unsigned press = 0; press < count; ++press)
+    {
+        g_Mock.m_State[users[press]].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+        g_Mock.m_DirectStates[press].rgbButtons[0] = 0x80;
+        PollDiscovery(now, 1);
+        for (unsigned slot = 0; slot < count; ++slot)
+        {
+            const dmPlatform::Win32JoystickPacket* pad = dmPlatform::GetWin32JoystickPacket(slot);
+            const bool valid = pad && !pad->m_InputLost && (press == slot) == (pad->m_Buttons[0] != 0);
+            if (!valid)
+            {
+                printf("Controllers %u, staggered %d, user %u, press %u, slot %u\n", count, staggered, users[press], press, slot);
+                EXPECT_TRUE(valid);
+                return;
+            }
+        }
+
+        g_Mock.m_State[users[press]].Gamepad.wButtons = 0;
+        g_Mock.m_DirectStates[press].rgbButtons[0] = 0;
+        PollDiscovery(now, 1);
+    }
+
+    for (unsigned slot = 0; slot < count; ++slot)
+    {
+        EXPECT_EQ(count == 1 ? 1U : 0U, m_Events.m_Disconnected[slot]);
+    }
+
+    EXPECT_EQ(0U, m_Events.m_Connected[count]);
+
+    // A new pad of the same model can still use a vacant slot.
+    if (count > 1 && count < XUSER_MAX_COUNT)
+    {
+        const unsigned extra = users[count];
+        g_Mock.m_DirectDeviceCount = count + 1;
+        g_Mock.m_DirectPaths[count] = paths[count];
+        g_Mock.m_Connected[extra] = true;
+        g_Mock.m_XInputProduct[extra] = 0x028e;
+        g_Mock.m_State[extra].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+        Rescan(now);
+        PollDiscovery(now, 2);
+        const dmPlatform::Win32JoystickPacket* pad = dmPlatform::GetWin32JoystickPacket(count);
+        EXPECT_TRUE(pad && pad->m_IsXInput && pad->m_Buttons[1]);
+        EXPECT_EQ(1U, m_Events.m_Connected[count]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[count]);
+        g_Mock.m_Connected[extra] = false;
+    }
+
+    // Removing the other controllers leaves a single, unambiguous owner.
+    if (count > 1)
+    {
+        for (unsigned i = 1; i < count; ++i)
+        {
+            g_Mock.m_Connected[users[i]] = false;
+        }
+
+        g_Mock.m_DirectDeviceCount = 1;
+        g_Mock.m_DirectRead = DIERR_INPUTLOST;
+        g_Mock.m_State[users[0]].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+        PollDiscovery(now, 1);
+        g_Mock.m_DirectRead = DI_OK;
+        PollDiscovery(now, 1);
+        const dmPlatform::Win32JoystickPacket* pad = dmPlatform::GetWin32JoystickPacket(0);
+        EXPECT_TRUE(pad && pad->m_IsXInput && pad->m_Buttons[0]);
+        EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(1));
+    }
+}
+
+// Exercise every assignment of one through four identical controllers to distinct XInput users.
+// A fresh press after all the paths resolve must still reach only the original player.
+TEST_F(Win32JoystickDiscovery, HandoffUserPermutations)
+{
+    unsigned permutations = 1;
+    for (unsigned count = 1; count <= XUSER_MAX_COUNT; ++count)
+    {
+        permutations *= XUSER_MAX_COUNT - count + 1;
+        for (unsigned order = 0; order < 2 * permutations; ++order)
+        {
+            if (count > 1 || order)
+            {
+                TearDown();
+                SetUp();
+            }
+
+            unsigned users[] = { 0, 1, 2, 3 };
+            Permute(users, DM_ARRAY_SIZE(users), order % permutations);
+            CheckHandoffUsers(users, count, order >= permutations);
+        }
+    }
+}
+
 void Win32JoystickDiscovery::OpenPathlessPair(bool reverse)
 {
     g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
@@ -1452,9 +1642,11 @@ void Win32JoystickDiscovery::CheckStaggeredAliases(unsigned first, AliasArrival 
     PollDiscovery(now, 5);
     const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
     const dmPlatform::Win32JoystickPacket* third = dmPlatform::GetWin32JoystickPacket(2);
-    EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[1]);
-    EXPECT_TRUE(third && third->m_IsXInput && third->m_Buttons[2]);
+    EXPECT_TRUE(second && second->m_Buttons[1]);
+    EXPECT_TRUE(third && third->m_Buttons[2]);
     EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[2]);
     EXPECT_EQ(0U, m_Events.m_Connected[3]);
 }
 
@@ -1488,7 +1680,7 @@ TEST_F(Win32JoystickDiscovery, StaggeredAliasesWithLateUser)
     CheckStaggeredAliases(2, SECOND_USER_LATE);
 }
 
-// When both slots can switch at once, the new user must not take the waiting user's slot.
+// Even when both users are ready, resolving the ordinary path cannot distinguish the two aliases.
 TEST_F(Win32JoystickDiscovery, StaggeredAliasesWithOrdinaryPath)
 {
     CheckStaggeredAliases(1, ORDINARY_PATH_FIRST);
@@ -1544,8 +1736,8 @@ static void CheckAliasArrival(Win32JoystickDiscovery& test, const unsigned* arri
     for (unsigned slot = 0; slot < 3; ++slot)
     {
         const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(slot);
-        EXPECT_TRUE(packet && packet->m_Buttons[slot] && packet->m_IsXInput == (slot != 0));
-        EXPECT_EQ(slot ? 1U : 0U, test.m_Events.m_Disconnected[slot]);
+        EXPECT_TRUE(packet && packet->m_Buttons[slot] && !packet->m_IsXInput);
+        EXPECT_EQ(0U, test.m_Events.m_Disconnected[slot]);
     }
 
     EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(3));
@@ -1571,16 +1763,7 @@ static void CheckAliasPermutations(Win32JoystickDiscovery& test, unsigned steps)
         // Pick each arrival time from the remaining choices. With five
         // events A's path stays unreadable for the entire sequence.
         unsigned arrival[] = { 0, 1, 2, 3, 4, 5 };
-        unsigned choices = order;
-        for (unsigned n = steps; n > 1; --n)
-        {
-            unsigned index = choices % n;
-            choices /= n;
-            unsigned time = arrival[index];
-            arrival[index] = arrival[n - 1];
-            arrival[n - 1] = time;
-        }
-
+        Permute(arrival, steps, order);
         CheckAliasArrival(test, arrival, steps);
     }
 }
@@ -1783,7 +1966,9 @@ TEST_F(Win32JoystickDiscovery, OneHandoffPerUser)
             g_Mock.m_DirectProducts[1] = MAKELONG(0x045e, 0x02fd);
         }
 
-        g_Mock.m_DirectDeviceCount = 2;
+        // An identical neighbor must join after the first handoff.
+        // Otherwise either pad could be the first user.
+        g_Mock.m_DirectDeviceCount = early ? 2 : 1;
         g_Mock.m_DirectButtonCount = 2;
         g_Mock.m_DirectStates[1].rgbButtons[1] = 0x80;
         Open();
@@ -1802,6 +1987,8 @@ TEST_F(Win32JoystickDiscovery, OneHandoffPerUser)
         PollDiscovery(now, 5);
         EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
 
+        g_Mock.m_DirectDeviceCount = 2;
+        Rescan(now);
         g_Mock.m_DirectPaths[1] = early ? L"HID#VID_045E&PID_02FD&IG_00#B" : L"HID#VID_045E&PID_028E&IG_00#B";
         if (i == 2)
         {
@@ -1826,7 +2013,7 @@ TEST_F(Win32JoystickDiscovery, OneHandoffPerUser)
 }
 
 // Vary the model and both hardware IDs over all 75 orders of two users and two filters.
-// Two live controllers must settle on two XInput slots even when identification arrives late.
+// Both players must stay usable exactly once. Only an unambiguous handoff can require XInput.
 TEST_F(Win32JoystickDiscovery, LateFilterPermutations)
 {
     unsigned tested = 0;
@@ -1899,8 +2086,27 @@ TEST_F(Win32JoystickDiscovery, LateFilterPermutations)
             if (packet)
             {
                 ++players;
-                first |= packet->m_IsXInput && packet->m_Buttons[0];
-                second |= packet->m_IsXInput && packet->m_Buttons[1];
+                if (different && (identity & 3) == 3)
+                {
+                    EXPECT_TRUE(packet->m_IsXInput);
+                }
+
+                first |= packet->m_Buttons[0] && !packet->m_Buttons[1];
+                second |= packet->m_Buttons[1] && !packet->m_Buttons[0];
+            }
+        }
+
+        // A distinct model identifies the original slot when its filter
+        // is ready by the time the corresponding user first appears.
+        if (different && (identity & 3) == 3)
+        {
+            for (unsigned i = 0; i < 2; ++i)
+            {
+                if (arrival[i] <= arrival[i + 2])
+                {
+                    const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(i);
+                    EXPECT_TRUE(packet && packet->m_Buttons[i]);
+                }
             }
         }
 
@@ -1949,8 +2155,8 @@ TEST_F(Win32JoystickDiscovery, LateIdentityCorrectsHandoff)
     EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[0]);
 }
 
-// A completed handoff must not stop the next two players from waiting for each other.
-TEST_F(Win32JoystickDiscovery, TwoLateUsersAfterHandoff)
+// Even when C happens to report first on both drivers, that order cannot prove ownership.
+TEST_F(Win32JoystickDiscovery, TwoLateUsersOnIdenticalControllers)
 {
     g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
     g_Mock.m_DirectDeviceCount = 3;
@@ -1976,7 +2182,7 @@ TEST_F(Win32JoystickDiscovery, TwoLateUsersAfterHandoff)
     PollDiscovery(now, 3);
     EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
     EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
-    EXPECT_EQ(1U, m_Events.m_Disconnected[2]);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[2]);
 
     g_Mock.m_Connected[0] = true;
     Rescan(now);
@@ -1984,11 +2190,1872 @@ TEST_F(Win32JoystickDiscovery, TwoLateUsersAfterHandoff)
     for (unsigned i = 0; i < 3; ++i)
     {
         const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(i);
-        EXPECT_TRUE(packet && packet->m_IsXInput && packet->m_Buttons[i]);
-        EXPECT_EQ(1U, m_Events.m_Disconnected[i]);
+        EXPECT_TRUE(packet && packet->m_Buttons[i] && !packet->m_IsXInput);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[i]);
     }
 
     EXPECT_EQ(0U, m_Events.m_Connected[3]);
+}
+
+// A third pad can already be on XInput or arrive with the two live pads' filters.
+// Its user number cannot be used to distinguish it from the original pair.
+TEST_F(Win32JoystickDiscovery, ThirdPlayerBesideAmbiguousPair)
+{
+    enum Arrival
+    {
+        ALREADY_CONNECTED,
+        ALREADY_CONNECTED_ONE_USER_LATE,
+        ARRIVES_WITH_PATHS,
+        ARRIVES_WITH_RAW_LIST,
+    };
+
+    for (unsigned i = 0; i < 4 * XUSER_MAX_COUNT; ++i)
+    {
+        if (i)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        const Arrival arrival = (Arrival)(i / XUSER_MAX_COUNT);
+        const bool early = arrival == ALREADY_CONNECTED || arrival == ALREADY_CONNECTED_ONE_USER_LATE;
+        const bool pathless = arrival == ARRIVES_WITH_RAW_LIST;
+        const unsigned user = i % XUSER_MAX_COUNT;
+        const unsigned third_slot = early ? 0 : 2;
+        g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+        g_Mock.m_DirectDeviceCount = early ? 3 : 2;
+        g_Mock.m_RawListEmpty = pathless;
+        g_Mock.m_PathResults[0] = g_Mock.m_PathResults[1] = pathless ? DIERR_UNSUPPORTED : DI_OK;
+        g_Mock.m_DirectButtonCount = 3;
+        g_Mock.m_DirectPaths[2] = L"HID#VID_045E&PID_028E&IG_00#C";
+        g_Mock.m_Connected[user] = early;
+        g_Mock.m_XInputProduct[user] = 0x028e;
+        Open();
+        DWORD now = GetTickCount();
+        PollDiscovery(now, 5);
+
+        g_Mock.m_DirectDeviceCount = 3;
+        g_Mock.m_RawListEmpty = false;
+        g_Mock.m_DirectPaths[0] = L"HID#VID_045E&PID_028E&IG_00#A";
+        g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_028E&IG_00#B";
+        for (unsigned j = 0; j < 3; ++j)
+        {
+            const unsigned index = (user + j) % XUSER_MAX_COUNT;
+            g_Mock.m_Connected[index] = arrival != ALREADY_CONNECTED_ONE_USER_LATE || j < 2;
+            g_Mock.m_XInputProduct[index] = 0x028e;
+        }
+
+        // The timer can see the new users before any device notification.
+        if (user & 1)
+        {
+            Rescan(now);
+        }
+        else
+        {
+            PollDiscovery(now, 1);
+        }
+
+        g_Mock.m_State[user].Gamepad.wButtons = XINPUT_GAMEPAD_X;
+        g_Mock.m_DirectStates[2].rgbButtons[2] = 0x80;
+        PollDiscovery(now, 5);
+        if (arrival == ALREADY_CONNECTED_ONE_USER_LATE)
+        {
+            // A missing user cannot invalidate the pad that was already on XInput.
+            const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
+            EXPECT_TRUE(first && first->m_Buttons[2]);
+            g_Mock.m_Connected[(user + 2) % XUSER_MAX_COUNT] = true;
+            PollDiscovery(now, 5);
+        }
+
+        for (unsigned slot = 0; slot < 3; ++slot)
+        {
+            const dmPlatform::Win32JoystickPacket* pad = dmPlatform::GetWin32JoystickPacket(slot);
+            EXPECT_TRUE(pad && (pad->m_Buttons[2] != 0) == (slot == third_slot));
+            EXPECT_EQ(1U, m_Events.m_Connected[slot]);
+            EXPECT_EQ(0U, m_Events.m_Disconnected[slot]);
+        }
+
+        EXPECT_EQ(0U, m_Events.m_Connected[3]);
+    }
+}
+
+// Press each physical pad through both APIs. A player must receive only its own button.
+static void CheckPlayerSlots(DWORD& now, const unsigned* users, const unsigned* slots, unsigned count)
+{
+    const WORD buttons[] = { XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y };
+    for (unsigned i = 0; i < count; ++i)
+    {
+        g_Mock.m_State[users[i]].Gamepad.wButtons = buttons[i];
+        g_Mock.m_DirectStates[i].rgbButtons[i] = 0x80;
+        PollDiscovery(now, 1);
+        for (unsigned slot = 0; slot < count; ++slot)
+        {
+            const dmPlatform::Win32JoystickPacket* pad = dmPlatform::GetWin32JoystickPacket(slot);
+            EXPECT_TRUE(pad && !pad->m_InputLost && (pad->m_Buttons[i] != 0) == (slot == slots[i]));
+        }
+
+        g_Mock.m_State[users[i]].Gamepad.wButtons = 0;
+        g_Mock.m_DirectStates[i].rgbButtons[i] = 0;
+        PollDiscovery(now, 1);
+    }
+}
+
+static DWORD OpenPlayers(Win32JoystickDiscovery& test, unsigned count)
+{
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectDeviceCount = count;
+    g_Mock.m_DirectButtonCount = XUSER_MAX_COUNT;
+    g_Mock.m_DirectStates[0].rgbButtons[0] = 0;
+    test.Open();
+    return GetTickCount();
+}
+
+static void CheckPlayersAfterRescan(Win32JoystickDiscovery& test, DWORD& now, unsigned count)
+{
+    // Allow all retries to expire, then verify fresh input on every slot.
+    PollDiscovery(now, 100);
+    test.Rescan(now);
+    PollDiscovery(now, 5);
+    const unsigned players[] = { 0, 1, 2, 3 };
+    CheckPlayerSlots(now, players, players, count);
+    // A duplicate between scans also publishes a connection event.
+    EXPECT_EQ(0U, test.m_Events.m_Connected[count]);
+    EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(count));
+}
+
+// A slot may be reassigned during a handoff. Each fresh press must reach
+// exactly one slot, including when a duplicate appears after an empty slot.
+static void CheckUniquePresses(Win32JoystickDiscovery& test, DWORD& now, const unsigned* users, unsigned count)
+{
+    unsigned used = 0;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        g_Mock.m_State[users[i]].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+        g_Mock.m_DirectStates[i].rgbButtons[0] = 0x80;
+        PollDiscovery(now, 1);
+        unsigned presses = 0;
+        for (unsigned slot = 0; slot < DM_ARRAY_SIZE(test.m_Events.m_Connected); ++slot)
+        {
+            const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(slot);
+            if (packet && !packet->m_InputLost && packet->m_Buttons[0])
+            {
+                EXPECT_EQ(0U, used & (1U << slot));
+                used |= 1U << slot;
+                ++presses;
+            }
+        }
+
+        EXPECT_EQ(1U, presses);
+        g_Mock.m_State[users[i]].Gamepad.wButtons = 0;
+        g_Mock.m_DirectStates[i].rgbButtons[0] = 0;
+        PollDiscovery(now, 1);
+    }
+}
+
+static void CheckUniquePlayers(Win32JoystickDiscovery& test, DWORD& now, const unsigned* users, unsigned count)
+{
+    PollDiscovery(now, 100);
+    // A device notification can repair a broken timer-only assignment.
+    CheckUniquePresses(test, now, users, count);
+    test.Rescan(now);
+    PollDiscovery(now, 5);
+    CheckUniquePresses(test, now, users, count);
+}
+
+static void CheckUniquePlayers(Win32JoystickDiscovery& test, DWORD& now, unsigned count)
+{
+    const unsigned users[] = { 0, 1, 2, 3 };
+    CheckUniquePlayers(test, now, users, count);
+}
+
+static void CheckSettledPlayers(Win32JoystickDiscovery& test, DWORD& now, const unsigned* users, unsigned count)
+{
+    PollDiscovery(now, 10);
+    const uint32_t scans = g_Mock.m_DirectEnumerations;
+    CheckUniquePresses(test, now, users, count);
+    EXPECT_EQ(scans, g_Mock.m_DirectEnumerations);
+}
+
+// A and B have XInput users, C is an ordinary DirectInput pad. B's filter
+// becomes visible after startup, with or without a device notification.
+static void CheckDelayedPeerFilter(Win32JoystickDiscovery& test, bool pathless)
+{
+    const unsigned pairs = XUSER_MAX_COUNT * (XUSER_MAX_COUNT - 1);
+    const unsigned variants = pathless ? 8 : 16;
+    for (unsigned order = 0; order < variants * pairs; ++order)
+    {
+        if (order)
+        {
+            test.TearDown();
+            test.SetUp();
+        }
+
+        unsigned users[] = { 0, 1, 2, 3 };
+        Permute(users, DM_ARRAY_SIZE(users), order % pairs);
+        const unsigned variant = order / pairs;
+        g_Mock.m_ReverseDirectOrder = variant & 1;
+        g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+        g_Mock.m_DirectPaths[1] = L"HID#PAD#B";
+        g_Mock.m_DirectPaths[2] = L"HID#PAD#C";
+        g_Mock.m_DirectProducts[1] = MAKELONG(0x045e, 0x02fd);
+        g_Mock.m_DirectProducts[2] = pathless ? MAKELONG(0x045e, 0x028e) : g_Mock.m_DirectProducts[1];
+        g_Mock.m_PathResults[0] = pathless ? DIERR_UNSUPPORTED : DI_OK;
+        g_Mock.m_XInputProduct[users[0]] = pathless ? 0x028e : 0;
+        g_Mock.m_XInputProduct[users[1]] = 0;
+        g_Mock.m_Connected[users[0]] = !pathless;
+        g_Mock.m_Connected[users[1]] = true;
+        DWORD now = OpenPlayers(test, 3);
+        PollDiscovery(now, (variant & 2) ? 4 : 1);
+
+        g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[1];
+        g_Mock.m_Connected[users[0]] = true;
+        if (variant & 8)
+        {
+            g_Mock.m_DirectEnumResult = DIERR_GENERIC;
+        }
+
+        if (variant & 4)
+        {
+            test.NotifyArrival();
+            dmPlatform::Win32PollJoysticks(true, ++now);
+        }
+        else
+        {
+            PollDiscovery(now, 1);
+        }
+
+        if (!pathless)
+        {
+            // A's interface was already filtered at startup. Neither active user can be discarded.
+            EXPECT_EQ(0U, test.m_Events.m_Disconnected[0]);
+            EXPECT_EQ(0U, test.m_Events.m_Disconnected[1]);
+        }
+
+        g_Mock.m_DirectEnumResult = DI_OK;
+        CheckUniquePlayers(test, now, users, 3);
+        const uint32_t scans = g_Mock.m_DirectEnumerations;
+        PollDiscovery(now, 5);
+        EXPECT_EQ(scans, g_Mock.m_DirectEnumerations);
+    }
+}
+
+// A timer that discovers B's filter must still account for A's separate interface.
+TEST_F(Win32JoystickDiscovery, LateFilterBesideAnonymousUsers)
+{
+    CheckDelayedPeerFilter(*this, false);
+}
+
+// Raw Input identifies A's alias, but the earlier anonymous XInput user belongs to B.
+TEST_F(Win32JoystickDiscovery, LateIdentityBesideRawAlias)
+{
+    CheckDelayedPeerFilter(*this, true);
+}
+
+// Two anonymous users cover A and B. C's filter can appear before its user,
+// so counting A and C together cannot establish the model of B.
+TEST_F(Win32JoystickDiscovery, AnonymousUsersBeforeThirdIdentity)
+{
+    g_Mock.m_DirectProducts[1] = MAKELONG(0x045e, 0x02fd);
+    g_Mock.m_DirectPaths[0] = L"HID#PAD#A";
+    g_Mock.m_DirectPaths[1] = L"HID#PAD#B";
+    g_Mock.m_Connected[0] = g_Mock.m_Connected[1] = true;
+    DWORD now = OpenPlayers(*this, 2);
+    PollDiscovery(now, 3);
+
+    g_Mock.m_DirectDeviceCount = 3;
+    g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+    g_Mock.m_DirectPaths[2] = L"HID#PAD&IG_00#C";
+    Rescan(now);
+    PollDiscovery(now, 3);
+
+    g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+    g_Mock.m_Connected[2] = true;
+    g_Mock.m_XInputProduct[2] = 0x028e;
+    Rescan(now);
+    CheckUniquePlayers(*this, now, 3);
+}
+
+// A, B and C gain XInput filters beside D, an ordinary HID. Cover the
+// complete group even when only some users report their product IDs.
+TEST_F(Win32JoystickDiscovery, MixedModelsWithPartialIdentities)
+{
+    const wchar_t* paths[] = { L"HID#PAD#A", L"HID#PAD#B", L"HID#PAD#C", L"HID#PAD#D" };
+    const wchar_t* filters[] = { L"HID#PAD&IG_00#A", L"HID#PAD&IG_00#B", L"HID#PAD&IG_00#C" };
+    const WORD x = 0x028e, y = 0x02fd, z = 0x02dd;
+    const unsigned a = 1, b = 2, c = 4, d = 8;
+    struct Scenario
+    {
+        WORD    m_Products[4];
+        uint8_t m_Filters;
+        uint8_t m_Users;
+        uint8_t m_Identified;
+        uint8_t m_Pathless;
+        uint8_t m_Lost;
+    };
+    const Scenario cases[] = {
+        { { x, y, y, x }, 0,     b, b,     0, 0 },
+        { { x, y, y, x }, b | c, b, a | b, 0, 0 },
+        { { x, y, x, x }, a,     0, a | c, d, 0 },
+        { { x, z, y, z }, a,     a, b,     b, c }
+    };
+    const unsigned permutations = 24;
+    for (unsigned order = 0; order < DM_ARRAY_SIZE(cases) * permutations * 2; ++order)
+    {
+        if (order)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        unsigned users[] = { 0, 1, 2, 3 };
+        Permute(users, DM_ARRAY_SIZE(users), order % permutations);
+        g_Mock.m_ReverseDirectOrder = (order / permutations) & 1;
+        const Scenario& scenario = cases[order / (permutations * 2)];
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(users); ++i)
+        {
+            const unsigned bit = 1U << i;
+            g_Mock.m_DirectProducts[i] = MAKELONG(0x045e, scenario.m_Products[i]);
+            g_Mock.m_DirectPaths[i] = i < DM_ARRAY_SIZE(filters) && (scenario.m_Filters & bit) ? filters[i] : paths[i];
+            g_Mock.m_PathResults[i] = (scenario.m_Pathless & bit) ? DIERR_UNSUPPORTED : DI_OK;
+            g_Mock.m_XInputProduct[users[i]] = (scenario.m_Identified & bit) ? scenario.m_Products[i] : 0;
+            g_Mock.m_Connected[users[i]] = (scenario.m_Users & bit) != 0;
+        }
+
+        DWORD now = OpenPlayers(*this, DM_ARRAY_SIZE(users));
+        PollDiscovery(now, 4);
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(filters); ++i)
+        {
+            g_Mock.m_DirectPaths[i] = filters[i];
+            g_Mock.m_Connected[users[i]] = true;
+        }
+
+        if (scenario.m_Lost)
+        {
+            Rescan(now);
+        }
+
+        PollDiscovery(now, 5);
+        g_Mock.m_LostDevices = scenario.m_Lost;
+        CheckSettledPlayers(*this, now, users, DM_ARRAY_SIZE(users));
+    }
+}
+
+// A waiting identified user owns A. Repeated sightings of A's filter should
+// not restart enumeration for B while an ordinary pathless pad is present.
+TEST_F(Win32JoystickDiscovery, StopScanningAfterMixedFilterRetry)
+{
+    g_Mock.m_DirectProducts[1] = MAKELONG(0x045e, 0x02fd);
+    g_Mock.m_DirectPaths[0] = L"HID#PAD#A";
+    g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+    g_Mock.m_DirectPaths[2] = L"HID#PAD#C";
+    g_Mock.m_DirectPaths[3] = L"HID#PAD#D";
+    g_Mock.m_PathResults[2] = DIERR_UNSUPPORTED;
+    DWORD now = OpenPlayers(*this, 4);
+    PollDiscovery(now, 4);
+
+    g_Mock.m_XInputProduct[0] = 0x028e;
+    g_Mock.m_Connected[0] = g_Mock.m_Connected[1] = true;
+    g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+    g_Mock.m_DirectEnumResult = DIERR_GENERIC;
+    PollDiscovery(now, 1);
+    g_Mock.m_DirectEnumResult = DI_OK;
+    const unsigned users[] = { 0, 1, 2, 3 };
+    CheckSettledPlayers(*this, now, users, DM_ARRAY_SIZE(users));
+}
+
+// Losing one enumeration during a filter change must not reserve users against a partial list.
+// Retry with the full set of users before assigning overlapping models, then stop enumerating.
+TEST_F(Win32JoystickDiscovery, RetryFilterChangeWithSeveralUsers)
+{
+    // B acquires its user as the missing filters appear. The final pad is DirectInput only.
+    // C may start filtered, report its alias through Raw Input, or be absent altogether.
+    enum Peer
+    {
+        NO_PEER,
+        FILTERED,
+        PATHLESS
+    };
+
+    for (unsigned order = 0; order < 3 * 8; ++order)
+    {
+        if (order)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        const Peer peer = (Peer)(order / 8);
+        const unsigned count = peer == NO_PEER ? 3 : 4;
+        const bool pathless = peer == PATHLESS;
+        g_Mock.m_ReverseDirectOrder = order & 1;
+        g_Mock.m_DirectProducts[1] = MAKELONG(0x045e, 0x02fd);
+        g_Mock.m_DirectPaths[0] = pathless ? L"HID#PAD#A" : L"HID#PAD&IG_00#A";
+        g_Mock.m_DirectPaths[1] = pathless ? L"HID#PAD&IG_00#B" : L"HID#PAD#B";
+        g_Mock.m_DirectPaths[2] = peer == FILTERED ? L"HID#PAD&IG_00#C" : L"HID#PAD#C";
+        g_Mock.m_DirectPaths[3] = L"HID#PAD#D";
+        g_Mock.m_XInputProduct[0] = pathless ? 0 : 0x028e;
+        if (pathless)
+        {
+            g_Mock.m_PathResults[2] = DIERR_UNSUPPORTED;
+            g_Mock.m_DirectProducts[2] = MAKELONG(0x045e, 0x02dd);
+            g_Mock.m_DirectProducts[3] = g_Mock.m_DirectProducts[1];
+            g_Mock.m_XInputProduct[1] = 0x02fd;
+            g_Mock.m_XInputProduct[2] = 0x02dd;
+            g_Mock.m_Connected[0] = g_Mock.m_Connected[2] = true;
+        }
+
+        DWORD now = OpenPlayers(*this, count);
+        PollDiscovery(now, 4);
+        g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+        g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+        if (pathless)
+        {
+            g_Mock.m_DirectPaths[2] = L"HID#PAD&IG_00#C";
+        }
+
+        g_Mock.m_Connected[0] = g_Mock.m_Connected[1] = true;
+        g_Mock.m_Connected[2] = peer != NO_PEER;
+        g_Mock.m_DirectEnumResult = (order & 2) ? DIERR_GENERIC : DI_OK;
+        if (order & 4)
+        {
+            NotifyArrival();
+            dmPlatform::Win32PollJoysticks(true, ++now);
+        }
+        else
+        {
+            PollDiscovery(now, 1);
+        }
+
+        g_Mock.m_DirectEnumResult = DI_OK;
+        const unsigned users[] = { 0, 1, 2, 3 };
+        CheckSettledPlayers(*this, now, users, count);
+    }
+}
+
+// Exercise both enumeration orders, all hardware ID combinations and every pair of XInput user numbers.
+// A and the second XInput pad can appear in either API first.
+static void CheckMixedArrival(Win32JoystickDiscovery& test, bool pathless)
+{
+    const unsigned assignments = XUSER_MAX_COUNT * (XUSER_MAX_COUNT - 1);
+    for (unsigned order = 0; order < 2 * 4 * 2 * assignments; ++order)
+    {
+        if (order)
+        {
+            test.TearDown();
+            test.SetUp();
+        }
+
+        unsigned pair[] = { 0, 1, 2, 3 };
+        Permute(pair, DM_ARRAY_SIZE(pair), order % assignments);
+        const unsigned ids = (order / (2 * assignments)) % 4;
+        const WORD product = order < 8 * assignments ? 0x028e : 0x02fd;
+        g_Mock.m_ReverseDirectOrder = (order / assignments) & 1;
+        g_Mock.m_XInputProduct[pair[0]] = (ids & 1) ? 0x028e : 0;
+        g_Mock.m_XInputProduct[pair[1]] = (ids & 2) ? product : 0;
+        g_Mock.m_DirectProducts[pathless ? 2 : 1] = MAKELONG(0x045e, product);
+        if (pathless)
+        {
+            // The second user belongs to C. A and B have no DirectInput paths.
+            g_Mock.m_PathResults[0] = g_Mock.m_PathResults[1] = DIERR_UNSUPPORTED;
+            g_Mock.m_DirectPaths[0] = L"HID#PAD#A";
+            g_Mock.m_DirectPaths[1] = L"HID#PAD#B";
+            g_Mock.m_DirectPaths[2] = L"HID#PAD&IG_00#C";
+        }
+        else
+        {
+            // The first enumeration has A's interface and B's user.
+            g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+            g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+            g_Mock.m_DirectPaths[2] = L"HID#PAD#C";
+            g_Mock.m_Connected[pair[1]] = true;
+        }
+
+        DWORD now = OpenPlayers(test, pathless ? 2 : 1);
+        if (pathless)
+        {
+            PollDiscovery(now, 5);
+            g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[0];
+            g_Mock.m_Connected[pair[1]] = true;
+        }
+
+        g_Mock.m_DirectDeviceCount = 3;
+        g_Mock.m_Connected[pair[0]] = true;
+        test.NotifyArrival();
+        dmPlatform::Win32PollJoysticks(true, ++now);
+
+        const unsigned users[] = { pair[0], pair[pathless ? 2 : 1], pair[pathless ? 1 : 2] };
+        CheckUniquePlayers(test, now, users, DM_ARRAY_SIZE(users));
+        // A hardware ID can arrive independently after all discovery retries.
+        for (unsigned i = 0; i < 2; ++i)
+        {
+            if (!(ids & (1U << i)))
+            {
+                g_Mock.m_XInputProduct[pair[i]] = i ? product : 0x028e;
+                CheckUniquePlayers(test, now, users, DM_ARRAY_SIZE(users));
+            }
+        }
+
+        EXPECT_EQ(0U, test.m_Events.m_Connected[3]);
+    }
+}
+
+// Completing a crossed startup list beside an ordinary pad must not publish B twice and hide A.
+TEST_F(Win32JoystickDiscovery, PartialStartupBesideOrdinaryNeighbor)
+{
+    CheckMixedArrival(*this, false);
+}
+
+// B's first identified sample and two ordinary pads of B's model arrive with A's filter.
+// The anonymous user already serving A must not publish the same button on a second slot.
+TEST_F(Win32JoystickDiscovery, LateFilterBesideIdentifiedArrival)
+{
+    for (unsigned reverse = 0; reverse < 2; ++reverse)
+    {
+        if (reverse)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        g_Mock.m_ReverseDirectOrder = reverse != 0;
+        g_Mock.m_DirectPaths[0] = L"HID#PAD#A";
+        g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+        g_Mock.m_DirectPaths[2] = L"HID#PAD#C";
+        g_Mock.m_DirectPaths[3] = L"HID#PAD#D";
+        for (unsigned i = 1; i < 4; ++i)
+        {
+            g_Mock.m_DirectProducts[i] = MAKELONG(0x045e, 0x02fd);
+        }
+
+        g_Mock.m_Connected[0] = true;
+        DWORD now = OpenPlayers(*this, 2);
+        PollDiscovery(now, 5);
+        g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+        g_Mock.m_DirectDeviceCount = 4;
+        g_Mock.m_XInputProduct[1] = 0x02fd;
+        g_Mock.m_Connected[1] = true;
+        NotifyArrival();
+        dmPlatform::Win32PollJoysticks(true, ++now);
+        CheckUniquePlayers(*this, now, 4);
+        EXPECT_EQ(0U, m_Events.m_Connected[4]);
+    }
+}
+
+// A Raw Input filter on A and an independent player C must not trade owners by user number.
+TEST_F(Win32JoystickDiscovery, RawAliasBesideNewPlayer)
+{
+    CheckMixedArrival(*this, true);
+}
+
+// Keep a working pair on its original handles. If a confirmed alias loses input,
+// every player must have a readable slot once XInput covers the affected group.
+static void CheckAliasAvailability(Win32JoystickDiscovery& test, unsigned aliases, WORD second_product)
+{
+    const unsigned pairs = XUSER_MAX_COUNT * (XUSER_MAX_COUNT - 1);
+    const unsigned masks = 1U << aliases;
+    // Distinct models are ambiguous only while both users lack hardware IDs.
+    const unsigned identities = second_product == 0x028e ? masks : 1;
+    for (unsigned order = 0; order < 2 * pairs * identities * masks; ++order)
+    {
+        if (order)
+        {
+            test.TearDown();
+            test.SetUp();
+        }
+
+        unsigned users[] = { 0, 1, 2, 3 };
+        Permute(users, DM_ARRAY_SIZE(users), order % pairs);
+        const unsigned reverse = (order / pairs) & 1;
+        const unsigned ids = (order / (2 * pairs)) % identities;
+        const uint16_t lost = (uint16_t)(order / (2 * pairs * identities));
+        const unsigned slots[] = { reverse, 1 - reverse };
+        g_Mock.m_ReverseDirectOrder = reverse != 0;
+        g_Mock.m_DirectProducts[1] = MAKELONG(0x045e, second_product);
+        g_Mock.m_DirectPaths[0] = L"HID#PAD#A";
+        g_Mock.m_DirectPaths[1] = L"HID#PAD#B";
+        DWORD now = OpenPlayers(test, 2);
+        PollDiscovery(now, 5);
+        g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[0];
+        if (aliases == 2)
+        {
+            g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+        }
+
+        for (unsigned i = 0; i < aliases; ++i)
+        {
+            g_Mock.m_XInputProduct[users[i]] = (ids & (1U << i)) ? 0x028e : 0;
+            g_Mock.m_Connected[users[i]] = true;
+        }
+
+        test.Rescan(now);
+        CheckPlayerSlots(now, users, slots, 2);
+
+        // A missing sample must prevent a partial handoff. The next good
+        // sample arrives on the timer without another device notification.
+        g_Mock.m_LostDevices = lost;
+        g_Mock.m_StateResult[users[0]] = ERROR_NOT_SUPPORTED;
+        PollDiscovery(now, 3);
+        EXPECT_EQ(0U, test.m_Events.m_Disconnected[0]);
+        EXPECT_EQ(0U, test.m_Events.m_Disconnected[1]);
+        g_Mock.m_StateResult[users[0]] = ERROR_SUCCESS;
+        PollDiscovery(now, 2);
+        for (unsigned i = 0; i < 2; ++i)
+        {
+            const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(slots[i]);
+            const bool transferred = lost && i < aliases;
+            const bool valid = packet && !packet->m_InputLost && packet->m_IsXInput == transferred;
+            if (!valid)
+            {
+                printf("Aliases %u, users %u/%u, reversed %u, IDs %u, lost %u, slot %u\n",
+                       aliases, users[0], users[1], reverse, ids, (unsigned)lost, slots[i]);
+                EXPECT_TRUE(valid);
+                return;
+            }
+        }
+
+        CheckUniquePlayers(test, now, users, 2);
+        if (!lost || aliases == 1)
+        {
+            CheckPlayerSlots(now, users, slots, 2);
+            EXPECT_EQ(0U, test.m_Events.m_Disconnected[slots[1]]);
+        }
+
+        EXPECT_EQ(0U, test.m_Events.m_Connected[2]);
+    }
+}
+
+// A lost Bluetooth interface must not wait behind a readable neighbor of the same model.
+TEST_F(Win32JoystickDiscovery, LostAliasBesideSameModel)
+{
+    CheckAliasAvailability(*this, 1, 0x028e);
+}
+
+// Losing either or both handles must allow a complete handoff without pairing by user order.
+TEST_F(Win32JoystickDiscovery, IdenticalAliasAvailability)
+{
+    CheckAliasAvailability(*this, 2, 0x028e);
+}
+
+// Anonymous users can cover all confirmed interfaces together even when neither model can claim one.
+TEST_F(Win32JoystickDiscovery, AnonymousAliasAvailabilityAcrossModels)
+{
+    CheckAliasAvailability(*this, 2, 0x02fd);
+}
+
+// A readable, ordinary HID handle contributes no XInput interface, even when it shares a product ID.
+TEST_F(Win32JoystickDiscovery, AnonymousAliasesBesideOrdinaryDevice)
+{
+    for (unsigned order = 0; order < 12; ++order)
+    {
+        if (order)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        const unsigned ids = order % 4;
+        const unsigned lost = 1 + order / 4;
+        const unsigned users[] = { 1, 0, 2 };
+        g_Mock.m_DirectPaths[0] = L"HID#PAD#A";
+        g_Mock.m_DirectPaths[1] = L"HID#PAD#B";
+        g_Mock.m_DirectPaths[2] = L"HID#PAD#C";
+        g_Mock.m_DirectProducts[1] = MAKELONG(0x045e, 0x02fd);
+        g_Mock.m_XInputProduct[users[0]] = (ids & 1) ? 0x028e : 0;
+        g_Mock.m_XInputProduct[users[1]] = (ids & 2) ? 0x02fd : 0;
+        DWORD now = OpenPlayers(*this, 3);
+        g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[0];
+        g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+        g_Mock.m_Connected[0] = g_Mock.m_Connected[1] = true;
+        g_Mock.m_LostDevices = (uint16_t)lost;
+        Rescan(now);
+        CheckUniquePlayers(*this, now, users, 3);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[2]);
+    }
+}
+
+// If either pair is fully identified, neither pair needs the other one's users.
+TEST_F(Win32JoystickDiscovery, LossBesideIndependentPair)
+{
+    const unsigned users[] = { 1, 0, 3, 2 };
+    const wchar_t* paths[] = { L"HID#PAD#A", L"HID#PAD#B", L"HID#PAD#C", L"HID#PAD#D" };
+    const wchar_t* filters[] = { L"HID#PAD&IG_00#A", L"HID#PAD&IG_00#B", L"HID#PAD&IG_00#C", L"HID#PAD&IG_00#D" };
+    const unsigned ids[] = { 3, 7, 11, 12, 13, 14, 15 };
+    for (unsigned order = 0; order < DM_ARRAY_SIZE(ids) * DM_ARRAY_SIZE(users); ++order)
+    {
+        if (order)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        const unsigned known = ids[order / DM_ARRAY_SIZE(users)];
+        const unsigned lost = order % DM_ARRAY_SIZE(users);
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(users); ++i)
+        {
+            const WORD product = i < 2 ? 0x028e : 0x02fd;
+            g_Mock.m_DirectPaths[i] = paths[i];
+            g_Mock.m_DirectProducts[i] = MAKELONG(0x045e, product);
+            g_Mock.m_XInputProduct[users[i]] = (known & (1U << i)) ? product : 0;
+        }
+
+        DWORD now = OpenPlayers(*this, DM_ARRAY_SIZE(users));
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(users); ++i)
+        {
+            g_Mock.m_DirectPaths[i] = filters[i];
+            g_Mock.m_Connected[users[i]] = true;
+        }
+
+        Rescan(now);
+        PollDiscovery(now, 5);
+        g_Mock.m_LostDevices = 1U << lost;
+        CheckUniquePlayers(*this, now, users, DM_ARRAY_SIZE(users));
+        const unsigned neighbor = lost < 2 ? 2 : 0;
+        EXPECT_EQ(0U, m_Events.m_Disconnected[neighbor]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[neighbor + 1]);
+    }
+}
+
+// A timer tick without a fresh device list cannot transfer A's anonymous match to its identified peer B.
+TEST_F(Win32JoystickDiscovery, RecoveredPairBetweenDeviceChanges)
+{
+    const wchar_t* filters[] = { L"HID#PAD&IG_00#A", L"HID#PAD&IG_00#B", L"HID#PAD&IG_00#C", L"HID#PAD&IG_00#D" };
+    const unsigned permutations = 24;
+    for (unsigned order = 0; order < 2 * permutations; ++order)
+    {
+        if (order)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        unsigned users[] = { 0, 1, 2, 3 };
+        Permute(users, DM_ARRAY_SIZE(users), order % permutations);
+        g_Mock.m_ReverseDirectOrder = order >= permutations;
+        g_Mock.m_DirectPaths[0] = L"HID#PAD#A";
+        g_Mock.m_DirectPaths[1] = filters[1];
+        g_Mock.m_DirectPaths[2] = filters[2];
+        g_Mock.m_DirectPaths[3] = L"HID#PAD#D";
+        g_Mock.m_PathResults[3] = DIERR_UNSUPPORTED;
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(users); ++i)
+        {
+            const WORD product = i < 2 ? 0x028e : 0x02fd;
+            g_Mock.m_DirectProducts[i] = MAKELONG(0x045e, product);
+            g_Mock.m_XInputProduct[users[i]] = i ? product : 0;
+        }
+
+        DWORD now = OpenPlayers(*this, DM_ARRAY_SIZE(users));
+        PollDiscovery(now, 4);
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(users); ++i)
+        {
+            g_Mock.m_DirectPaths[i] = filters[i];
+            g_Mock.m_Connected[users[i]] = true;
+        }
+
+        Rescan(now);
+        PollDiscovery(now, 8);
+        g_Mock.m_LostDevices = 1;
+        Rescan(now);
+        PollDiscovery(now, 100);
+        CheckUniquePresses(*this, now, users, DM_ARRAY_SIZE(users));
+    }
+}
+
+// A separate interface for B's model still needs an anonymous user when A and D gain filters.
+TEST_F(Win32JoystickDiscovery, AnonymousUserBesideSeparateInterface)
+{
+    const wchar_t* filters[] = { L"HID#PAD&IG_00#A", L"HID#PAD&IG_00#B", L"HID#PAD&IG_00#C", L"HID#PAD&IG_00#D" };
+    g_Mock.m_DirectProducts[1] = g_Mock.m_DirectProducts[2] = MAKELONG(0x045e, 0x02dd);
+    g_Mock.m_DirectPaths[1] = filters[1];
+    g_Mock.m_DirectPaths[2] = filters[2];
+    g_Mock.m_XInputProduct[1] = 0x02dd;
+    g_Mock.m_XInputProduct[3] = 0;
+    g_Mock.m_Connected[1] = g_Mock.m_Connected[2] = true;
+    DWORD now = OpenPlayers(*this, 4);
+    PollDiscovery(now, 3);
+
+    g_Mock.m_DirectPaths[0] = filters[0];
+    g_Mock.m_DirectPaths[3] = filters[3];
+    Rescan(now);
+    PollDiscovery(now, 1);
+    g_Mock.m_Connected[0] = g_Mock.m_Connected[3] = true;
+    Rescan(now);
+    CheckUniquePlayers(*this, now, 4);
+}
+
+// Check fresh presses and repeated complete scans after all interfaces and samples are available.
+static bool StablePlayers(Win32JoystickDiscovery& test, DWORD& now, const unsigned* users, unsigned count)
+{
+    PollDiscovery(now, 20);
+    test.Rescan(now);
+    PollDiscovery(now, 5);
+    unsigned used = 0;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        g_Mock.m_State[users[i]].Gamepad.wButtons = XINPUT_GAMEPAD_A;
+        g_Mock.m_DirectStates[i].rgbButtons[0] = 0x80;
+        PollDiscovery(now, 1);
+        unsigned pressed = 0;
+        for (unsigned slot = 0; slot < DM_ARRAY_SIZE(test.m_Events.m_Connected); ++slot)
+        {
+            const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(slot);
+            if (packet && !packet->m_InputLost && packet->m_Buttons[0])
+            {
+                pressed |= 1U << slot;
+            }
+        }
+
+        g_Mock.m_State[users[i]].Gamepad.wButtons = 0;
+        g_Mock.m_DirectStates[i].rgbButtons[0] = 0;
+        if (!pressed || (pressed & (pressed - 1)) || (used & pressed))
+        {
+            return false;
+        }
+
+        used |= pressed;
+        PollDiscovery(now, 1);
+    }
+
+    const GamepadEvents events = test.m_Events;
+    PollDiscovery(now, 10);
+    test.Rescan(now);
+    PollDiscovery(now, 5);
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(events.m_Connected); ++i)
+    {
+        if (events.m_Connected[i] != test.m_Events.m_Connected[i] || events.m_Disconnected[i] != test.m_Events.m_Disconnected[i])
+        {
+            return false;
+        }
+
+        if ((dmPlatform::GetWin32JoystickPacket(i) != 0) != ((used & (1U << i)) != 0))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static void CheckDelayedModelInformation(Win32JoystickDiscovery& test, bool grouped)
+{
+    const unsigned permutations = 24;
+    const DWORD products[] = { MAKELONG(0x045e, 0x028e), MAKELONG(0x045e, 0x02fd), MAKELONG(0x045e, 0x028e) };
+    const wchar_t* paths[] = { L"HID#PAD#A", L"HID#PAD#B", L"HID#PAD#C" };
+    const wchar_t* filters[] = { L"HID#PAD&IG_00#A", L"HID#PAD&IG_00#B", L"HID#PAD&IG_00#C" };
+    for (unsigned order = 0; order < permutations * 2 * 2 * 8; ++order)
+    {
+        if (order)
+        {
+            test.TearDown();
+            test.SetUp();
+        }
+
+        unsigned users[] = { 0, 1, 2, 3 };
+        Permute(users, DM_ARRAY_SIZE(users), order % permutations);
+        const bool reversed = (order / permutations) & 1;
+        const bool arrival = (order / (permutations * 2)) & 1;
+        const unsigned identities = order / (permutations * 4);
+        g_Mock.m_ReverseDirectOrder = reversed;
+        memset(g_Mock.m_XInputProduct, 0, sizeof(g_Mock.m_XInputProduct));
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(products); ++i)
+        {
+            g_Mock.m_DirectProducts[i] = products[i];
+            g_Mock.m_DirectPaths[i] = paths[i];
+            g_Mock.m_XInputProduct[users[i]] = (identities & (1U << i)) ? HIWORD(products[i]) : 0;
+        }
+
+        g_Mock.m_Connected[users[0]] = true;
+        if (!grouped)
+        {
+            g_Mock.m_DirectPaths[0] = filters[0];
+        }
+
+        DWORD now = OpenPlayers(test, grouped ? 1 : 2);
+        PollDiscovery(now, 3);
+        g_Mock.m_DirectDeviceCount = DM_ARRAY_SIZE(products);
+        if (grouped)
+        {
+            g_Mock.m_DirectPaths[0] = filters[0];
+            g_Mock.m_DirectPaths[2] = filters[2];
+            g_Mock.m_Connected[users[1]] = true;
+        }
+        else
+        {
+            g_Mock.m_DirectPaths[1] = filters[1];
+        }
+
+        if (arrival)
+        {
+            test.NotifyArrival();
+            dmPlatform::Win32PollJoysticks(true, ++now);
+        }
+        else
+        {
+            test.Rescan(now);
+        }
+
+        PollDiscovery(now, grouped ? 3 : 1);
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(products); ++i)
+        {
+            g_Mock.m_DirectPaths[i] = filters[i];
+            g_Mock.m_Connected[users[i]] = true;
+        }
+
+        test.Rescan(now);
+        PollDiscovery(now, 6);
+        unsigned connected = 0;
+        for (unsigned slot = 0; slot < DM_ARRAY_SIZE(test.m_Events.m_Connected); ++slot)
+        {
+            connected += dmPlatform::GetWin32JoystickPacket(slot) != 0;
+        }
+
+        const bool valid = StablePlayers(test, now, users, DM_ARRAY_SIZE(products));
+        if (!valid || connected != DM_ARRAY_SIZE(products))
+        {
+            printf("Delayed model information group %u, order %u, IDs %u, arrival %u\n", grouped, order, identities, arrival);
+        }
+
+        EXPECT_EQ(DM_ARRAY_SIZE(products), connected);
+        EXPECT_TRUE(valid);
+    }
+}
+
+// An established anonymous user must not acquire the model of a later filter belonging to another player.
+TEST_F(Win32JoystickDiscovery, DelayedModelArrival)
+{
+    CheckDelayedModelInformation(*this, false);
+}
+
+// Local group coverage cannot permanently claim an anonymous user still serving another model.
+TEST_F(Win32JoystickDiscovery, DelayedModelGroup)
+{
+    CheckDelayedModelInformation(*this, true);
+}
+
+static void CheckMixedAliasRecovery(Win32JoystickDiscovery& test, bool pathless)
+{
+    const unsigned pairs = XUSER_MAX_COUNT * (XUSER_MAX_COUNT - 1);
+    for (unsigned order = 0; order < pairs * 2 * 4 * 4 * 2 * 2; ++order)
+    {
+        if (order)
+        {
+            test.TearDown();
+            test.SetUp();
+        }
+
+        unsigned users[] = { 0, 1, 2, 3 };
+        Permute(users, DM_ARRAY_SIZE(users), order % pairs);
+        const bool reversed = (order / pairs) & 1;
+        const unsigned identities = (order / (pairs * 2)) % 4;
+        const unsigned lost = (order / (pairs * 8)) % 4;
+        const bool shared_model = (order / (pairs * 32)) & 1;
+        const bool arrival = (order / (pairs * 64)) & 1;
+        const unsigned players[] = { users[0], users[2], users[1] };
+        g_Mock.m_ReverseDirectOrder = reversed;
+        g_Mock.m_ExtendedAvailable = identities != 0;
+        memset(g_Mock.m_XInputProduct, 0, sizeof(g_Mock.m_XInputProduct));
+        g_Mock.m_XInputProduct[users[0]] = (identities & 1) ? 0x02fd : 0;
+        g_Mock.m_XInputProduct[users[1]] = (identities & 2) ? 0x028e : 0;
+        g_Mock.m_DirectProducts[0] = MAKELONG(0x045e, 0x02fd);
+        g_Mock.m_DirectProducts[1] = shared_model ? MAKELONG(0x045e, 0x028e) : MAKELONG(0x054c, 0x0ce6);
+        g_Mock.m_DirectProducts[2] = MAKELONG(0x045e, 0x028e);
+        g_Mock.m_DirectPaths[0] = L"HID#PAD#A";
+        g_Mock.m_DirectPaths[1] = L"HID#PAD#B";
+        g_Mock.m_DirectPaths[2] = L"HID#PAD&IG_00#C";
+        g_Mock.m_DirectPathResult = pathless ? DIERR_UNSUPPORTED : DI_OK;
+        DWORD now = OpenPlayers(test, 2);
+        PollDiscovery(now, 3);
+        const unsigned neighbor = reversed ? 0 : 1;
+        const GamepadEvents events = test.m_Events;
+        g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[0];
+        g_Mock.m_DirectDeviceCount = 3;
+        g_Mock.m_LostDevices = (uint16_t)((lost & 1) | ((lost & 2) << 1));
+        g_Mock.m_Connected[users[0]] = g_Mock.m_Connected[users[1]] = true;
+        if (arrival)
+        {
+            test.NotifyArrival();
+            dmPlatform::Win32PollJoysticks(true, ++now);
+        }
+        else
+        {
+            test.Rescan(now);
+        }
+
+        // A mixed pathless model cannot identify which handle is the alias.
+        // Keep the readable neighbor while waiting, then resolve the paths
+        // before requiring a lost handle to transfer to the correct user.
+        if (pathless && shared_model && lost)
+        {
+            PollDiscovery(now, 10);
+            const dmPlatform::Win32JoystickPacket* packet = dmPlatform::GetWin32JoystickPacket(neighbor);
+            EXPECT_TRUE(packet && !packet->m_InputLost);
+            EXPECT_EQ(events.m_Disconnected[neighbor], test.m_Events.m_Disconnected[neighbor]);
+            g_Mock.m_DirectPathResult = DI_OK;
+            test.NotifyArrival();
+            dmPlatform::Win32PollJoysticks(true, ++now);
+        }
+
+        const bool valid = StablePlayers(test, now, players, 3);
+        if (!valid)
+        {
+            printf("Mixed aliases paths %u, order %u, IDs %u, lost %u, shared %u, arrival %u\n",
+                   !pathless, order, identities, lost, shared_model, arrival);
+        }
+
+        EXPECT_TRUE(valid);
+        EXPECT_EQ(events.m_Connected[neighbor], test.m_Events.m_Connected[neighbor]);
+        EXPECT_EQ(events.m_Disconnected[neighbor], test.m_Events.m_Disconnected[neighbor]);
+    }
+}
+
+// A live filter and a new filtered pad must share anonymous users without hiding an ordinary neighbor.
+TEST_F(Win32JoystickDiscovery, MixedAliasRecovery)
+{
+    CheckMixedAliasRecovery(*this, false);
+}
+
+// Raw Input's mixed models need the same allocation when DirectInput cannot provide any paths.
+TEST_F(Win32JoystickDiscovery, MixedPathlessRecovery)
+{
+    CheckMixedAliasRecovery(*this, true);
+}
+
+// A live pathless player of another model prevents an anonymous reservation becoming a permanent match.
+TEST_F(Win32JoystickDiscovery, ProvisionalUserOwnership)
+{
+    const unsigned pairs = XUSER_MAX_COUNT * (XUSER_MAX_COUNT - 1);
+    for (unsigned order = 0; order < pairs * 2 * 2 * 2; ++order)
+    {
+        if (order)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        unsigned users[] = { 0, 1, 2, 3 };
+        Permute(users, DM_ARRAY_SIZE(users), order % pairs);
+        const bool reversed = (order / pairs) & 1;
+        const bool shared_model = (order / (pairs * 2)) & 1;
+        const bool arrival = (order / (pairs * 4)) & 1;
+        g_Mock.m_ReverseDirectOrder = reversed;
+        memset(g_Mock.m_XInputProduct, 0, sizeof(g_Mock.m_XInputProduct));
+        g_Mock.m_DirectProducts[0] = MAKELONG(0x045e, 0x02fd);
+        g_Mock.m_DirectProducts[2] = shared_model ? MAKELONG(0x045e, 0x028e) : MAKELONG(0x054c, 0x0ce6);
+        g_Mock.m_DirectPaths[0] = L"HID#PAD#A";
+        g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+        g_Mock.m_DirectPaths[2] = L"HID#PAD#C";
+        g_Mock.m_PathResults[0] = DIERR_UNSUPPORTED;
+        g_Mock.m_Connected[users[0]] = true;
+        DWORD now = OpenPlayers(*this, 2);
+        PollDiscovery(now, 3);
+        g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[0];
+        g_Mock.m_DirectDeviceCount = 3;
+        g_Mock.m_XInputProduct[users[1]] = 0x028e;
+        g_Mock.m_Connected[users[1]] = true;
+        if (arrival)
+        {
+            NotifyArrival();
+            dmPlatform::Win32PollJoysticks(true, ++now);
+        }
+        else
+        {
+            Rescan(now);
+        }
+
+        const bool valid = StablePlayers(*this, now, users, 3);
+        if (!valid)
+        {
+            printf("Provisional ownership order %u, shared %u, arrival %u\n", order, shared_model, arrival);
+        }
+
+        EXPECT_TRUE(valid);
+    }
+}
+
+static void CheckPersistentMixedHandoff(Win32JoystickDiscovery& test, bool grouped)
+{
+    const unsigned identities_count = grouped ? 8 : 4;
+    const unsigned pairs = XUSER_MAX_COUNT * (XUSER_MAX_COUNT - 1);
+    for (unsigned order = 0; order < pairs * 2 * identities_count * 4 * 2; ++order)
+    {
+        if (order)
+        {
+            test.TearDown();
+            test.SetUp();
+        }
+
+        unsigned users[] = { 0, 1, 2, 3 };
+        Permute(users, DM_ARRAY_SIZE(users), order % pairs);
+        const bool reversed = (order / pairs) & 1;
+        const unsigned identities = (order / (pairs * 2)) % identities_count;
+        const unsigned lost = (order / (pairs * 2 * identities_count)) % 4;
+        const bool arrival = (order / (pairs * 8 * identities_count)) & 1;
+        const unsigned players[] = { users[0], users[3], users[1], users[3], users[2] };
+        const unsigned count = grouped ? 5 : 4;
+        const DWORD products[] = {
+            MAKELONG(0x045e, 0x028e), MAKELONG(0x045e, 0x02fd),
+            MAKELONG(0x045e, 0x02fd), MAKELONG(0x045e, 0x028e), MAKELONG(0x045e, 0x02fd)
+        };
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(products); ++i)
+        {
+            g_Mock.m_DirectProducts[i] = products[i];
+        }
+
+        memset(g_Mock.m_XInputProduct, 0, sizeof(g_Mock.m_XInputProduct));
+        g_Mock.m_XInputProduct[users[0]] = (identities & 1) ? 0x028e : 0;
+        g_Mock.m_XInputProduct[users[1]] = (identities & 2) ? 0x02fd : 0;
+        g_Mock.m_XInputProduct[users[2]] = (identities & 4) ? 0x02fd : 0;
+        g_Mock.m_DirectPaths[0] = L"HID#PAD#A";
+        g_Mock.m_DirectPaths[1] = L"HID#PAD#B";
+        g_Mock.m_DirectPaths[2] = L"HID#PAD&IG_00#C";
+        g_Mock.m_DirectPaths[3] = L"HID#PAD#D";
+        g_Mock.m_DirectPaths[4] = L"HID#PAD&IG_00#E";
+        g_Mock.m_ReverseDirectOrder = reversed;
+        DWORD now = OpenPlayers(test, 2);
+        PollDiscovery(now, 5);
+        const unsigned neighbor = reversed ? 0 : 1;
+        g_Mock.m_DirectDeviceCount = count;
+        g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+        g_Mock.m_LostDevices = (uint16_t)((lost & 1) | ((lost & 2) ? (grouped ? 20 : 4) : 0));
+        g_Mock.m_Connected[users[0]] = g_Mock.m_Connected[users[1]] = true;
+        g_Mock.m_Connected[users[2]] = grouped;
+        if (arrival)
+        {
+            test.NotifyArrival();
+            dmPlatform::Win32PollJoysticks(true, ++now);
+        }
+        else
+        {
+            test.Rescan(now);
+        }
+
+        const bool valid = StablePlayers(test, now, players, count);
+        if (!valid)
+        {
+            printf("Persistent mixed ownership order %u, IDs %u, lost %u, arrival %u\n", order, identities, lost, arrival);
+        }
+
+        EXPECT_TRUE(valid);
+        EXPECT_EQ(0U, test.m_Events.m_Disconnected[neighbor]);
+    }
+}
+
+// A unique recovered user keeps its proven model beside same-model ordinary devices.
+TEST_F(Win32JoystickDiscovery, PersistentMixedHandoff)
+{
+    CheckPersistentMixedHandoff(*this, false);
+}
+
+// A recovered group keeps its model without guessing an instance for either anonymous user.
+TEST_F(Win32JoystickDiscovery, PersistentGroupedHandoff)
+{
+    CheckPersistentMixedHandoff(*this, true);
+}
+
+// A complete separate-interface allocation must survive the following timer-only scan without becoming a lasting guess.
+TEST_F(Win32JoystickDiscovery, PathlessSeparateUserAllocation)
+{
+    const DWORD products[] = {
+        MAKELONG(0x045e, 0x028e), MAKELONG(0x045e, 0x028e),
+        MAKELONG(0x045e, 0x02fd), MAKELONG(0x045e, 0x02fd)
+    };
+    const wchar_t* paths[] = { L"HID#PAD#A", L"HID#PAD#B", L"HID#PAD#C", L"HID#PAD#D" };
+    const wchar_t* filtered[] = { L"HID#PAD&IG_00#A", L"HID#PAD#B", L"HID#PAD&IG_00#C", L"HID#PAD&IG_00#D" };
+    const unsigned permutations = 24;
+    for (unsigned order = 0; order < permutations * 2 * 2; ++order)
+    {
+        if (order)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        unsigned users[] = { 0, 1, 2, 3 };
+        Permute(users, DM_ARRAY_SIZE(users), order % permutations);
+        const bool reversed = (order / permutations) & 1;
+        const bool arrival = (order / (permutations * 2)) & 1;
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(products); ++i)
+        {
+            g_Mock.m_DirectProducts[i] = products[i];
+            g_Mock.m_DirectPaths[i] = paths[i];
+        }
+
+        memset(g_Mock.m_XInputProduct, 0, sizeof(g_Mock.m_XInputProduct));
+        g_Mock.m_XInputProduct[users[0]] = 0x028e;
+        g_Mock.m_XInputProduct[users[3]] = 0x02fd;
+        g_Mock.m_DirectPathResult = DIERR_UNSUPPORTED;
+        g_Mock.m_ReverseDirectOrder = reversed;
+        DWORD now = OpenPlayers(*this, 2);
+        PollDiscovery(now, 5);
+        g_Mock.m_DirectDeviceCount = 4;
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(products); ++i)
+        {
+            g_Mock.m_DirectPaths[i] = filtered[i];
+            g_Mock.m_Connected[users[i]] = i != 1;
+        }
+
+        Rescan(now);
+        PollDiscovery(now, 10);
+        g_Mock.m_DirectPathResult = DI_OK;
+        if (arrival)
+        {
+            NotifyArrival();
+            dmPlatform::Win32PollJoysticks(true, ++now);
+        }
+        else
+        {
+            Rescan(now);
+        }
+
+        const bool valid = StablePlayers(*this, now, users, DM_ARRAY_SIZE(users));
+        if (!valid)
+        {
+            printf("Separate inventory allocation order %u, reversed %u, arrival %u\n", order, reversed, arrival);
+        }
+
+        EXPECT_TRUE(valid);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[reversed ? 0 : 1]);
+    }
+}
+
+// An unavailable hardware ID must not leave the only readable sample behind a lost DirectInput handle.
+TEST_F(Win32JoystickDiscovery, WorkingUserBesideDifferentModel)
+{
+    g_Mock.m_DirectProducts[0] = MAKELONG(0x045e, 0x02fd);
+    g_Mock.m_DirectPaths[0] = L"HID#VID_045E&PID_02FD#A";
+    g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_028E&IG_00#B";
+    g_Mock.m_ExtendedAvailable = false;
+    g_Mock.m_LostDevices = 1U << 1;
+    DWORD now = OpenPlayers(*this, 1);
+    PollDiscovery(now, 5);
+    g_Mock.m_DirectDeviceCount = 2;
+    g_Mock.m_Connected[1] = true;
+    NotifyArrival();
+    dmPlatform::Win32PollJoysticks(true, ++now);
+    CheckPlayersAfterRescan(*this, now, 2);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+}
+
+// XInput was already serving the players before their Bluetooth filters appeared.
+// Remove only the confirmed duplicates, including beside an ordinary HID neighbor.
+TEST_F(Win32JoystickDiscovery, LateFiltersOnEstablishedPlayers)
+{
+    for (unsigned users = 1; users <= 2; ++users)
+    {
+        if (users > 1)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        g_Mock.m_DirectPaths[0] = L"HID#PAD#A";
+        g_Mock.m_DirectPaths[1] = L"HID#PAD#B";
+        for (unsigned i = 0; i < users; ++i)
+        {
+            g_Mock.m_Connected[i] = true;
+            g_Mock.m_XInputProduct[i] = 0x028e;
+        }
+
+        DWORD now = OpenPlayers(*this, 2);
+        PollDiscovery(now, 3);
+        g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[0];
+        if (users == 2)
+        {
+            g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+        }
+
+        Rescan(now);
+        CheckUniquePlayers(*this, now, 2);
+        for (unsigned i = 0; i < users; ++i)
+        {
+            EXPECT_EQ(0U, m_Events.m_Disconnected[i]);
+            EXPECT_EQ(1U, m_Events.m_Disconnected[users + i]);
+        }
+
+        if (users == 1)
+        {
+            EXPECT_EQ(0U, m_Events.m_Disconnected[2]);
+        }
+    }
+}
+
+// A pathless A can own the first anonymous user even when only B has a readable filter.
+TEST_F(Win32JoystickDiscovery, PathlessUserBeforeNeighbor)
+{
+    for (unsigned ids = 0; ids < 4; ++ids)
+    {
+        if (ids)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        g_Mock.m_PathResults[0] = DIERR_UNSUPPORTED;
+        DWORD now = OpenPlayers(*this, 1);
+        PollDiscovery(now, 3);
+        g_Mock.m_DirectDeviceCount = 2;
+        g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+        g_Mock.m_XInputProduct[0] = (ids & 1) ? 0x028e : 0;
+        g_Mock.m_Connected[0] = true;
+        Rescan(now);
+        PollDiscovery(now, 3);
+
+        g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+        g_Mock.m_XInputProduct[1] = (ids & 2) ? 0x028e : 0;
+        g_Mock.m_Connected[1] = true;
+        Rescan(now);
+        CheckUniquePlayers(*this, now, 2);
+    }
+}
+
+// After B leaves, its old filtered interface must not reserve a second slot for pathless A.
+TEST_F(Win32JoystickDiscovery, PathlessPlayerAfterPeerRemoval)
+{
+    const unsigned assignments = XUSER_MAX_COUNT * (XUSER_MAX_COUNT - 1);
+    for (unsigned order = 0; order < 2 * 4 * assignments; ++order)
+    {
+        if (order)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        unsigned users[] = { 0, 1, 2, 3 };
+        Permute(users, DM_ARRAY_SIZE(users), order % assignments);
+        const unsigned ids = order / (2 * assignments);
+        g_Mock.m_ReverseDirectOrder = (order / assignments) & 1;
+        g_Mock.m_PathResults[0] = DIERR_UNSUPPORTED;
+        g_Mock.m_DirectPaths[0] = L"HID#PAD#A";
+        g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+        g_Mock.m_XInputProduct[users[0]] = (ids & 1) ? 0x028e : 0;
+        g_Mock.m_XInputProduct[users[1]] = (ids & 2) ? 0x028e : 0;
+        DWORD now = OpenPlayers(*this, 2);
+        PollDiscovery(now, 4);
+
+        g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+        g_Mock.m_Connected[users[0]] = g_Mock.m_Connected[users[1]] = true;
+        Rescan(now);
+        CheckUniquePlayers(*this, now, users, 2);
+
+        g_Mock.m_DirectDeviceCount = 1;
+        g_Mock.m_Connected[users[1]] = false;
+        g_Mock.m_LostDevices = 1U << 1;
+        Rescan(now);
+        CheckUniquePlayers(*this, now, users, 1);
+        EXPECT_TRUE(dmPlatform::GetWin32JoystickPacket(0));
+        EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(1));
+    }
+}
+
+// A Raw Input filter for A can arrive with B's user. Neither that user nor the later pair identifies a player.
+TEST_F(Win32JoystickDiscovery, PathlessFilterBesideUnmarkedPlayers)
+{
+    const unsigned players[] = { 0, 1, 2 };
+    g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+    g_Mock.m_PathResults[0] = DIERR_UNSUPPORTED;
+    g_Mock.m_DirectPaths[1] = L"HID#PAD#B";
+    g_Mock.m_DirectPaths[2] = L"HID#PAD#C";
+    g_Mock.m_Connected[1] = true;
+    g_Mock.m_XInputProduct[0] = g_Mock.m_XInputProduct[1] = 0x028e;
+    DWORD now = OpenPlayers(*this, 3);
+    CheckPlayerSlots(now, players, players, DM_ARRAY_SIZE(players));
+
+    g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+    g_Mock.m_Connected[0] = true;
+    Rescan(now);
+    CheckPlayersAfterRescan(*this, now, 3);
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(players); ++i)
+    {
+        EXPECT_EQ(0U, m_Events.m_Disconnected[i]);
+    }
+}
+
+// A deferred interface that opens on DirectInput must not count against its own XInput replacement.
+TEST_F(Win32JoystickDiscovery, LostDeferredAliasBesidePathlessPad)
+{
+    for (unsigned delayed = 0; delayed < 2; ++delayed)
+    {
+        if (delayed)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        g_Mock.m_DirectProducts[0] = MAKELONG(0x045e, 0x02fd);
+        DWORD now = OpenPlayers(*this, 1);
+        PollDiscovery(now, 4);
+        g_Mock.m_DirectDeviceCount = 3;
+        g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+        g_Mock.m_PathResults[2] = DIERR_UNSUPPORTED;
+        g_Mock.m_Connected[1] = true;
+        g_Mock.m_LostDevices = delayed ? 0 : 1U << 1;
+        Rescan(now);
+        PollDiscovery(now, 3);
+        g_Mock.m_LostDevices = 1U << 1;
+        PollDiscovery(now, 2);
+        const dmPlatform::Win32JoystickPacket* pad = dmPlatform::GetWin32JoystickPacket(1);
+        EXPECT_TRUE(pad && pad->m_IsXInput && !pad->m_InputLost);
+        CheckPlayersAfterRescan(*this, now, 3);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[2]);
+    }
+}
+
+// With two ordinary HID paths, the anonymous user can belong to A or to B pending its filter.
+// Both arrangements must keep three playable slots even if DirectInput shares the trigger axis.
+TEST_F(Win32JoystickDiscovery, AnonymousUserBesideTwoHidDevices)
+{
+    g_Mock.m_ExtendedAvailable = false;
+    g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+    g_Mock.m_DirectPaths[1] = L"HID#PAD#B";
+    g_Mock.m_DirectPaths[2] = L"HID#PAD#C";
+    g_Mock.m_DirectProducts[1] = MAKELONG(0x1234, 0x5692);
+    g_Mock.m_DirectProducts[2] = MAKELONG(0x1234, 0x5693);
+    g_Mock.m_Connected[0] = true;
+    DWORD now = OpenPlayers(*this, 3);
+    const unsigned first[] = { 0, 1, 2 };
+    const unsigned second[] = { 1, 0, 2 };
+    CheckSettledPlayers(*this, now, first, DM_ARRAY_SIZE(first));
+    CheckSettledPlayers(*this, now, second, DM_ARRAY_SIZE(second));
+    EXPECT_EQ(0U, m_Events.m_Connected[3]);
+}
+
+// A filter can arrive with a different player's first sample. Test both startup
+// and hotplug, including a pathless neighbor that only Raw Input can classify.
+TEST_F(Win32JoystickDiscovery, CrossedUsersAndFilters)
+{
+    const wchar_t* paths[] = { L"HID#PAD&IG_00#A", L"HID#PAD&IG_00#B", L"HID#PAD&IG_00#C" };
+    enum Arrival
+    {
+        STARTUP_PAIR,
+        STARTUP_TRIO,
+        PATHLESS_NEIGHBOR,
+        ORDINARY_NEIGHBOR,
+        ARRIVAL_COUNT,
+    };
+
+    for (unsigned i = 0; i < ARRIVAL_COUNT * 4 * 8 * 2; ++i)
+    {
+        if (i)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        const Arrival arrival = (Arrival)((i / (4 * 8)) % ARRIVAL_COUNT);
+        const bool repeat = i >= ARRIVAL_COUNT * 4 * 8;
+        const unsigned models = ((i / 8) % 4) << 1;
+        const unsigned ids = i % 8;
+        for (unsigned j = 0; j < DM_ARRAY_SIZE(paths); ++j)
+        {
+            const WORD product = (models & (1U << j)) ? 0x02fd : 0x028e;
+            g_Mock.m_DirectProducts[j] = MAKELONG(0x045e, product);
+            g_Mock.m_XInputProduct[j] = (ids & (1U << j)) ? product : 0;
+        }
+
+        const bool hotplug = arrival == PATHLESS_NEIGHBOR;
+        if (hotplug)
+        {
+            g_Mock.m_PathResults[1] = DIERR_UNSUPPORTED;
+        }
+        else
+        {
+            g_Mock.m_DirectPaths[0] = paths[0];
+            g_Mock.m_Connected[1] = true;
+        }
+
+        DWORD now = OpenPlayers(*this, hotplug ? 1 : (arrival == STARTUP_TRIO ? 3 : 2));
+        PollDiscovery(now, 3);
+        if (repeat)
+        {
+            // The same ordinary handle is now live instead of newly prepared.
+            Rescan(now);
+        }
+
+        g_Mock.m_DirectDeviceCount = DM_ARRAY_SIZE(paths);
+        if (hotplug)
+        {
+            g_Mock.m_DirectPaths[0] = paths[0];
+            g_Mock.m_DirectPaths[2] = paths[2];
+            g_Mock.m_Connected[2] = true;
+            Rescan(now);
+            PollDiscovery(now, 3);
+        }
+
+        const unsigned filtered = arrival == ORDINARY_NEIGHBOR ? 2 : DM_ARRAY_SIZE(paths);
+        for (unsigned j = 0; j < filtered; ++j)
+        {
+            g_Mock.m_DirectPaths[j] = paths[j];
+            g_Mock.m_Connected[j] = true;
+        }
+
+        Rescan(now);
+        CheckUniquePlayers(*this, now, DM_ARRAY_SIZE(paths));
+    }
+}
+
+// Two live DirectInput pads resolve beside two established users, one established
+// user and a new model, or a pair of newcomers. Exercise all hardware ID subsets.
+TEST_F(Win32JoystickDiscovery, FourPlayersWithPartialIdentities)
+{
+    const wchar_t* paths[] = { L"HID#PAD&IG_00#A", L"HID#PAD&IG_00#B", L"HID#PAD&IG_00#C", L"HID#PAD&IG_00#D" };
+    for (unsigned i = 0; i < 3 * 16; ++i)
+    {
+        if (i)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        const unsigned established = i / 16;
+        const unsigned initial = established + 2;
+        const unsigned ids = i % 16;
+        for (unsigned j = 0; j < XUSER_MAX_COUNT; ++j)
+        {
+            const WORD product = j < initial ? 0x028e : 0x02dd;
+            g_Mock.m_DirectProducts[j] = MAKELONG(0x045e, product);
+            g_Mock.m_XInputProduct[j] = (ids & (1U << j)) ? product : 0;
+            if (j < established)
+            {
+                g_Mock.m_DirectPaths[j] = paths[j];
+                g_Mock.m_Connected[j] = true;
+            }
+        }
+
+        DWORD now = OpenPlayers(*this, initial);
+        PollDiscovery(now, 3);
+        g_Mock.m_DirectDeviceCount = XUSER_MAX_COUNT;
+        for (unsigned j = established; j < XUSER_MAX_COUNT; ++j)
+        {
+            g_Mock.m_DirectPaths[j] = paths[j];
+            g_Mock.m_Connected[j] = true;
+        }
+
+        Rescan(now);
+        CheckUniquePlayers(*this, now, XUSER_MAX_COUNT);
+        EXPECT_EQ(0U, m_Events.m_Connected[XUSER_MAX_COUNT]);
+        for (unsigned j = 0; j < established; ++j)
+        {
+            EXPECT_EQ(0U, m_Events.m_Disconnected[j]);
+        }
+    }
+}
+
+// B identifies itself while A's user is waiting for its own DirectInput filter.
+TEST_F(Win32JoystickDiscovery, DeferredUserBeforeSecondFilter)
+{
+    DWORD now = OpenPlayers(*this, 2);
+    g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+    g_Mock.m_Connected[0] = g_Mock.m_Connected[1] = true;
+    Rescan(now);
+    g_Mock.m_XInputProduct[1] = 0x028e;
+    PollDiscovery(now, 1);
+    g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+    Rescan(now);
+    CheckPlayersAfterRescan(*this, now, 2);
+}
+
+// A has already switched drivers. Its interface must stay reserved for every combination of user IDs.
+TEST_F(Win32JoystickDiscovery, MatchedUserBesideLatePair)
+{
+    for (unsigned ids = 0; ids < 8; ++ids)
+    {
+        if (ids)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        g_Mock.m_ExtendedAvailable = ids != 0;
+        DWORD now = OpenPlayers(*this, 1);
+        for (unsigned i = 0; i < 3; ++i)
+        {
+            g_Mock.m_XInputProduct[i] = (ids & (1U << i)) ? 0x028e : 0;
+        }
+
+        g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+        g_Mock.m_Connected[0] = true;
+        Rescan(now);
+        PollDiscovery(now, 3);
+        const dmPlatform::Win32JoystickPacket* first = dmPlatform::GetWin32JoystickPacket(0);
+        ASSERT_TRUE(first && first->m_IsXInput);
+
+        g_Mock.m_DirectDeviceCount = 3;
+        Rescan(now);
+        g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+        g_Mock.m_DirectPaths[2] = L"HID#PAD&IG_00#C";
+        g_Mock.m_Connected[1] = g_Mock.m_Connected[2] = true;
+        Rescan(now);
+        CheckPlayersAfterRescan(*this, now, 3);
+        EXPECT_EQ(1U, m_Events.m_Disconnected[0]);
+    }
+}
+
+// A user and a filter can arrive together on different controllers. A second model
+// must not claim a user that could still belong to the pair waiting for its filter.
+TEST_F(Win32JoystickDiscovery, FirstFilterBelongsToAnotherPlayer)
+{
+    for (unsigned i = 0; i < 16; ++i)
+    {
+        if (i)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        const bool different = i >= 8;
+        const WORD product = different ? 0x02dd : 0x028e;
+        g_Mock.m_DirectProducts[2] = MAKELONG(0x045e, product);
+        DWORD now = OpenPlayers(*this, 3);
+        g_Mock.m_XInputProduct[0] = (i & 1) ? 0x028e : 0;
+        g_Mock.m_XInputProduct[1] = (i & 2) ? 0x028e : 0;
+        g_Mock.m_XInputProduct[2] = (i & 4) ? product : 0;
+        if (different)
+        {
+            g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+            g_Mock.m_DirectPaths[2] = L"HID#PAD&IG_00#C";
+            g_Mock.m_Connected[1] = true;
+        }
+        else
+        {
+            g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+        }
+
+        g_Mock.m_Connected[0] = true;
+        Rescan(now);
+        PollDiscovery(now, 1);
+        g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+        g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+        g_Mock.m_DirectPaths[2] = L"HID#PAD&IG_00#C";
+        g_Mock.m_Connected[1] = g_Mock.m_Connected[2] = true;
+        Rescan(now);
+        CheckPlayersAfterRescan(*this, now, 3);
+    }
+}
+
+// A different model can join a pair whose users cannot be distinguished by hardware ID.
+TEST_F(Win32JoystickDiscovery, NewModelBesideAnonymousPair)
+{
+    // A device can keep its instance GUID even if its path query is unsupported.
+    for (unsigned i = 0; i < 32; ++i)
+    {
+        if (i)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        const unsigned ids = i % 8;
+        g_Mock.m_ExtendedAvailable = ids != 0;
+        g_Mock.m_PathResults[1] = (i & 8) ? DIERR_UNSUPPORTED : DI_OK;
+        g_Mock.m_PathResults[2] = (i & 16) ? DIERR_UNSUPPORTED : DI_OK;
+        DWORD now = OpenPlayers(*this, 2);
+        g_Mock.m_DirectDeviceCount = 3;
+        g_Mock.m_DirectProducts[2] = MAKELONG(0x045e, 0x02dd);
+        g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+        g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+        g_Mock.m_DirectPaths[2] = L"HID#PAD&IG_00#C";
+        g_Mock.m_XInputProduct[0] = (ids & 1) ? 0x028e : 0;
+        g_Mock.m_XInputProduct[1] = (ids & 2) ? 0x028e : 0;
+        g_Mock.m_XInputProduct[2] = (ids & 4) ? 0x02dd : 0;
+        g_Mock.m_Connected[0] = g_Mock.m_Connected[1] = g_Mock.m_Connected[2] = true;
+        Rescan(now);
+        CheckPlayersAfterRescan(*this, now, 3);
+    }
+}
+
+// Raw Input can confirm a second alias before DirectInput can read its path.
+// A is already on XInput without a hardware ID, and only B supplies one.
+TEST_F(Win32JoystickDiscovery, PathlessPlayerBesideAnonymousUser)
+{
+    g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+    g_Mock.m_Connected[0] = true;
+    g_Mock.m_PathResults[1] = DIERR_UNSUPPORTED;
+    DWORD now = OpenPlayers(*this, 2);
+    PollDiscovery(now, 3);
+
+    g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+    g_Mock.m_Connected[1] = true;
+    g_Mock.m_XInputProduct[1] = 0x028e;
+    Rescan(now);
+    CheckPlayersAfterRescan(*this, now, 2);
+    EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+}
+
+// Only D is new. The enumeration order of A and D must not choose which interface to open.
+TEST_F(Win32JoystickDiscovery, NewPlayerBesideEstablishedUserAndPair)
+{
+    for (unsigned i = 0; i < 32; ++i)
+    {
+        if (i)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        const unsigned ids = i / 2;
+        g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+        g_Mock.m_XInputProduct[0] = (ids & 1) ? 0x028e : 0;
+        g_Mock.m_Connected[0] = true;
+        DWORD now = OpenPlayers(*this, 3);
+        PollDiscovery(now, 3);
+        g_Mock.m_ReverseDirectOrder = (i & 1) != 0;
+        g_Mock.m_DirectDeviceCount = 4;
+        g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+        g_Mock.m_DirectPaths[2] = L"HID#PAD&IG_00#C";
+        g_Mock.m_DirectPaths[3] = L"HID#PAD&IG_00#D";
+        for (unsigned user = 1; user < XUSER_MAX_COUNT; ++user)
+        {
+            g_Mock.m_XInputProduct[user] = (ids & (1U << user)) ? 0x028e : 0;
+            g_Mock.m_Connected[user] = true;
+        }
+
+        Rescan(now);
+        CheckPlayersAfterRescan(*this, now, 4);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+    }
+}
+
+// One new pad exposes its interface with the existing pads. Any of the XInput users may be late.
+void Win32JoystickDiscovery::CheckNewPlayer(unsigned count)
+{
+    const unsigned slots[] = { 0, 1, 2 };
+    unsigned assignments = 1;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        assignments *= XUSER_MAX_COUNT - i;
+    }
+
+    for (unsigned i = 0; i < 2 * (count + 1) * assignments; ++i)
+    {
+        if (i)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        unsigned users[] = { 0, 1, 2, 3 };
+        Permute(users, DM_ARRAY_SIZE(users), i % assignments);
+        const unsigned late = i / assignments % (count + 1);
+        g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+        g_Mock.m_DirectButtonCount = 3;
+        g_Mock.m_DirectDeviceCount = count - 1;
+        g_Mock.m_DirectStates[0].rgbButtons[0] = 0;
+        Open();
+        DWORD now = GetTickCount();
+        PollDiscovery(now, 5);
+
+        g_Mock.m_DirectDeviceCount = count;
+        g_Mock.m_DirectPaths[0] = L"HID#VID_045E&PID_028E&IG_00#A";
+        g_Mock.m_DirectPaths[1] = L"HID#VID_045E&PID_028E&IG_00#B";
+        g_Mock.m_DirectPaths[2] = L"HID#VID_045E&PID_028E&IG_00#C";
+        for (unsigned j = 0; j < count; ++j)
+        {
+            g_Mock.m_XInputProduct[users[j]] = 0x028e;
+            g_Mock.m_Connected[users[j]] = j != late;
+        }
+
+        if (i < assignments * (count + 1))
+        {
+            Rescan(now);
+        }
+        else
+        {
+            PollDiscovery(now, 1);
+        }
+
+        if (late < count)
+        {
+            g_Mock.m_Connected[users[late]] = true;
+        }
+
+        PollDiscovery(now, 5);
+        CheckPlayerSlots(now, users, slots, count);
+        for (unsigned slot = 0; slot < count; ++slot)
+        {
+            EXPECT_EQ(1U, m_Events.m_Connected[slot]);
+            EXPECT_EQ(0U, m_Events.m_Disconnected[slot]);
+        }
+
+        EXPECT_EQ(0U, m_Events.m_Connected[count]);
+    }
+}
+
+// A second controller must not take over the first player's slot by getting a lower user number.
+TEST_F(Win32JoystickDiscovery, SecondPlayerWithLateUser)
+{
+    CheckNewPlayer(2);
+}
+
+// Two available users need not belong to the two controllers that were already connected.
+TEST_F(Win32JoystickDiscovery, ThirdPlayerWithLateUser)
+{
+    CheckNewPlayer(3);
+}
+
+// Missing hardware IDs must not displace an established XInput player when other filters appear.
+TEST_F(Win32JoystickDiscovery, EstablishedUserWithoutHardwareId)
+{
+    const unsigned slots[][3] = { { 1, 2, 0 }, { 0, 1, 2 } };
+    const unsigned users[] = { 0, 1, 2 };
+    // A and B have the same model, different models, or share C's model.
+    const WORD products[][2] = { { 0x028e, 0x02fd }, { 0x02d1, 0x02fd }, { 0x028e, 0x028e } };
+    for (unsigned i = 0; i < 8 * DM_ARRAY_SIZE(products); ++i)
+    {
+        if (i)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        const bool hotplug = (i & 1) != 0;
+        const bool identify = (i & 2) != 0;
+        const bool staggered = (i & 4) != 0;
+        const unsigned* expected = slots[hotplug];
+        const WORD* product = products[i / 8];
+        g_Mock.m_ExtendedAvailable = identify;
+        g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+        g_Mock.m_DirectButtonCount = 3;
+        g_Mock.m_DirectDeviceCount = hotplug ? 2 : 3;
+        g_Mock.m_DirectStates[0].rgbButtons[0] = 0;
+        g_Mock.m_DirectProducts[1] = MAKELONG(0x045e, product[0]);
+        g_Mock.m_DirectProducts[2] = MAKELONG(0x045e, product[1]);
+        g_Mock.m_DirectPaths[2] = L"HID#PAD&IG_00#C";
+        g_Mock.m_Connected[2] = !hotplug;
+        g_Mock.m_XInputProduct[2] = 0;
+        Open();
+        DWORD now = GetTickCount();
+        if (hotplug)
+        {
+            g_Mock.m_DirectDeviceCount = 3;
+            g_Mock.m_Connected[2] = true;
+            Rescan(now);
+        }
+
+        PollDiscovery(now, 5);
+        EXPECT_EQ(1U, m_Events.m_Connected[expected[2]]);
+
+        g_Mock.m_DirectPaths[0] = L"HID#PAD&IG_00#A";
+        if (staggered)
+        {
+            Rescan(now);
+            EXPECT_EQ(0U, m_Events.m_Disconnected[expected[0]]);
+        }
+
+        g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+        Rescan(now);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[expected[2]]);
+        g_Mock.m_XInputProduct[0] = 0x028e;
+        g_Mock.m_XInputProduct[1] = product[0];
+        g_Mock.m_Connected[0] = true;
+        PollDiscovery(now, 1);
+        g_Mock.m_Connected[1] = true;
+        Rescan(now);
+        PollDiscovery(now, 5);
+        CheckPlayerSlots(now, users, expected, DM_ARRAY_SIZE(users));
+        EXPECT_EQ(1U, m_Events.m_Connected[expected[2]]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[expected[2]]);
+        EXPECT_EQ(0U, m_Events.m_Connected[3]);
+    }
 }
 
 // A disconnected user can leave a lower free slot before a different player switches from DirectInput.
@@ -2199,6 +4266,212 @@ TEST_F(Win32JoystickDiscovery, LateFilterOnPathlessPair)
     EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
 }
 
+// An unreadable handle in a mixed pathless pair must not cause repeated enumeration while ownership is unknown.
+TEST_F(Win32JoystickDiscovery, PathlessPairWithLostInput)
+{
+    for (unsigned variant = 0; variant < 8; ++variant)
+    {
+        if (variant)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        const bool early = (variant & 1) != 0;
+        const bool notify = (variant & 2) != 0;
+        const unsigned alias = (variant & 4) ? 1 : 0;
+        const unsigned users[] = { alias, 1U - alias };
+        g_Mock.m_DirectPaths[0] = L"HID#PAD#A";
+        g_Mock.m_DirectPaths[1] = L"HID#PAD#B";
+        g_Mock.m_PathResults[0] = g_Mock.m_PathResults[1] = DIERR_UNSUPPORTED;
+        g_Mock.m_XInputProduct[0] = 0;
+        g_Mock.m_Connected[0] = early;
+        DWORD now = OpenPlayers(*this, 2);
+        PollDiscovery(now, 4);
+
+        g_Mock.m_DirectPaths[alias] = alias ? L"HID#PAD&IG_00#B" : L"HID#PAD&IG_00#A";
+        g_Mock.m_Connected[0] = true;
+        if (notify)
+        {
+            NotifyArrival();
+            dmPlatform::Win32PollJoysticks(true, ++now);
+        }
+
+        PollDiscovery(now, 5);
+        CheckUniquePresses(*this, now, users, 2);
+
+        // B loses input. A must still drive exactly one player even when it owns the XInput user.
+        g_Mock.m_LostDevices = 1U << 1;
+        PollDiscovery(now, 5);
+        const uint32_t scans = g_Mock.m_DirectEnumerations;
+        PollDiscovery(now, 100);
+        EXPECT_EQ(scans, g_Mock.m_DirectEnumerations);
+        CheckUniquePresses(*this, now, users, 1);
+
+        // A readable path can recover B through XInput. An ordinary B needs its DirectInput sample back.
+        if (alias == 1)
+        {
+            g_Mock.m_PathResults[1] = DI_OK;
+        }
+        else
+        {
+            g_Mock.m_LostDevices = 0;
+        }
+
+        CheckSettledPlayers(*this, now, users, 2);
+    }
+}
+
+// A, C and D share a model. Raw Input counts one alias, already covered by C's identified user.
+// B must recover on its own user without repeatedly enumerating the unchanged group.
+TEST_F(Win32JoystickDiscovery, LostAliasBesideCoveredModel)
+{
+    const unsigned users[] = { 0, 1, 2, 3 };
+    for (unsigned reverse = 0; reverse < 2; ++reverse)
+    {
+        if (reverse)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        g_Mock.m_ReverseDirectOrder = reverse != 0;
+        g_Mock.m_DirectPaths[0] = L"HID#PAD#A";
+        g_Mock.m_DirectPaths[1] = L"HID#PAD&IG_00#B";
+        g_Mock.m_DirectPaths[2] = L"HID#PAD&IG_00#C";
+        g_Mock.m_DirectPaths[3] = L"HID#PAD#D";
+        g_Mock.m_PathResults[0] = g_Mock.m_PathResults[2] = DIERR_UNSUPPORTED;
+        g_Mock.m_DirectProducts[1] = MAKELONG(0x045e, 0x02fd);
+        DWORD now = OpenPlayers(*this, 1);
+        PollDiscovery(now, 5);
+        g_Mock.m_DirectDeviceCount = DM_ARRAY_SIZE(users);
+        g_Mock.m_XInputProduct[2] = 0x028e;
+        g_Mock.m_Connected[1] = g_Mock.m_Connected[2] = true;
+        NotifyArrival();
+        dmPlatform::Win32PollJoysticks(true, ++now);
+        PollDiscovery(now, 8);
+        g_Mock.m_LostDevices = 1U << 1;
+        PollDiscovery(now, 10);
+        const uint32_t scans = g_Mock.m_DirectEnumerations;
+        PollDiscovery(now, 100);
+        EXPECT_EQ(scans, g_Mock.m_DirectEnumerations);
+        CheckUniquePresses(*this, now, users, DM_ARRAY_SIZE(users));
+    }
+}
+
+// Missing hardware IDs must not publish the same pathless pad twice, even if the lookup never succeeds.
+TEST_F(Win32JoystickDiscovery, MixedControllersWithoutIdentity)
+{
+    for (unsigned i = 0; i < 2 * XUSER_MAX_COUNT; ++i)
+    {
+        if (i)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        const unsigned user = i % XUSER_MAX_COUNT;
+        g_Mock.m_ExtendedAvailable = i < XUSER_MAX_COUNT;
+        g_Mock.m_XInputProduct[user] = 0;
+        OpenPathlessPair(false);
+        DWORD now = GetTickCount();
+        g_Mock.m_RawListEmpty = false;
+        g_Mock.m_Connected[user] = true;
+        g_Mock.m_DirectStates[1].rgbButtons[1] = 0;
+        PollDiscovery(now, 5);
+        const uint32_t scans = g_Mock.m_DirectEnumerations;
+        PollDiscovery(now, 100);
+        EXPECT_EQ(scans, g_Mock.m_DirectEnumerations);
+
+        g_Mock.m_DirectStates[1].rgbButtons[1] = 0x80;
+        g_Mock.m_State[user].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+        PollDiscovery(now, 1);
+        const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+        EXPECT_TRUE(second && second->m_Buttons[1]);
+        EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(2));
+        EXPECT_EQ(0U, m_Events.m_Connected[2]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[1]);
+
+        // Once B's path identifies the only alias, the same user can take over its slot.
+        g_Mock.m_PathResults[1] = DI_OK;
+        PollDiscovery(now, 2);
+        second = dmPlatform::GetWin32JoystickPacket(1);
+        EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[1]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+        EXPECT_EQ(1U, m_Events.m_Disconnected[1]);
+        EXPECT_EQ(0U, m_Events.m_Connected[2]);
+    }
+}
+
+// Raw Input can appear after an anonymous user, or alongside a second, unrelated controller.
+// Only the duplicate should wait, irrespective of the two XInput user indices.
+TEST_F(Win32JoystickDiscovery, MixedControllerInventory)
+{
+    for (unsigned i = 0; i < 5; ++i)
+    {
+        if (i)
+        {
+            TearDown();
+            SetUp();
+        }
+
+        OpenPathlessPair(false);
+        DWORD now = GetTickCount();
+        const unsigned user = i % 2 ? 0 : 3;
+        const unsigned other = 3 - user;
+        g_Mock.m_XInputProduct[user] = i == 0 ? 0 : 0x028e;
+        g_Mock.m_Connected[user] = true;
+        g_Mock.m_State[user].Gamepad.wButtons = XINPUT_GAMEPAD_B;
+        if (i == 0)
+        {
+            PollDiscovery(now, 5);
+        }
+        else
+        {
+            g_Mock.m_XInputProduct[other] = 0;
+            g_Mock.m_Connected[other] = true;
+            g_Mock.m_State[other].Gamepad.wButtons = XINPUT_GAMEPAD_X;
+            if (i >= 3)
+            {
+                // The unrelated user can appear before B and temporarily look like the alias.
+                g_Mock.m_Connected[user] = false;
+                g_Mock.m_DirectDeviceCount = 3;
+                g_Mock.m_DirectProducts[2] = MAKELONG(0x045e, 0x02fd);
+                g_Mock.m_DirectPaths[2] = L"HID#VID_045E&PID_02FD&IG_00#C";
+                g_Mock.m_RawListEmpty = false;
+                Rescan(now);
+                PollDiscovery(now, 5);
+                g_Mock.m_Connected[user] = true;
+            }
+        }
+
+        g_Mock.m_RawListEmpty = false;
+        PollDiscovery(now, 5);
+        const dmPlatform::Win32JoystickPacket* second = dmPlatform::GetWin32JoystickPacket(1);
+        const dmPlatform::Win32JoystickPacket* third = dmPlatform::GetWin32JoystickPacket(2);
+        EXPECT_TRUE(second && second->m_Buttons[1]);
+        if (i == 0)
+        {
+            EXPECT_FALSE(third);
+        }
+        else
+        {
+            EXPECT_TRUE(third && third->m_Buttons[2] && !third->m_Buttons[1]);
+            g_Mock.m_PathResults[1] = DI_OK;
+            PollDiscovery(now, 5);
+            second = dmPlatform::GetWin32JoystickPacket(1);
+            third = dmPlatform::GetWin32JoystickPacket(2);
+            EXPECT_TRUE(second && second->m_IsXInput && second->m_Buttons[1]);
+            EXPECT_TRUE(third && third->m_Buttons[2]);
+        }
+
+        EXPECT_EQ(0U, m_Events.m_Connected[3]);
+        EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
+        EXPECT_EQ(i == 0 ? 0U : 1U, m_Events.m_Disconnected[1]);
+    }
+}
+
 // An initially unidentified user can be recognized as a duplicate when the hardware ID arrives.
 TEST_F(Win32JoystickDiscovery, LateIdentityOnMixedControllers)
 {
@@ -2206,8 +4479,10 @@ TEST_F(Win32JoystickDiscovery, LateIdentityOnMixedControllers)
     DWORD now = GetTickCount();
     g_Mock.m_XInputProduct[3] = 0;
     StartLateUser(now);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
     g_Mock.m_XInputProduct[3] = 0x028e;
     PollDiscovery(now, 5);
+    EXPECT_EQ(0U, m_Events.m_Connected[2]);
     EXPECT_FALSE(dmPlatform::GetWin32JoystickPacket(2));
     EXPECT_EQ(0U, m_Events.m_Disconnected[0]);
     EXPECT_EQ(0U, m_Events.m_Disconnected[1]);

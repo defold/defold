@@ -53,14 +53,61 @@ window lost focus. [Message handling](window_input.cpp) ·
 [Joystick discovery](window_joystick.cpp) checks XInput users first. It
 recognizes their DirectInput interfaces by the `&IG_` hardware ID marker,
 the XUSB interface class, or the `xinputhid` [filter driver](joystick_driver.cpp).
-These interfaces wait for an XInput user even when its first sample is late.
 DirectInput handles other devices by instance GUID, including legacy devices
 without HID paths. When XInput cannot load, DirectInput handles all devices.
-Two controllers can share vendor and product IDs. If a HID driver rejects
-the path query, discovery checks the Raw Input interfaces for that model
-after the scan. It opens a DirectInput device only when the XInput aliases
-are accounted for. It never pairs individual users and devices by model,
-input samples or arrival order.
+If a HID driver rejects the path query, discovery checks the Raw Input
+interfaces for that model after the scan.
+
+A user and a filter that appear together can belong to different pads.
+Discovery checks both newly opened and existing handles before saving a
+pairing. Neither a shared vendor and product ID nor XInput user order
+identifies an individual DirectInput instance.
+
+Keep working DirectInput handles while ownership is ambiguous. DirectInput
+can report both triggers on one axis. A connected handle can also lose
+input while XInput keeps delivering samples. A unique replacement inherits
+the original slot. When several confirmed aliases cannot be distinguished,
+switch them together only when readable users cover the group. Leave
+unrelated controllers in their slots. Each discovery pass plans releases,
+deferred users and interface reservations together before applying them.
+An anonymous user remains provisional while another live handle could own it.
+When a filter appears on a timer tick, discovery counts previously filtered
+interfaces before displacing a provisional player. A failed enumeration
+leaves working slots in place until the retry. Raw Input can confirm an
+alias without identifying which XInput user owns it.
+
+When a complete scan accounts for every XInput interface, an identified
+user counts even before it receives a slot. This lets discovery retire a
+duplicate of an established player in the same scan. If Raw Input shows
+a mixture of ordinary and XInput interfaces for one model and hardware
+IDs cover all its XInput interfaces, that group can keep its handles
+while a different model recovers a lost input sample.
+
+### Controller limitations
+
+At startup, Windows can report one XInput user without a hardware ID,
+one visible XInput filter and two unmarked HID controllers. Even with
+readable paths, the user could belong to a controller whose filter has
+yet to appear.
+Discovery keeps the DirectInput handles so each pad controls one player.
+On an Xbox 360 controller this may leave both triggers on the same axis.
+Either trigger works alone, but equal pressure on both cancels out.
+The `AnonymousUserBesideTwoHidDevices` test checks ownership with and
+without a visible filter on the user's controller.
+
+Two identical controllers can both reject the DirectInput path query. If
+Raw Input then reports one XInput interface and one ordinary interface,
+Windows cannot tell us which handle belongs to the anonymous XInput user.
+This affects four timings. The user can be present at startup or arrive
+later, and the filter can appear on a timer tick or a device notification.
+
+If one handle loses input, its player can go silent even while XInput
+still returns samples. Assigning that user to the silent slot could make
+the working controller drive both players. Keep the user deferred and
+retry the paths and Raw Input counts without enumerating the same devices
+every tick. Input resumes when DirectInput recovers or the available
+paths identify a replacement. The `PathlessPairWithLostInput` test covers
+both possible owners in all four timings.
 
 Device changes trigger discovery. A three-second timer checks vacant XInput
 users and retries missing identities. Failed DirectInput opens have separate

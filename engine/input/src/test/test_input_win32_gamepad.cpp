@@ -705,6 +705,42 @@ struct Win32BuiltinGamepads : public Win32Mapping
 
 };
 
+// Non-HID devices cannot become aliases. They must not collapse the two XInput triggers onto shared Z.
+TEST_F(Win32Mapping, IndependentTriggersBesideLegacyDevices)
+{
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectDeviceCount = 3;
+    g_Mock.m_DirectButtonCount = 10;
+    g_Mock.m_DirectPaths[0] = L"HID#VID_045E&PID_028E&IG_00#A";
+    for (unsigned i = 1; i < g_Mock.m_DirectDeviceCount; ++i)
+    {
+        g_Mock.m_DirectProducts[i] = MAKELONG(0x1234, 0x5691 + i);
+        g_Mock.m_DirectDeviceTypes[i] = 0;
+        g_Mock.m_PathResults[i] = DIERR_NOTINITIALIZED;
+    }
+
+    g_Mock.m_ExtendedAvailable = false;
+    g_Mock.m_Connected[0] = true;
+    g_Mock.m_DirectStates[0] = DIJOYSTATE2();
+    OpenInput("build/src/test/build/default.gamepadsc");
+    BindXboxAxes();
+    Update();
+    DeviceChanged();
+    ASSERT_EQ(3U, m_Binding->m_GamepadBindings.Size());
+    for (unsigned pressed = 0; pressed < 4; ++pressed)
+    {
+        const bool left = (pressed & 1) != 0;
+        const bool right = (pressed & 2) != 0;
+        g_Mock.m_State[0].Gamepad.bLeftTrigger = left ? 255 : 0;
+        g_Mock.m_State[0].Gamepad.bRightTrigger = right ? 255 : 0;
+        g_Mock.m_DirectStates[0].lZ = left == right ? 0 : (left ? 32767 : -32768);
+        Update();
+        dmInput::GamepadBinding* pad = m_Binding->m_GamepadBindings[0];
+        EXPECT_EQ(left ? 1.0f : 0.0f, dmInput::GetValue(pad, dmHashString64("left")));
+        EXPECT_EQ(right ? 1.0f : 0.0f, dmInput::GetValue(pad, dmHashString64("right")));
+    }
+}
+
 // Shipped Xbox mappings must not rotate Back/Start, shoulders and stick clicks (#13278).
 TEST_F(Win32BuiltinGamepads, XboxButtons)
 {
