@@ -72,6 +72,434 @@ TEST_F(HIDTest, Connectedness)
     ASSERT_TRUE(dmHID::IsTouchDeviceConnected(m_TouchDevice));
 }
 
+// A release on one keyboard must not release the same key on another keyboard.
+TEST_F(HIDTest, VirtualKeyboards)
+{
+    dmHID::HKeyboard first = dmHID::NewVirtualKeyboard(m_Context, 0);
+    dmHID::HKeyboard second = dmHID::NewVirtualKeyboard(m_Context, 0);
+    ASSERT_TRUE(dmHID::IsKeyboardConnected(first));
+    ASSERT_EQ(first, dmHID::GetVirtualKeyboard(m_Context, 0));
+    ASSERT_EQ(second, dmHID::GetVirtualKeyboard(m_Context, 1));
+    ASSERT_EQ(m_Keyboard, dmHID::GetKeyboard(m_Context, 0));
+    ASSERT_EQ(dmHID::INVALID_KEYBOARD_HANDLE, dmHID::GetKeyboard(m_Context, dmHID::MAX_KEYBOARD_COUNT));
+
+    dmHID::KeyboardPacket packet;
+    dmHID::SetKey(first, dmHID::KEY_UP, true);
+    ASSERT_TRUE(dmHID::GetKeyboardPacket(first, &packet));
+    ASSERT_TRUE(dmHID::GetKey(&packet, dmHID::KEY_UP));
+    ASSERT_TRUE(dmHID::GetKeyboardPacket(second, &packet));
+    ASSERT_FALSE(dmHID::GetKey(&packet, dmHID::KEY_UP));
+
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::GetKeyboardPacket(m_Keyboard, &packet));
+    ASSERT_FALSE(dmHID::GetKey(&packet, dmHID::KEY_UP));
+    dmHID::SetKey(m_Keyboard, dmHID::KEY_UP, true);
+    dmHID::SetKey(second, dmHID::KEY_UP, true);
+    dmHID::SetKey(first, dmHID::KEY_UP, false);
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::GetKeyboardPacket(first, &packet));
+    ASSERT_FALSE(dmHID::GetKey(&packet, dmHID::KEY_UP));
+    ASSERT_TRUE(dmHID::GetKeyboardPacket(second, &packet));
+    ASSERT_TRUE(dmHID::GetKey(&packet, dmHID::KEY_UP));
+    ASSERT_TRUE(dmHID::GetKeyboardPacket(m_Keyboard, &packet));
+    ASSERT_TRUE(dmHID::GetKey(&packet, dmHID::KEY_UP));
+}
+
+// A virtual click during a native drag must leave the other cursors and buttons alone.
+TEST_F(HIDTest, VirtualMice)
+{
+    dmHID::Update(m_Context);
+    dmHID::SetMousePosition(m_Mouse, 10, 20);
+    dmHID::SetMouseButton(m_Mouse, dmHID::MOUSE_BUTTON_LEFT, true);
+    dmHID::HMouse first = dmHID::NewVirtualMouse(m_Context, 0);
+    dmHID::HMouse second = dmHID::NewVirtualMouse(m_Context, 0);
+    ASSERT_TRUE(dmHID::IsMouseConnected(first));
+    ASSERT_EQ(first, dmHID::GetVirtualMouse(m_Context, 0));
+    ASSERT_EQ(second, dmHID::GetVirtualMouse(m_Context, 1));
+    ASSERT_EQ(m_Mouse, dmHID::GetMouse(m_Context, 0));
+    ASSERT_EQ(dmHID::INVALID_MOUSE_HANDLE, dmHID::GetMouse(m_Context, dmHID::MAX_MOUSE_COUNT));
+
+    dmHID::MousePacket packet;
+    dmHID::SetMousePosition(first, 100, 200);
+    dmHID::SetMouseButton(first, dmHID::MOUSE_BUTTON_LEFT, true);
+    dmHID::SetMouseWheel(first, -1);
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::GetMousePacket(first, &packet));
+    ASSERT_TRUE(dmHID::GetMouseButton(&packet, dmHID::MOUSE_BUTTON_LEFT));
+    dmHID::SetMouseButton(first, dmHID::MOUSE_BUTTON_LEFT, false);
+    dmHID::SetMousePosition(m_Mouse, 11, 22);
+    dmHID::Update(m_Context);
+
+    ASSERT_TRUE(dmHID::GetMousePacket(first, &packet));
+    ASSERT_FALSE(dmHID::GetMouseButton(&packet, dmHID::MOUSE_BUTTON_LEFT));
+    ASSERT_EQ(100, packet.m_PositionX);
+    ASSERT_EQ(200, packet.m_PositionY);
+    ASSERT_EQ(-1, packet.m_Wheel);
+    ASSERT_TRUE(dmHID::GetMousePacket(second, &packet));
+    ASSERT_FALSE(dmHID::GetMouseButton(&packet, dmHID::MOUSE_BUTTON_LEFT));
+    ASSERT_EQ(0, packet.m_PositionX);
+    ASSERT_EQ(0, packet.m_PositionY);
+    ASSERT_EQ(0, packet.m_Wheel);
+    ASSERT_TRUE(dmHID::GetMousePacket(m_Mouse, &packet));
+    ASSERT_TRUE(dmHID::GetMouseButton(&packet, dmHID::MOUSE_BUTTON_LEFT));
+    ASSERT_EQ(11, packet.m_PositionX);
+    ASSERT_EQ(22, packet.m_PositionY);
+    ASSERT_EQ(0, packet.m_Wheel);
+}
+
+static bool CountGamepadConnections(uint32_t index, bool connected, void* user_data)
+{
+    uint32_t* count = (uint32_t*)user_data;
+    ++(*count);
+    return true;
+}
+
+// Virtual gamepads have independent controls and never claim a native slot or notify its callback.
+TEST_F(HIDTest, VirtualGamepads)
+{
+    dmHID::Update(m_Context);
+    uint32_t callbacks = 0;
+    dmHID::SetGamepadConnectivityCallback(m_Context, CountGamepadConnections, &callbacks);
+    dmHID::HGamepad native_slots[dmHID::MAX_GAMEPAD_COUNT];
+    bool connected[dmHID::MAX_GAMEPAD_COUNT];
+    for (uint32_t i = 0; i < dmHID::MAX_GAMEPAD_COUNT; ++i)
+    {
+        native_slots[i] = dmHID::GetGamepad(m_Context, i);
+        connected[i] = dmHID::IsGamepadConnected(native_slots[i]);
+    }
+
+    dmHID::HGamepad native = native_slots[0];
+    dmHID::HGamepad first = dmHID::NewVirtualGamepad(m_Context, 0);
+    dmHID::HGamepad second = dmHID::NewVirtualGamepad(m_Context, 0);
+    ASSERT_TRUE(dmHID::IsGamepadConnected(first));
+    ASSERT_EQ(first, dmHID::GetVirtualGamepad(m_Context, 0));
+    ASSERT_EQ(second, dmHID::GetVirtualGamepad(m_Context, 1));
+    ASSERT_EQ(dmHID::INVALID_GAMEPAD_HANDLE, dmHID::GetGamepad(m_Context, dmHID::MAX_GAMEPAD_COUNT));
+    ASSERT_EQ(dmHID::MAX_GAMEPAD_BUTTON_COUNT, dmHID::GetGamepadButtonCount(first));
+    ASSERT_EQ(dmHID::MAX_GAMEPAD_AXIS_COUNT, dmHID::GetGamepadAxisCount(first));
+    ASSERT_EQ(dmHID::MAX_GAMEPAD_HAT_COUNT, dmHID::GetGamepadHatCount(first));
+
+    const uint32_t button = dmHID::MAX_GAMEPAD_BUTTON_COUNT - 1;
+    const uint32_t axis = dmHID::MAX_GAMEPAD_AXIS_COUNT - 1;
+    const uint32_t hat = dmHID::MAX_GAMEPAD_HAT_COUNT - 1;
+    dmHID::SetGamepadButton(native, button, true);
+    dmHID::SetGamepadAxis(native, axis, 0.5f);
+    dmHID::SetGamepadButton(first, button, true);
+    dmHID::SetGamepadAxis(first, axis, -0.75f);
+    dmHID::SetGamepadHat(first, hat, 3);
+    dmHID::Update(m_Context);
+
+    for (uint32_t i = 0; i < dmHID::MAX_GAMEPAD_COUNT; ++i)
+    {
+        dmHID::HGamepad slot = dmHID::GetGamepad(m_Context, i);
+        ASSERT_EQ(native_slots[i], slot);
+        ASSERT_NE(first, slot);
+        ASSERT_NE(second, slot);
+        ASSERT_EQ(connected[i], dmHID::IsGamepadConnected(slot));
+    }
+
+    dmHID::GamepadPacket packet;
+    uint8_t value;
+    ASSERT_TRUE(dmHID::GetGamepadPacket(first, &packet));
+    ASSERT_TRUE(dmHID::GetGamepadButton(&packet, button));
+    ASSERT_EQ(-0.75f, packet.m_Axis[axis]);
+    ASSERT_TRUE(dmHID::GetGamepadHat(&packet, hat, &value));
+    ASSERT_EQ(3, value);
+    ASSERT_TRUE(dmHID::GetGamepadPacket(second, &packet));
+    ASSERT_FALSE(dmHID::GetGamepadButton(&packet, button));
+    ASSERT_EQ(0.0f, packet.m_Axis[axis]);
+    ASSERT_TRUE(dmHID::GetGamepadHat(&packet, hat, &value));
+    ASSERT_EQ(0, value);
+
+    dmHID::SetGamepadButton(first, button, false);
+    ASSERT_TRUE(dmHID::GetGamepadPacket(first, &packet));
+    ASSERT_FALSE(dmHID::GetGamepadButton(&packet, button));
+    ASSERT_TRUE(dmHID::DeleteVirtualGamepad(m_Context, first));
+    ASSERT_EQ(second, dmHID::GetVirtualGamepad(m_Context, 0));
+    ASSERT_TRUE(dmHID::DeleteVirtualGamepad(m_Context, second));
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::GetGamepadPacket(native, &packet));
+    ASSERT_TRUE(dmHID::GetGamepadButton(&packet, button));
+    ASSERT_EQ(0.5f, packet.m_Axis[axis]);
+    ASSERT_FALSE(packet.m_GamepadConnected);
+    ASSERT_FALSE(packet.m_GamepadDisconnected);
+    ASSERT_EQ(0U, callbacks);
+    dmHID::SetGamepadConnectivityCallback(m_Context, 0, 0);
+}
+
+// Metadata queries on a virtual handle must never reach a platform gamepad driver.
+TEST_F(HIDTest, VirtualGamepadMetadata)
+{
+    dmHID::HGamepad gamepad = dmHID::NewVirtualGamepad(m_Context, 0);
+    char name[dmHID::MAX_GAMEPAD_NAME_LENGTH];
+    dmHID::GetGamepadDeviceName(m_Context, gamepad, name);
+    ASSERT_STREQ("Virtual Gamepad", name);
+    dmHID::GamepadGuid guid;
+    uint32_t user_id;
+    ASSERT_FALSE(dmHID::GetGamepadDeviceGuid(m_Context, gamepad, &guid));
+    ASSERT_FALSE(dmHID::GetGamepadUserId(m_Context, gamepad, &user_id));
+    ASSERT_EQ((uint32_t)dmHID::GAMEPAD_MAPPING_SUPPORT_NONE, dmHID::GetGamepadMappingSupport(m_Context, gamepad));
+    dmHID::SetGamepadMapping(m_Context, gamepad, 0);
+    dmHID::SetGamepadLayoutLegacy(gamepad, false);
+    dmHID::GetGamepadDeviceNameSDL(m_Context, gamepad, name);
+    ASSERT_STREQ("Virtual Gamepad", name);
+}
+
+// Update detects gamepad replacement even with identical controls, and ignores reads of the connection flag.
+TEST_F(HIDTest, VirtualGamepadStateChanges)
+{
+    dmHID::Update(m_Context);
+    dmHID::GamepadPacket packet;
+    dmHID::HGamepad gamepad = dmHID::NewVirtualGamepad(m_Context, 0);
+    ASSERT_TRUE(dmHID::Update(m_Context));
+    ASSERT_TRUE(dmHID::GetGamepadPacket(gamepad, &packet));
+    ASSERT_TRUE(packet.m_GamepadConnected);
+    ASSERT_FALSE(packet.m_GamepadDisconnected);
+    ASSERT_FALSE(dmHID::Update(m_Context));
+    ASSERT_TRUE(dmHID::GetGamepadPacket(gamepad, &packet));
+    ASSERT_FALSE(packet.m_GamepadConnected);
+    ASSERT_TRUE(dmHID::IsGamepadConnected(gamepad));
+
+    ASSERT_TRUE(dmHID::DeleteVirtualGamepad(m_Context, gamepad));
+    gamepad = dmHID::NewVirtualGamepad(m_Context, 0);
+    ASSERT_TRUE(dmHID::GetGamepadPacket(gamepad, &packet));
+    ASSERT_TRUE(packet.m_GamepadConnected);
+    ASSERT_TRUE(dmHID::Update(m_Context));
+    ASSERT_FALSE(dmHID::Update(m_Context));
+
+    dmHID::SetGamepadButton(gamepad, 0, true);
+    ASSERT_TRUE(dmHID::Update(m_Context));
+    dmHID::SetGamepadAxis(gamepad, 0, 1.0f);
+    ASSERT_TRUE(dmHID::Update(m_Context));
+    dmHID::SetGamepadHat(gamepad, 0, 8);
+    ASSERT_TRUE(dmHID::Update(m_Context));
+    ASSERT_FALSE(dmHID::Update(m_Context));
+    ASSERT_TRUE(dmHID::DeleteVirtualGamepad(m_Context, gamepad));
+    ASSERT_TRUE(dmHID::Update(m_Context));
+    ASSERT_FALSE(dmHID::Update(m_Context));
+}
+
+// Each device must own its name even when callers reuse a buffer and devices change indices.
+TEST_F(HIDTest, VirtualDeviceNames)
+{
+    char source[] = "Player 1";
+    dmHID::HKeyboard first = dmHID::NewVirtualKeyboard(m_Context, source);
+    dmHID::HKeyboard second = dmHID::NewVirtualKeyboard(m_Context, source);
+    dmHID::HMouse mouse = dmHID::NewVirtualMouse(m_Context, source);
+    dmHID::HGamepad gamepad = dmHID::NewVirtualGamepad(m_Context, source);
+    source[0] = 0;
+    ASSERT_NE(first, second);
+    ASSERT_TRUE(dmHID::DeleteVirtualKeyboard(m_Context, first));
+    ASSERT_EQ(second, dmHID::GetVirtualKeyboard(m_Context, 0));
+    dmHID::NewVirtualKeyboard(m_Context, "Player 2");
+    dmHID::NewVirtualMouse(m_Context, "Player 2");
+    dmHID::NewVirtualGamepad(m_Context, "Player 2");
+    ASSERT_TRUE(dmHID::Update(m_Context));
+
+    char name[dmHID::MAX_DEVICE_NAME_LENGTH];
+    dmHID::GetKeyboardDeviceName(m_Context, second, name);
+    ASSERT_STREQ("Player 1", name);
+    dmHID::GetMouseDeviceName(m_Context, mouse, name);
+    ASSERT_STREQ("Player 1", name);
+    dmHID::GetGamepadDeviceName(m_Context, gamepad, name);
+    ASSERT_STREQ("Player 1", name);
+    dmHID::GetGamepadDeviceNameSDL(m_Context, gamepad, name);
+    ASSERT_STREQ("Player 1", name);
+    dmHID::GetKeyboardDeviceName(m_Context, dmHID::GetVirtualKeyboard(m_Context, 1), name);
+    ASSERT_STREQ("Player 2", name);
+    dmHID::GetMouseDeviceName(m_Context, dmHID::GetVirtualMouse(m_Context, 1), name);
+    ASSERT_STREQ("Player 2", name);
+    dmHID::GetGamepadDeviceName(m_Context, dmHID::GetVirtualGamepad(m_Context, 1), name);
+    ASSERT_STREQ("Player 2", name);
+    ASSERT_FALSE(dmHID::Update(m_Context));
+}
+
+// Null and empty names select the default for each device type.
+TEST_F(HIDTest, VirtualDeviceDefaultNames)
+{
+    const char* names[] = { 0, "" };
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmHID::HKeyboard keyboard = dmHID::NewVirtualKeyboard(m_Context, names[i]);
+        dmHID::HMouse mouse = dmHID::NewVirtualMouse(m_Context, names[i]);
+        dmHID::HGamepad gamepad = dmHID::NewVirtualGamepad(m_Context, names[i]);
+        char name[dmHID::MAX_DEVICE_NAME_LENGTH];
+        dmHID::GetKeyboardDeviceName(m_Context, keyboard, name);
+        ASSERT_STREQ("Virtual Keyboard", name);
+        dmHID::GetMouseDeviceName(m_Context, mouse, name);
+        ASSERT_STREQ("Virtual Mouse", name);
+        dmHID::GetGamepadDeviceName(m_Context, gamepad, name);
+        ASSERT_STREQ("Virtual Gamepad", name);
+    }
+}
+
+// A name at the buffer limit must retain the final UTF-8 character only if it fits.
+TEST_F(HIDTest, VirtualDeviceNameUtf8Boundary)
+{
+    const uint32_t capacity = dmHID::MAX_DEVICE_NAME_LENGTH - 1;
+    for (uint32_t prefix = capacity - 2; prefix <= capacity - 1; ++prefix)
+    {
+        char source[dmHID::MAX_DEVICE_NAME_LENGTH + 1];
+        memset(source, 'a', prefix);
+        memcpy(source + prefix, "\xc3\xa9", 3);
+        dmHID::HGamepad gamepad = dmHID::NewVirtualGamepad(m_Context, source);
+        char name[dmHID::MAX_GAMEPAD_NAME_LENGTH];
+        dmHID::GetGamepadDeviceName(m_Context, gamepad, name);
+        const uint32_t expected_size = prefix + 2 <= capacity ? prefix + 2 : prefix;
+        ASSERT_EQ(0, memcmp(source, name, expected_size));
+        ASSERT_EQ('\0', name[expected_size]);
+    }
+}
+
+// Creating and removing devices must preserve the handles and packets of surviving devices.
+TEST_F(HIDTest, VirtualDeviceLifetime)
+{
+    const uint32_t count = 8;
+    dmHID::HKeyboard keyboards[count];
+    dmHID::HMouse mice[count];
+    dmHID::HGamepad gamepads[count];
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        keyboards[i] = dmHID::NewVirtualKeyboard(m_Context, 0);
+        mice[i] = dmHID::NewVirtualMouse(m_Context, 0);
+        gamepads[i] = dmHID::NewVirtualGamepad(m_Context, 0);
+        dmHID::SetKey(keyboards[i], dmHID::KEY_A, true);
+        dmHID::SetMouseWheel(mice[i], i + 1);
+        dmHID::SetGamepadButton(gamepads[i], i, true);
+    }
+
+    ASSERT_TRUE(dmHID::DeleteVirtualKeyboard(m_Context, keyboards[1]));
+    ASSERT_TRUE(dmHID::DeleteVirtualMouse(m_Context, mice[1]));
+    ASSERT_TRUE(dmHID::DeleteVirtualGamepad(m_Context, gamepads[1]));
+    ASSERT_EQ(dmHID::INVALID_KEYBOARD_HANDLE, dmHID::GetVirtualKeyboard(m_Context, count - 1));
+    ASSERT_EQ(dmHID::INVALID_MOUSE_HANDLE, dmHID::GetVirtualMouse(m_Context, count - 1));
+    ASSERT_EQ(dmHID::INVALID_GAMEPAD_HANDLE, dmHID::GetVirtualGamepad(m_Context, count - 1));
+    dmHID::KeyboardPacket keyboard_packet;
+    dmHID::MousePacket mouse_packet;
+    dmHID::GamepadPacket gamepad_packet;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        if (i == 1)
+        {
+            continue;
+        }
+
+        ASSERT_TRUE(dmHID::GetKeyboardPacket(keyboards[i], &keyboard_packet));
+        ASSERT_TRUE(dmHID::GetKey(&keyboard_packet, dmHID::KEY_A));
+        ASSERT_TRUE(dmHID::GetMousePacket(mice[i], &mouse_packet));
+        ASSERT_EQ((int32_t)i + 1, mouse_packet.m_Wheel);
+        ASSERT_TRUE(dmHID::GetGamepadPacket(gamepads[i], &gamepad_packet));
+        ASSERT_TRUE(dmHID::GetGamepadButton(&gamepad_packet, i));
+    }
+
+    // Removing the first device repeatedly must reach every remaining device.
+    for (uint32_t i = count - 1; i > 0; --i)
+    {
+        ASSERT_NE(dmHID::INVALID_KEYBOARD_HANDLE, dmHID::GetVirtualKeyboard(m_Context, i - 1));
+        ASSERT_NE(dmHID::INVALID_MOUSE_HANDLE, dmHID::GetVirtualMouse(m_Context, i - 1));
+        ASSERT_NE(dmHID::INVALID_GAMEPAD_HANDLE, dmHID::GetVirtualGamepad(m_Context, i - 1));
+        ASSERT_TRUE(dmHID::DeleteVirtualKeyboard(m_Context, dmHID::GetVirtualKeyboard(m_Context, 0)));
+        ASSERT_TRUE(dmHID::DeleteVirtualMouse(m_Context, dmHID::GetVirtualMouse(m_Context, 0)));
+        ASSERT_TRUE(dmHID::DeleteVirtualGamepad(m_Context, dmHID::GetVirtualGamepad(m_Context, 0)));
+    }
+
+    ASSERT_TRUE(dmHID::GetKeyboardPacket(dmHID::NewVirtualKeyboard(m_Context, 0), &keyboard_packet));
+    ASSERT_FALSE(dmHID::GetKey(&keyboard_packet, dmHID::KEY_A));
+    ASSERT_TRUE(dmHID::GetMousePacket(dmHID::NewVirtualMouse(m_Context, 0), &mouse_packet));
+    ASSERT_EQ(0, mouse_packet.m_Wheel);
+    ASSERT_TRUE(dmHID::GetGamepadPacket(dmHID::NewVirtualGamepad(m_Context, 0), &gamepad_packet));
+    ASSERT_FALSE(dmHID::GetGamepadButton(&gamepad_packet, 0));
+}
+
+// Only the owning context can remove a virtual device, even when native polling is disabled.
+TEST_F(HIDTest, VirtualDeviceOwnership)
+{
+    dmHID::NewContextParams params;
+    params.m_IgnoreKeyboard = 1;
+    params.m_IgnoreMouse = 1;
+    params.m_IgnoreGamepads = 1;
+    dmHID::HContext other = dmHID::NewContext(params);
+    ASSERT_TRUE(dmHID::Init(other));
+    dmHID::HKeyboard keyboard = dmHID::NewVirtualKeyboard(other, 0);
+    dmHID::HMouse mouse = dmHID::NewVirtualMouse(other, 0);
+    dmHID::HGamepad gamepad = dmHID::NewVirtualGamepad(other, 0);
+    dmHID::HKeyboard local_keyboard = dmHID::NewVirtualKeyboard(m_Context, 0);
+    dmHID::HMouse local_mouse = dmHID::NewVirtualMouse(m_Context, 0);
+    dmHID::HGamepad local_gamepad = dmHID::NewVirtualGamepad(m_Context, 0);
+    ASSERT_FALSE(dmHID::DeleteVirtualKeyboard(m_Context, m_Keyboard));
+    ASSERT_FALSE(dmHID::DeleteVirtualMouse(m_Context, m_Mouse));
+    ASSERT_FALSE(dmHID::DeleteVirtualGamepad(m_Context, dmHID::GetGamepad(m_Context, 0)));
+    ASSERT_FALSE(dmHID::DeleteVirtualKeyboard(m_Context, keyboard));
+    ASSERT_FALSE(dmHID::DeleteVirtualMouse(m_Context, mouse));
+    ASSERT_FALSE(dmHID::DeleteVirtualGamepad(m_Context, gamepad));
+    ASSERT_EQ(local_keyboard, dmHID::GetVirtualKeyboard(m_Context, 0));
+    ASSERT_EQ(local_mouse, dmHID::GetVirtualMouse(m_Context, 0));
+    ASSERT_EQ(local_gamepad, dmHID::GetVirtualGamepad(m_Context, 0));
+
+    dmHID::Update(other);
+    ASSERT_FALSE(dmHID::IsKeyboardConnected(dmHID::GetKeyboard(other, 0)));
+    ASSERT_FALSE(dmHID::IsMouseConnected(dmHID::GetMouse(other, 0)));
+    ASSERT_FALSE(dmHID::IsGamepadConnected(dmHID::GetGamepad(other, 0)));
+    ASSERT_TRUE(dmHID::IsKeyboardConnected(keyboard));
+    ASSERT_TRUE(dmHID::IsMouseConnected(mouse));
+    ASSERT_TRUE(dmHID::IsGamepadConnected(gamepad));
+    ASSERT_TRUE(dmHID::DeleteVirtualKeyboard(other, keyboard));
+    ASSERT_TRUE(dmHID::DeleteVirtualMouse(other, mouse));
+    ASSERT_TRUE(dmHID::DeleteVirtualGamepad(other, gamepad));
+    dmHID::Final(other);
+    dmHID::DeleteContext(other);
+}
+
+// Creating and deleting a mouse between polls must report one change even if no virtual device remains.
+TEST_F(HIDTest, TransientVirtualMouse)
+{
+    for (int with_keyboard = 0; with_keyboard <= 1; ++with_keyboard)
+    {
+        if (with_keyboard)
+        {
+            dmHID::NewVirtualKeyboard(m_Context, 0);
+        }
+
+        dmHID::Update(m_Context);
+        ASSERT_FALSE(dmHID::Update(m_Context));
+        dmHID::HMouse mouse = dmHID::NewVirtualMouse(m_Context, 0);
+        ASSERT_TRUE(dmHID::DeleteVirtualMouse(m_Context, mouse));
+        EXPECT_TRUE(dmHID::Update(m_Context));
+        EXPECT_FALSE(dmHID::Update(m_Context));
+    }
+}
+
+// Update must detect virtual packet changes and device replacement, but stay idle for held inputs.
+TEST_F(HIDTest, VirtualDeviceStateChanges)
+{
+    dmHID::Update(m_Context);
+    ASSERT_FALSE(dmHID::Update(m_Context));
+    dmHID::HKeyboard keyboard = dmHID::NewVirtualKeyboard(m_Context, 0);
+    ASSERT_TRUE(dmHID::Update(m_Context));
+    dmHID::SetKey(keyboard, dmHID::KEY_UP, true);
+    ASSERT_TRUE(dmHID::Update(m_Context));
+    ASSERT_FALSE(dmHID::Update(m_Context));
+    dmHID::HMouse mouse = dmHID::NewVirtualMouse(m_Context, 0);
+    ASSERT_TRUE(dmHID::Update(m_Context));
+    dmHID::SetMousePosition(mouse, 1, 2);
+    ASSERT_TRUE(dmHID::Update(m_Context));
+    dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_LEFT, true);
+    ASSERT_TRUE(dmHID::Update(m_Context));
+    dmHID::SetMouseWheel(mouse, 1);
+    ASSERT_TRUE(dmHID::Update(m_Context));
+    ASSERT_FALSE(dmHID::Update(m_Context));
+
+    ASSERT_TRUE(dmHID::DeleteVirtualKeyboard(m_Context, keyboard));
+    keyboard = dmHID::NewVirtualKeyboard(m_Context, 0);
+    dmHID::SetKey(keyboard, dmHID::KEY_UP, true);
+    ASSERT_TRUE(dmHID::Update(m_Context));
+    ASSERT_TRUE(dmHID::DeleteVirtualKeyboard(m_Context, keyboard));
+    ASSERT_TRUE(dmHID::Update(m_Context));
+    ASSERT_TRUE(dmHID::DeleteVirtualMouse(m_Context, mouse));
+    ASSERT_TRUE(dmHID::Update(m_Context));
+    ASSERT_FALSE(dmHID::Update(m_Context));
+}
+
 TEST_F(HIDTest, Keyboard)
 {
     dmHID::Update(m_Context);

@@ -1071,6 +1071,8 @@ TEST_F(EngineTest, DatastorePreUpdateWhileStreamingBlocked)
 static void PreRunTextInput(dmEngine::HEngine engine, void* context)
 {
     (void) context;
+    dmHID::SetMousePosition(dmHID::GetMouse(engine->m_HidContext, 0), 10, 20);
+    dmHID::SetKey(dmHID::GetKeyboard(engine->m_HidContext, 0), dmHID::KEY_A, true);
     dmHID::AddKeyboardChar(engine->m_HidContext, 'A');
 }
 
@@ -1079,6 +1081,14 @@ static void SetExpectedInputText(dmEngine::HEngine engine, const char* text, siz
     lua_State* L = dmScript::GetLuaState(engine->m_ScriptContext);
     lua_pushlstring(L, text, size);
     lua_setglobal(L, "expected_input_text");
+}
+
+static void PreRunMappedTextInput(dmEngine::HEngine engine, void*)
+{
+    SetExpectedInputText(engine, "G", 1);
+    dmHID::SetMousePosition(dmHID::GetMouse(engine->m_HidContext, 0), 10, 20);
+    dmHID::SetKey(dmHID::GetKeyboard(engine->m_HidContext, 0), dmHID::KEY_G, true);
+    dmHID::AddKeyboardChar(engine->m_HidContext, 'G');
 }
 
 static void PreRunCountedTextInput(dmEngine::HEngine engine, void* context)
@@ -1120,9 +1130,16 @@ static int LaunchTextInput(FPreRun pre_run, void* context = 0)
  * We should add watchdog support that exists the application after N frames or similar.
  */
 
+// An unmapped key must deliver text without button state or pointer coordinates (#10531).
 TEST_F(EngineTest, TextInputActionFromHid)
 {
     ASSERT_EQ(0, LaunchTextInput(PreRunTextInput));
+}
+
+// A mapped key must deliver its press separately from text and mouse movement (#10531).
+TEST_F(EngineTest, TextInputActionFromMappedKey)
+{
+    ASSERT_EQ(0, LaunchTextInput(PreRunMappedTextInput));
 }
 
 // Both script types must preserve an embedded NUL and every byte of a full, unterminated native action.

@@ -701,7 +701,7 @@ namespace dmGraphics
         // Validation Layer Names, i.e "VK_LAYER_LUNARG_standard_validation"
         const char** validationLayers, uint16_t validationLayerCount,
         // Req. Validation Layer Extensions, i.e "VK_EXT_DEBUG_UTILS_EXTENSION_NAME"
-        const char** validationLayerExtensions, uint16_t validationLayerExtensionCount, SwapChainPresentSync* present_sync = 0);
+        const char** validationLayerExtensions, uint16_t validationLayerExtensionCount, SwapChainPresentSync* present_sync);
     void     DestroyInstance(VkInstance* vkInstance);
 
     // Implemented in graphics_vulkan.cpp
@@ -748,8 +748,7 @@ namespace dmGraphics
     void DestroyRenderTarget(VkDevice vk_device, VulkanRenderTarget::VulkanHandle* handle);
 
     // Get functions
-    uint32_t              GetPhysicalDeviceCount(VkInstance vkInstance);
-    void                  GetPhysicalDevices(VkInstance vkInstance, PhysicalDevice** deviceListOut, uint32_t deviceListSize, void* pNextFeature);
+    VkResult              GetPhysicalDevices(VkInstance vkInstance, dmArray<PhysicalDevice>& device_list, void* pNextFeatures);
     // Use the first compatible type without avoided properties. On unified memory devices
     // all compatible types may share those properties, so keep the first one as a fallback.
     bool                  GetMemoryTypeIndex(const VkPhysicalDeviceMemoryProperties& properties, uint32_t type_filter, VkMemoryPropertyFlags required_flags, uint32_t* memory_index_out, VkMemoryPropertyFlags avoided_flags = 0);
@@ -779,7 +778,7 @@ namespace dmGraphics
     // Implemented in graphics_vulkan_swap_chain.cpp
     //   wantedWidth and wantedHeight might be written to, we might not get the
     //   dimensions we wanted from Vulkan.
-    VkResult UpdateSwapChain(PhysicalDevice* physicalDevice, LogicalDevice* logicalDevice, uint32_t* wantedWidth, uint32_t* wantedHeight, bool wantVSync, SwapChainCapabilities& capabilities, SwapChain* swapChain, SwapChainPresentSync present_sync = PRESENT_SYNC_SEMAPHORE);
+    VkResult UpdateSwapChain(PhysicalDevice* physicalDevice, LogicalDevice* logicalDevice, uint32_t* wantedWidth, uint32_t* wantedHeight, bool wantVSync, SwapChainCapabilities& capabilities, SwapChain* swapChain, SwapChainPresentSync present_sync);
     void     DestroySwapChain(VkDevice vk_device, SwapChain* swapChain);
     VkExtent2D GetSwapChainExtent(const VkSurfaceCapabilitiesKHR& capabilities, uint32_t width, uint32_t height);
     bool       SwapChainSurfaceSettingsMatch(const VkSurfaceCapabilitiesKHR& a, const VkSurfaceCapabilitiesKHR& b);

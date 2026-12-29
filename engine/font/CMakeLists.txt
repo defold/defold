@@ -67,7 +67,7 @@ if(TARGET ddf)
 endif()
 
 file(GLOB FONT_SOURCES CONFIGURE_DEPENDS "${FONT_SRC_DIR}/*.cpp")
-list(FILTER FONT_SOURCES EXCLUDE REGEX "/fontgen(_null|_res_ttf)?\\.cpp$")
+list(FILTER FONT_SOURCES EXCLUDE REGEX "/fontgen(_[^/]*)?\\.cpp$")
 list(FILTER FONT_SOURCES EXCLUDE REGEX "/markup(_null)?\\.cpp$")
 list(FILTER FONT_SOURCES EXCLUDE REGEX "/text_layout_markup\\.cpp$")
 list(APPEND FONT_SOURCES
@@ -126,10 +126,12 @@ set_target_properties(font_skribidi PROPERTIES DEFOLD_SDK_HEADERS_TARGET font_sd
 
 defold_add_library(font_gen STATIC
   "${FONT_SRC_DIR}/fontgen.cpp"
+  "${FONT_SRC_DIR}/fontgen_ttf.cpp"
   "${FONT_SRC_DIR}/fontgen_res_ttf.cpp")
 target_include_directories(font_gen PUBLIC "${FONT_SRC_DIR}" "${FONT_RENDER_SRC_DIR}" "${FONT_ROOT}/../gamesys/src")
 target_compile_definitions(font_gen PRIVATE "DLIB_LOG_DOMAIN=\"FONT\"")
-defold_target_link_libraries(font_gen "${TARGET_PLATFORM}" SCOPE PUBLIC dlib extension font resource)
+# The consumer selects either font or font_skribidi for the face operations.
+defold_target_link_libraries(font_gen "${TARGET_PLATFORM}" SCOPE PUBLIC dlib extension resource)
 set_target_properties(font_gen PROPERTIES DEFOLD_SDK_HEADERS_TARGET font_sdk_headers)
 
 defold_add_library(font_gen_null STATIC "${FONT_SRC_DIR}/fontgen_null.cpp")
@@ -184,6 +186,7 @@ if(FONT_RENDERER_IS_DESKTOP)
 
   add_library(fontc_shared SHARED
     "${FONTC_SRC_DIR}/fontc.cpp"
+    "${FONT_SRC_DIR}/fontgen_ttf.cpp"
     "${FONT_GLYPH_VERTEX_SOURCE}"
     "${FONT_LAYOUT_VERTEX_SOURCE}"
     ${FONT_RICHTEXT_SOURCES})

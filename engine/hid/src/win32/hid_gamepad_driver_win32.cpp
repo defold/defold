@@ -150,23 +150,6 @@ namespace dmHID
         memset(packet.m_Buttons, 0, sizeof(packet.m_Buttons));
     }
 
-    enum WindowsAxes
-    {
-        AXES_PHYSICAL,
-        AXES_SHARED_Z,
-        AXES_SDL,
-        AXES_HID,
-        AXES_NORMALIZED,
-        AXES_INCOMPATIBLE,
-    };
-
-    struct WindowsMapping
-    {
-        WindowsAxes m_Axes;
-        bool        m_RecordedButtons;
-        bool        m_UnsupportedButton;
-    };
-
     static bool IsBinding(const char* value, const char* binding)
     {
         return value && dmStrCaseCmp(value, binding) == 0;
@@ -177,56 +160,149 @@ namespace dmHID
         return IsBinding(value, first) || IsBinding(value, second);
     }
 
-    // Read the source once when selecting a GUID row. Previous Bob builds
-    // normalized some rows without storing that decision in the asset.
-    static WindowsMapping ReadWindowsMapping(const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping)
+    static bool IsBindingPair(const char* a, const char* b, const char* first, const char* second)
     {
-        WindowsMapping result = {};
-        static const uint8_t xinput_guid[sizeof(GamepadGuid)] = { 'x', 'i', 'n', 'p', 'u', 't', 1 };
-        if (layout == GAMEPAD_LAYOUT_XINPUT ||
-            (layout == GAMEPAD_LAYOUT_UNSPECIFIED && memcmp(&guid, xinput_guid, sizeof(xinput_guid)) == 0))
+        return (IsBinding(a, first) && IsBinding(b, second)) || (IsBinding(a, second) && IsBinding(b, first));
+    }
+
+    // A skipped control or an axis binding says nothing about button order.
+    static bool MatchRecordedButton(const char* value, const char* first, const char* second, bool* found)
+    {
+        if (!value || (*value != 'b' && *value != 'B'))
         {
-            result.m_Axes = AXES_NORMALIZED;
-            return result;
+            return true;
         }
 
-        const char* controls = strchr(mapping + MAX_GAMEPAD_GUID_LENGTH + 1, ',');
+        *found = true;
+        return IsBinding(value, first, second);
+    }
+
+    static bool IsAxisBinding(const char* value)
+    {
+        return value && (*value == 'a' || *value == 'A');
+    }
+
+    enum RecordedAxis
+    {
+        RECORDED_AXIS_ABSENT,
+        RECORDED_AXIS_MATCH,
+        RECORDED_AXIS_CONFLICT,
+    };
+
+    struct RecordedBinding
+    {
+        const char* m_Value;
+        uint8_t     m_HalfAxis : 1;
+        uint8_t     m_Negate : 1;
+    };
+
+    static bool IsRecordedEndpoint(const RecordedBinding& binding)
+    {
+        return IsBinding(binding.m_Value, "a4", "a5") && !binding.m_Negate;
+    }
+
+    // Match Bob's recordedStickAxis. Digital bindings and a reassigned
+    // endpoint are neutral. Only surviving stick axes establish the order.
+    static RecordedAxis GetRecordedStickAxis(const RecordedBinding& negative, const RecordedBinding& positive, const char* axis, bool endpoints)
+    {
+        const bool has_negative = IsAxisBinding(negative.m_Value) && !(endpoints && IsRecordedEndpoint(negative));
+        const bool has_positive = IsAxisBinding(positive.m_Value) && !(endpoints && IsRecordedEndpoint(positive));
+        if (!has_negative && !has_positive)
+        {
+            return RECORDED_AXIS_ABSENT;
+        }
+
+        if ((has_negative && !IsBinding(negative.m_Value, axis)) || (has_positive && !IsBinding(positive.m_Value, axis)))
+        {
+            return RECORDED_AXIS_CONFLICT;
+        }
+
+        return RECORDED_AXIS_MATCH;
+    }
+
+    // Old Bob wrote SCALE for signed triggers too. A stick half starts
+    // at zero, unlike a full trigger whose released value is -1.
+    static uint32_t RecordedTriggerMask(const RecordedBinding& binding)
+    {
+        const char* value = binding.m_Value;
+        if (!binding.m_HalfAxis || (!IsBinding(value, "a0", "a1") && !IsBinding(value, "a2", "a3")))
+        {
+            return 0;
+        }
+
+        return 1U << (value[1] - '0');
+    }
+
+    // Current Bob assets already name the packet. Only the three earlier
+    // formats need to recover it from the SDL row at connection time.
+    static GamepadMappingLayout GetPacketLayout(const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, bool xinput, uint32_t* half_axes)
+    {
+        *half_axes = 0;
+        if (layout != GAMEPAD_LAYOUT_UNSPECIFIED && layout != GAMEPAD_LAYOUT_PHYSICAL && layout != GAMEPAD_LAYOUT_HID)
+        {
+            return layout;
+        }
+
+        bool hid_identity = false;
+        if (layout == GAMEPAD_LAYOUT_UNSPECIFIED)
+        {
+            // Previous Bob normalized only the generic XInput gamepad.
+            const uint8_t subtype = ((const uint8_t*)&guid)[6];
+            const uint8_t xinput_guid[sizeof(GamepadGuid)] = { 'x', 'i', 'n', 'p', 'u', 't', subtype };
+            const bool xinput_guid_match = memcmp(&guid, xinput_guid, sizeof(xinput_guid)) == 0;
+            if (xinput_guid_match && subtype == 1)
+            {
+                return GAMEPAD_LAYOUT_XINPUT;
+            }
+
+            hid_identity = xinput_guid_match || (xinput && guid.m_DriverSignature == 'r');
+        }
+
+        const char* name = mapping ? strchr(mapping, ',') : 0;
+        const char* controls = name ? strchr(name + 1, ',') : 0;
         if (!controls)
         {
-            return result;
+            return hid_identity ? GAMEPAD_LAYOUT_XINPUT_HID : GAMEPAD_LAYOUT_DEVICE;
         }
 
         enum Field
         {
             A, B, LX, LY, RX, RY, LT, RT, BACK, START, LEFT_SHOULDER, RIGHT_SHOULDER,
-            X, Y, LEFT_STICK, RIGHT_STICK, UP, DOWN, LEFT, RIGHT, COUNT
+            X, Y, LEFT_STICK, RIGHT_STICK, UP, DOWN, LEFT, RIGHT, COUNT,
+            LX_POSITIVE = COUNT, LY_POSITIVE, RX_POSITIVE, RY_POSITIVE, VALUE_COUNT
         };
         static const char* names[] = { "a", "b", "leftx", "lefty", "rightx", "righty", "lefttrigger", "righttrigger",
                                        "back", "start", "leftshoulder", "rightshoulder", "x", "y", "leftstick", "rightstick",
                                        "dpup", "dpdown", "dpleft", "dpright" };
         DM_STATIC_ASSERT(DM_ARRAY_SIZE(names) == COUNT, win32_mapping_fields);
-        // Old Bob checked these six sources before normalizing a Microsoft row.
+        DM_STATIC_ASSERT(LY == LX + 1 && RX == LX + 2 && RY == LX + 3 &&
+                         RY_POSITIVE == LX_POSITIVE + 3, win32_mapping_stick_fields);
+        // Old Bob checked these six raw sources before resolving overrides
+        // and normalizing a Microsoft row. Preserve that separate format check.
         static const char* original[] = { "b0", "b1", "a0", "a1", "a3", "a4" };
         DM_STATIC_ASSERT(DM_ARRAY_SIZE(original) == RY + 1, win32_original_fields);
         uint32_t original_fields = 0;
+        bool conflicting_y_axis = false;
         bool stick_on_axis2 = false;
         bool stick_on_axis4 = false;
+        bool centered_on_axis4 = false;
         bool stick_on_axis5 = false;
-        const char* values[COUNT] = {};
-        bool half[COUNT] = {};
+        bool centered_on_axis5 = false;
+        bool needs_axis_layout = false;
+        bool only_right_stick = true;
+        bool needs_button_layout = false;
+        bool unsupported_button = false;
+        RecordedBinding bindings[VALUE_COUNT] = {};
         char* source = strdup(controls + 1);
         char* cursor = 0;
         for (char* field = dmStrTok(source, ",", &cursor); field; field = dmStrTok(0, ",", &cursor))
         {
-            char* value = strchr(field, ':');
+            char* value = ParseGamepadMappingField(field);
             if (!value)
             {
                 continue;
             }
 
-            *value++ = 0;
-            dmStrTrim(field, strlen(field) + 1, field);
-            dmStrTrim(value, strlen(value) + 1, value);
             const bool directional = *field == '+' || *field == '-';
             for (unsigned i = 0; i < COUNT; ++i)
             {
@@ -235,83 +311,216 @@ namespace dmHID
                     continue;
                 }
 
-                half[i] = *value == '+' || *value == '-';
-                value += half[i];
+                const char sign = (*value == '+' || *value == '-') ? *value++ : 0;
                 // An inverted axis was not an exact match for old Bob.
                 if (i < DM_ARRAY_SIZE(original) && !directional && IsBinding(value, original[i]))
                 {
                     original_fields |= 1U << i;
                 }
 
-                // Inversion and direction are already in the compiled modifiers.
-                size_t length = strlen(value);
-                if (length && value[length - 1] == '~')
+                const size_t length = strlen(value);
+                const bool inverted = length && value[length - 1] == '~';
+                if (inverted)
                 {
                     value[length - 1] = 0;
                 }
 
-                values[i] = value;
+                RecordedBinding binding = {};
+                binding.m_Value = value;
+                binding.m_HalfAxis = sign != 0;
+                binding.m_Negate = (sign == '-') != inverted;
+
+                // Resolve each logical direction before inspecting its source.
+                // Full axes expand first, then later fields replace one destination.
                 if (i >= LX && i <= RY)
                 {
-                    stick_on_axis2 |= IsBinding(value, "a2");
-                    stick_on_axis4 |= IsBinding(value, "a4");
-                    stick_on_axis5 |= IsBinding(value, "a5");
+                    // Pre-marker Bob selected compact destinations after
+                    // inversion. Tagged recordings retain the source half.
+                    const char compact = sign && layout == GAMEPAD_LAYOUT_UNSPECIFIED ? (binding.m_Negate ? '-' : '+') : sign;
+                    const char direction = directional ? *field : compact;
+                    if (direction != '-')
+                    {
+                        bindings[LX_POSITIVE + i - LX] = binding;
+                    }
+
+                    if (direction == '+')
+                    {
+                        break;
+                    }
+
+                    if (!direction)
+                    {
+                        binding.m_Negate = !binding.m_Negate;
+                    }
                 }
 
-                if ((*value == 'b' || *value == 'B') && strtoul(value + 1, 0, 10) >= DM_ARRAY_SIZE(XINPUT_BUTTON_MAP))
-                {
-                    // Several SDL rows reserve a slot for Guide between Start and the stick clicks.
-                    result.m_UnsupportedButton = true;
-                }
-
+                bindings[i] = binding;
                 break;
             }
         }
 
-        // Old gdc recordings predate defold:hid. A single reassigned button
-        // does not change the order of the rest of the packet.
-        const bool menu = IsBinding(values[BACK], "b4", "b5") && IsBinding(values[START], "b4", "b5");
-        const bool shoulders = IsBinding(values[LEFT_SHOULDER], "b8", "b9") && IsBinding(values[RIGHT_SHOULDER], "b8", "b9");
-        result.m_RecordedButtons = layout == GAMEPAD_LAYOUT_HID || menu || shoulders;
-        // gdc can skip individual controls. Test the axes that are actually present.
-        const bool shared_z = (half[LT] || half[RT]) &&
-                              (!values[LT] || (half[LT] && IsBinding(values[LT], "a2"))) &&
-                              (!values[RT] || (half[RT] && IsBinding(values[RT], "a2")));
-        const bool left = IsBinding(values[LT], "a2") && !half[LT];
-        const bool right = IsBinding(values[RT], "a5") && !half[RT];
-        if (layout == GAMEPAD_LAYOUT_UNSPECIFIED && guid.m_Vendor == 0x045e && original_fields == (1U << DM_ARRAY_SIZE(original)) - 1)
+        if (layout == GAMEPAD_LAYOUT_UNSPECIFIED)
         {
-            result.m_Axes = AXES_NORMALIZED;
+            // Old Bob replaced every binding of a recognized Microsoft row
+            // with its fixed XInput source, including both unsigned triggers.
+            if (guid.m_Vendor == 0x045e && original_fields == (1U << DM_ARRAY_SIZE(original)) - 1)
+            {
+                free(source);
+                return GAMEPAD_LAYOUT_XINPUT;
+            }
+
+            *half_axes = RecordedTriggerMask(bindings[LT]) | RecordedTriggerMask(bindings[RT]);
+            if (hid_identity)
+            {
+                free(source);
+                return GAMEPAD_LAYOUT_XINPUT_HID;
+            }
+        }
+
+        // A discarded binding must not veto an otherwise usable packet.
+        for (unsigned index = 0; index < VALUE_COUNT; ++index)
+        {
+            const unsigned i = index >= LX_POSITIVE ? LX + index - LX_POSITIVE : index;
+            const char* value = bindings[index].m_Value;
+            if (!value)
+            {
+                continue;
+            }
+
+            // The two packet layouts agree on axes 0 and 1, even for signed or inverted bindings.
+            if (IsAxisBinding(value) && !IsBinding(value, "a0", "a1"))
+            {
+                needs_axis_layout = true;
+                // A whole trigger on a4 is compatible with a recording
+                // that skipped right X, even when LT and RT traded actions.
+                const bool trigger_on_axis4 = (i == LT || i == RT) && !bindings[index].m_HalfAxis && IsBinding(value, "a4");
+                conflicting_y_axis |= IsBinding(value, "a2", "a4") && !trigger_on_axis4;
+                only_right_stick &= (i == RX || i == RY) && IsBinding(value, "a2", "a3");
+            }
+
+            if (i >= LX && i <= RY)
+            {
+                stick_on_axis2 |= IsBinding(value, "a2");
+                if (IsBinding(value, "a4"))
+                {
+                    stick_on_axis4 = true;
+                    // GDC could bind LT to a single direction. Only a
+                    // six-axis HID recording can use this interpretation.
+                    centered_on_axis4 |= bindings[index].m_Negate;
+                }
+
+                stick_on_axis5 |= IsBinding(value, "a5");
+                centered_on_axis5 |= IsBinding(value, "a5") && bindings[index].m_Negate;
+            }
+
+            if (*value == 'b' || *value == 'B')
+            {
+                const unsigned long button = strtoul(value + 1, 0, 10);
+                if (button >= DM_ARRAY_SIZE(XINPUT_BUTTON_MAP))
+                {
+                    // Several SDL rows reserve a slot for Guide between Start and the stick clicks.
+                    unsupported_button = true;
+                }
+                else
+                {
+                    needs_button_layout |= XINPUT_BUTTON_MAP[button] != button;
+                }
+            }
+        }
+
+        // One remapped SDL pair can look like HID. All supplied button groups must agree.
+        bool found = false;
+        const bool recorded_buttons = MatchRecordedButton(bindings[BACK].m_Value, "b4", "b5", &found) &&
+                                      MatchRecordedButton(bindings[START].m_Value, "b4", "b5", &found) &&
+                                      MatchRecordedButton(bindings[LEFT_STICK].m_Value, "b6", "b7", &found) &&
+                                      MatchRecordedButton(bindings[RIGHT_STICK].m_Value, "b6", "b7", &found) &&
+                                      MatchRecordedButton(bindings[LEFT_SHOULDER].m_Value, "b8", "b9", &found) &&
+                                      MatchRecordedButton(bindings[RIGHT_SHOULDER].m_Value, "b8", "b9", &found) && found;
+
+        // A physical fallback still needs a complete pair to identify its button order.
+        const bool menu = IsBindingPair(bindings[BACK].m_Value, bindings[START].m_Value, "b4", "b5");
+        const bool clicks = IsBindingPair(bindings[LEFT_STICK].m_Value, bindings[RIGHT_STICK].m_Value, "b6", "b7");
+        const bool shoulders = IsBindingPair(bindings[LEFT_SHOULDER].m_Value, bindings[RIGHT_SHOULDER].m_Value, "b8", "b9");
+        const bool recorded_pairs = (menu && clicks) || (menu && shoulders) || (clicks && shoulders);
+        // gdc can skip individual controls. Test the axes that are actually present.
+        const bool shared_z = (bindings[LT].m_HalfAxis || bindings[RT].m_HalfAxis) &&
+                              (!bindings[LT].m_Value || (bindings[LT].m_HalfAxis && IsBinding(bindings[LT].m_Value, "a2"))) &&
+                              (!bindings[RT].m_Value || (bindings[RT].m_HalfAxis && IsBinding(bindings[RT].m_Value, "a2")));
+        const bool right = IsBinding(bindings[RT].m_Value, "a5") && !bindings[RT].m_HalfAxis;
+        // Triggers can trade actions or be skipped. A lone a5 fits both
+        // layouts, while a lone a4 could be a physical DirectInput stick.
+        const bool full_axes = !bindings[LT].m_HalfAxis && !bindings[RT].m_HalfAxis;
+        const char* single_trigger = bindings[LT].m_Value && bindings[RT].m_Value ? 0 : (bindings[LT].m_Value ? bindings[LT].m_Value : bindings[RT].m_Value);
+        // Old recordings can omit one stick axis or exchange a trigger
+        // with a stick direction. Require a whole sixth axis and evidence
+        // of HID stick order before converting a five-axis packet.
+        const bool sixth_axis = right || (!bindings[LT].m_HalfAxis && IsBinding(bindings[LT].m_Value, "a5"));
+        const RecordedAxis hid_x = GetRecordedStickAxis(bindings[RX], bindings[RX_POSITIVE], "a2", sixth_axis);
+        const RecordedAxis hid_y = GetRecordedStickAxis(bindings[RY], bindings[RY_POSITIVE], "a3", sixth_axis);
+        const bool recorded_x = hid_x == RECORDED_AXIS_MATCH && hid_y != RECORDED_AXIS_CONFLICT;
+        const bool recorded_y = hid_x == RECORDED_AXIS_ABSENT && hid_y == RECORDED_AXIS_MATCH && !conflicting_y_axis;
+        const bool trigger_on_z = IsBinding(bindings[LT].m_Value, "a2") || IsBinding(bindings[RT].m_Value, "a2");
+        const bool sdl_triggers = full_axes && (IsBinding(single_trigger, "a2", "a5") || IsBindingPair(bindings[LT].m_Value, bindings[RT].m_Value, "a2", "a5"));
+
+        // gdc marks both drivers as HID. For a hardware fallback the marker alone
+        // cannot establish the order of buttons that move between packet layouts.
+        // A complete right stick on axes 2 and 3 identifies the HID layout even
+        // when an old recording swaps the axes. Axis 3 alone is ambiguous.
+        const bool swapped = GetRecordedStickAxis(bindings[RX], bindings[RX_POSITIVE], "a3", false) == RECORDED_AXIS_MATCH &&
+                             GetRecordedStickAxis(bindings[RY], bindings[RY_POSITIVE], "a2", false) == RECORDED_AXIS_MATCH;
+        const bool right_stick = only_right_stick && (swapped || (hid_x == RECORDED_AXIS_MATCH && hid_y == RECORDED_AXIS_MATCH));
+        const bool compatible = (!needs_axis_layout || right_stick) &&
+                                (!needs_button_layout || (recorded_buttons && (menu || clicks || shoulders)));
+        GamepadMappingLayout result = compatible ? GAMEPAD_LAYOUT_DEVICE_FALLBACK : GAMEPAD_LAYOUT_DEVICE;
+        if (xinput && unsupported_button)
+        {
+            result = GAMEPAD_LAYOUT_DIRECTINPUT;
         }
         else if (shared_z || (layout == GAMEPAD_LAYOUT_HID && stick_on_axis4))
         {
             // The fifth axis is a stick on DirectInput and a trigger on XInput.
-            result.m_Axes = AXES_SHARED_Z;
+            result = GAMEPAD_LAYOUT_SHARED_Z;
         }
         else if (layout == GAMEPAD_LAYOUT_HID)
         {
-            if (IsBinding(values[LT], "a4", "a5") || IsBinding(values[RT], "a4", "a5") || stick_on_axis2)
+            if (IsBinding(bindings[LT].m_Value, "a4", "a5") || IsBinding(bindings[RT].m_Value, "a4", "a5") || stick_on_axis2)
             {
-                result.m_Axes = AXES_HID;
+                result = GAMEPAD_LAYOUT_XINPUT_HID;
             }
         }
-        else if (IsBinding(values[LT], "a4") && (!values[RT] || right) && !stick_on_axis4 && !stick_on_axis5)
+        else if (IsBinding(bindings[LT].m_Value, "a4") && (!bindings[RT].m_Value || right) && !stick_on_axis4 && !stick_on_axis5)
         {
-            result.m_Axes = AXES_HID;
+            // A lone a4 is also a valid physical fifth axis. Without a
+            // sixth axis keep the original DirectInput indices.
+            result = right ? GAMEPAD_LAYOUT_XINPUT_HID : GAMEPAD_LAYOUT_DEVICE;
         }
-        else if ((left || right) && (!values[LT] || left) && (!values[RT] || right) && !stick_on_axis2 && !stick_on_axis5)
+        else if (layout == GAMEPAD_LAYOUT_UNSPECIFIED && !unsupported_button && !centered_on_axis4 && !centered_on_axis5 &&
+                 sixth_axis && !trigger_on_z && (recorded_x || recorded_y || swapped))
         {
-            // SDL puts LT before the right stick. A trigger-only row has no stick entries to inspect.
-            result.m_Axes = AXES_SDL;
+            result = GAMEPAD_LAYOUT_XINPUT_HID_EXACT;
         }
-        else if (!result.m_RecordedButtons && guid.m_DriverSignature != 'r' && (stick_on_axis4 || stick_on_axis5 || values[LT] || values[RT]))
+        else if (sdl_triggers && !stick_on_axis2 && !stick_on_axis5)
+        {
+            result = recorded_buttons ? GAMEPAD_LAYOUT_SDL_HID : GAMEPAD_LAYOUT_SDL;
+        }
+        else if (!recorded_pairs && guid.m_DriverSignature != 'r' && (stick_on_axis4 || stick_on_axis5 || bindings[LT].m_Value || bindings[RT].m_Value))
         {
             // Other physical layouts can bind both triggers to one unsigned axis,
             // or put a trigger on the same axis as a stick.
-            result.m_Axes = AXES_INCOMPATIBLE;
+            result = GAMEPAD_LAYOUT_DIRECTINPUT;
         }
 
         free(source);
+
+        // Before driver markers, GLFW used the compiled indices on an
+        // exact match. An unavailable button is harmless. A centered stick
+        // on an endpoint trigger, however, would be held at rest.
+        if (xinput && layout == GAMEPAD_LAYOUT_UNSPECIFIED && !stick_on_axis4 && !stick_on_axis5 &&
+            (result == GAMEPAD_LAYOUT_DIRECTINPUT || result == GAMEPAD_LAYOUT_SHARED_Z))
+        {
+            return GAMEPAD_LAYOUT_DEVICE;
+        }
+
         return result;
     }
 
@@ -338,49 +547,55 @@ namespace dmHID
         packet->m_Axis[2] = left_trigger;
     }
 
-    static void MapSdlPacket(GamepadPacket* packet)
+    // Axis and button order are independent for recordings with SDL axes and HID buttons.
+    template <GamepadPacketTransform MapAxes, GamepadPacketTransform MapButtons>
+    static void MapPacket(GamepadPacket* packet)
     {
-        MapSdlAxes(packet);
-        MapXInputButtons(packet);
+        MapAxes(packet);
+        MapButtons(packet);
     }
 
-    static bool ResolveXInputMapping(const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, GamepadMapping* result)
+    static bool ResolveXInputMapping(const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, bool fallback, GamepadMapping* result)
     {
-        WindowsMapping source = ReadWindowsMapping(guid, layout, mapping);
-        if (source.m_UnsupportedButton)
+        uint32_t half_axes;
+        const GamepadMappingLayout packet = GetPacketLayout(guid, layout, mapping, true, &half_axes);
+        if (packet == GAMEPAD_LAYOUT_DIRECTINPUT || packet == GAMEPAD_LAYOUT_SHARED_Z ||
+            (fallback && (packet == GAMEPAD_LAYOUT_DEVICE || packet == GAMEPAD_LAYOUT_XINPUT_HID_EXACT)))
         {
             return false;
         }
 
-        if (source.m_Axes == AXES_NORMALIZED)
+        result->m_HalfAxisMask = half_axes;
+        result->m_StickLayout = GAMEPAD_STICKS_MAPPED;
+        if (packet == GAMEPAD_LAYOUT_XINPUT)
         {
             result->m_Transform = MapXInputButtons;
         }
-        else if (source.m_Axes == AXES_SHARED_Z || source.m_Axes == AXES_INCOMPATIBLE)
+        else if (packet == GAMEPAD_LAYOUT_SDL || packet == GAMEPAD_LAYOUT_SDL_HID)
         {
-            // A recording of a shared Z axis cannot represent two simultaneous triggers.
-            return false;
-        }
-        else if (source.m_Axes == AXES_SDL)
-        {
-            result->m_Transform = source.m_RecordedButtons ? MapSdlAxes : MapSdlPacket;
+            result->m_Transform = packet == GAMEPAD_LAYOUT_SDL_HID ? MapSdlAxes : MapPacket<MapSdlAxes, MapXInputButtons>;
+            result->m_StickLayout = GAMEPAD_STICKS_SDL;
         }
 
         return true;
     }
 
-    static void CenterDirectInputZ(GamepadPacket* packet)
+    static void CenterDirectInputAxes(GamepadPacket* packet)
     {
-        // Both integer midpoints of the signed 16-bit range mean released.
-        if (dmMath::Abs(packet->m_Axis[2]) <= 1.0f / 65535.0f)
+        // Both integer midpoints of a signed 16-bit axis represent rest.
+        // A physical split trigger can use any axis, including Ry.
+        for (unsigned i = 0; i < DM_ARRAY_SIZE(packet->m_Axis); ++i)
         {
-            packet->m_Axis[2] = 0.0f;
+            if (dmMath::Abs(packet->m_Axis[i]) <= 1.0f / 65535.0f)
+            {
+                packet->m_Axis[i] = 0.0f;
+            }
         }
     }
 
     static void SplitDirectInputTriggers(GamepadPacket* packet)
     {
-        CenterDirectInputZ(packet);
+        CenterDirectInputAxes(packet);
         const float z = packet->m_Axis[2];
         packet->m_Axis[2] = z > 0.0f ? 2.0f * z - 1.0f : -1.0f;
         packet->m_Axis[5] = z < 0.0f ? -2.0f * z - 1.0f : -1.0f;
@@ -395,12 +610,12 @@ namespace dmHID
         packet->m_Axis[GAMEPAD_MAPPED_AXIS_LEFT_TRIGGER] = left_trigger;
     }
 
-    static void MapDirectInputRecording(GamepadPacket* packet)
+    static void MapHidButtons(GamepadPacket* packet)
     {
-        MapDirectInputAxes(packet);
-        // Reverse the XInput button permutation for a six-axis HID recording.
+        // Only the ten buttons belong to the emulated HID packet. The
+        // physical packet may have appended POV directions after them.
         const uint32_t buttons = packet->m_Buttons[0];
-        packet->m_Buttons[0] &= ~((1U << DM_ARRAY_SIZE(XINPUT_BUTTON_MAP)) - 1);
+        memset(packet->m_Buttons, 0, sizeof(packet->m_Buttons));
         for (unsigned i = 0; i < DM_ARRAY_SIZE(XINPUT_BUTTON_MAP); ++i)
         {
             if (buttons & (1U << i))
@@ -410,26 +625,45 @@ namespace dmHID
         }
     }
 
-    static bool ResolveCombinedTriggerMapping(const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, GamepadMapping* result)
+    template <bool five_axes, bool physical_buttons>
+    static bool ResolveDirectInputMapping(const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, bool, GamepadMapping* result)
     {
-        WindowsMapping source = ReadWindowsMapping(guid, layout, mapping);
-        if (source.m_Axes == AXES_NORMALIZED)
+        const GamepadMappingLayout packet = GetPacketLayout(guid, layout, mapping, false, &result->m_HalfAxisMask);
+        // DirectInput always matches the hardware GUID. Both HID layouts
+        // use the same conversion, including those recovered from old rows.
+        const bool hid = packet == GAMEPAD_LAYOUT_XINPUT_HID || packet == GAMEPAD_LAYOUT_XINPUT_HID_EXACT;
+        result->m_UsePhysicalButtons = physical_buttons && (packet == GAMEPAD_LAYOUT_XINPUT || layout == GAMEPAD_LAYOUT_XINPUT_HID ||
+                                                            layout == GAMEPAD_LAYOUT_XINPUT_HID_EXACT || layout == GAMEPAD_LAYOUT_SDL_HID);
+        // Exact device mappings can split a stick between two actions. Both
+        // DirectInput midpoint samples must stay neutral on either half.
+        if (packet == GAMEPAD_LAYOUT_DIRECTINPUT || packet == GAMEPAD_LAYOUT_SHARED_Z || packet == GAMEPAD_LAYOUT_DEVICE)
+        {
+            result->m_Transform = CenterDirectInputAxes;
+        }
+
+        if (!five_axes)
+        {
+            return true;
+        }
+
+        if (packet == GAMEPAD_LAYOUT_XINPUT)
         {
             result->m_Transform = MapDirectInputAxes;
+            result->m_StickLayout = GAMEPAD_STICKS_MAPPED;
         }
-        else if (source.m_Axes == AXES_HID)
+        else if (hid)
         {
-            result->m_Transform = MapDirectInputRecording;
+            result->m_Transform = MapPacket<MapDirectInputAxes, MapHidButtons>;
+            result->m_StickLayout = GAMEPAD_STICKS_MAPPED;
         }
-        else if (source.m_Axes == AXES_SHARED_Z)
+        else if (packet == GAMEPAD_LAYOUT_SHARED_Z)
         {
-            result->m_Transform = CenterDirectInputZ;
-            // Previous Bob used full-range scaling for both signed halves.
-            result->m_HalfAxisMask = 1U << 2;
+            result->m_StickLayout = GAMEPAD_STICKS_SDL;
         }
-        else if (source.m_Axes == AXES_SDL)
+        else if (packet == GAMEPAD_LAYOUT_SDL || packet == GAMEPAD_LAYOUT_SDL_HID)
         {
-            result->m_Transform = SplitDirectInputTriggers;
+            result->m_Transform = packet == GAMEPAD_LAYOUT_SDL_HID ? MapPacket<SplitDirectInputTriggers, MapHidButtons> : SplitDirectInputTriggers;
+            result->m_StickLayout = GAMEPAD_STICKS_SDL;
         }
 
         return true;
@@ -456,10 +690,22 @@ namespace dmHID
         device->m_IsXInput = sample && sample->m_IsXInput;
         device->m_HasAutomaticIdentity = false;
         device->m_Gamepad->m_GetFallbackGuid = device->m_IsXInput ? GetXInputFallbackGuid : 0;
-        device->m_Gamepad->m_ResolveMapping = device->m_IsXInput ? ResolveXInputMapping : 0;
-        if (sample && sample->m_HasCombinedTriggerAxis)
+        // A ten-button XUSB device appends POV directions at 10 and 11. Only
+        // use the original Xbox layout if the device has twelve real buttons.
+        const bool physical_buttons = sample && sample->m_PhysicalButtonCount >= 12;
+        if (device->m_IsXInput)
         {
-            device->m_Gamepad->m_ResolveMapping = ResolveCombinedTriggerMapping;
+            device->m_Gamepad->m_ResolveMapping = ResolveXInputMapping;
+        }
+        else if (sample && sample->m_AxisMask == 0x1f)
+        {
+            // X, Y, Z, Rx and Ry describe the available axes. Only the
+            // mapping can say whether Z represents a pair of triggers.
+            device->m_Gamepad->m_ResolveMapping = physical_buttons ? ResolveDirectInputMapping<true, true> : ResolveDirectInputMapping<true, false>;
+        }
+        else
+        {
+            device->m_Gamepad->m_ResolveMapping = physical_buttons ? ResolveDirectInputMapping<false, true> : ResolveDirectInputMapping<false, false>;
         }
 
         device->m_Gamepad->m_LayoutLegacy = true;

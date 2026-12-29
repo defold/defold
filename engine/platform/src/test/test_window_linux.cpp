@@ -421,8 +421,10 @@ static void OnX11Resize(void* data, uint32_t width, uint32_t height)
     events->m_Height = height;
     if (events->m_DeleteOnResize)
     {
+        int fd = ConnectionNumber((*events->m_DeleteOnResize)->m_Display);
         dmPlatform::DeleteWindow(*events->m_DeleteOnResize);
         *events->m_DeleteOnResize = 0;
+        EXPECT_NE(-1, fcntl(fd, F_GETFD));
     }
 }
 
@@ -771,7 +773,24 @@ TEST(LinuxWindow, X11CloseDuringCoalescedResize)
         dmPlatform::CloseWindow(w);
     }
 
-    dmPlatform::DeleteWindow(w);
+    // Hiding before the next poll can make a synchronous resize service earlier requests too.
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, replacement));
+    const int fd = ConnectionNumber(w->m_Display);
+    XSetWindowAttributes attributes = {};
+    attributes.override_redirect = True;
+    XChangeWindowAttributes(w->m_Display, w->m_Xid, CWOverrideRedirect, &attributes);
+    dmPlatform::ShowWindow(w);
+    XSync(w->m_Display, False);
+    dmPlatform::PollEvents(w);
+    dmPlatform::SetWindowSize(w, 481, 311);
+    dmPlatform::SetWindowSize(w, 481, 311);
+    dmPlatform::HideWindow(w);
+    ASSERT_EQ(0u, replacement_events.m_Count);
+    replacement_events.m_DeleteOnResize = &w;
+    dmPlatform::SetWindowSize(w, 490, 320);
+    EXPECT_EQ(1u, replacement_events.m_Count);
+    EXPECT_FALSE(w);
+    EXPECT_EQ(-1, fcntl(fd, F_GETFD));
 }
 
 static Window RedirectX11WindowResizes(Display* manager, HWindow w)
@@ -959,10 +978,10 @@ TEST(LinuxWindow, X11ConstrainedResize)
     dmPlatform::SetWindowSize(w, 465, 310);
     XSync(w->m_Display, False);
     const int requested_widths[] = { 475, 478, 465 };
-    for (int width : requested_widths)
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(requested_widths); ++i)
     {
         ASSERT_TRUE(XCheckTypedWindowEvent(manager, parent, ConfigureRequest, &request));
-        EXPECT_EQ(width, request.xconfigurerequest.width);
+        EXPECT_EQ(requested_widths[i], request.xconfigurerequest.width);
     }
 
     XResizeWindow(manager, w->m_Xid, 478, 315);
@@ -1641,7 +1660,7 @@ extern "C" int __wrap_clock_gettime(clockid_t clock, struct timespec* time)
     return result;
 }
 
-static void SendFileDrag(Display* display, Window source, Window target, const char* message, long flags = 0, long value = 0)
+static void SendFileDrag(Display* display, Window source, Window target, const char* message, long flags, long value)
 {
     XEvent event = {};
     event.xclient.type = ClientMessage;
@@ -1696,8 +1715,8 @@ TEST(LinuxWindow, X11FileDrop)
 
     XEvent reply;
     SendFileDrag(d, source, w->m_Xid, "XdndEnter", 5L << 24, XA_STRING);
-    SendFileDrag(d, source, w->m_Xid, "XdndPosition");
-    SendFileDrag(d, source, w->m_Xid, "XdndDrop");
+    SendFileDrag(d, source, w->m_Xid, "XdndPosition", 0, 0);
+    SendFileDrag(d, source, w->m_Xid, "XdndDrop", 0, 0);
     PollFileDrag(w, d);
     ASSERT_TRUE(XCheckTypedWindowEvent(d, source, ClientMessage, &reply));
     EXPECT_EQ(status, reply.xclient.message_type);
@@ -1707,9 +1726,9 @@ TEST(LinuxWindow, X11FileDrop)
     EXPECT_EQ(0L, reply.xclient.data.l[1]);
 
     SendFileDrag(d, source, w->m_Xid, "XdndEnter", 5L << 24, uri);
-    SendFileDrag(d, source, w->m_Xid, "XdndPosition");
-    SendFileDrag(d, source, w->m_Xid, "XdndLeave");
-    SendFileDrag(d, source, w->m_Xid, "XdndPosition");
+    SendFileDrag(d, source, w->m_Xid, "XdndPosition", 0, 0);
+    SendFileDrag(d, source, w->m_Xid, "XdndLeave", 0, 0);
+    SendFileDrag(d, source, w->m_Xid, "XdndPosition", 0, 0);
     PollFileDrag(w, d);
     ASSERT_TRUE(XCheckTypedWindowEvent(d, source, ClientMessage, &reply));
     EXPECT_EQ(status, reply.xclient.message_type);
@@ -1719,9 +1738,9 @@ TEST(LinuxWindow, X11FileDrop)
     Atom offers[] = { XA_STRING, XA_ATOM, XA_INTEGER, uri };
     XChangeProperty(d, source, XInternAtom(d, "XdndTypeList", False), XA_ATOM, 32, PropModeReplace, (unsigned char*)offers, 4);
     XSetSelectionOwner(d, selection, source, CurrentTime);
-    SendFileDrag(d, source, w->m_Xid, "XdndEnter", (5L << 24) | 1);
-    SendFileDrag(d, source, w->m_Xid, "XdndPosition");
-    SendFileDrag(d, source, w->m_Xid, "XdndDrop");
+    SendFileDrag(d, source, w->m_Xid, "XdndEnter", (5L << 24) | 1, 0);
+    SendFileDrag(d, source, w->m_Xid, "XdndPosition", 0, 0);
+    SendFileDrag(d, source, w->m_Xid, "XdndDrop", 0, 0);
     PollFileDrag(w, d);
     ASSERT_TRUE(XCheckTypedWindowEvent(d, source, ClientMessage, &reply));
     EXPECT_EQ(status, reply.xclient.message_type);
@@ -1753,7 +1772,7 @@ TEST(LinuxWindow, X11FileDrop)
 
     // The source can disappear while the game has its drag messages queued.
     SendFileDrag(d, source, w->m_Xid, "XdndEnter", 5L << 24, uri);
-    SendFileDrag(d, source, w->m_Xid, "XdndPosition");
+    SendFileDrag(d, source, w->m_Xid, "XdndPosition", 0, 0);
     XDestroyWindow(d, source);
     PollFileDrag(w, d);
     XCloseDisplay(d);
@@ -1849,6 +1868,14 @@ TEST(LinuxWindow, X11ClipboardSurvivesCloseAndReopen)
     const char text[] = "Defold clipboard";
     dmPlatform::SetClipboardText(w, text, sizeof(text) - 1);
     WindowClose(w);
+
+    // A cancelled paste must leave the clipboard owner available for the next client.
+    Window cancelled = XCreateSimpleWindow(client, DefaultRootWindow(client), 0, 0, 1, 1, 0, 0, 0);
+    XConvertSelection(client, clipboard, utf8, utf8, cancelled, CurrentTime);
+    XDestroyWindow(client, cancelled);
+    XSync(client, False);
+    WindowPollEvents(w);
+    XSync(w->m_Display, False);
 
     for (int reopen = 0; reopen <= 1; ++reopen)
     {
@@ -2051,9 +2078,9 @@ TEST(LinuxWindow, X11PhysicalKeymapChanges)
 
     const KeyCode alt_keys[] = { other, level5, mode_switch };
     const int right_alt = dmPlatform::LinuxKeyCode(KEY_RIGHTALT);
-    for (KeyCode code : alt_keys)
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(alt_keys); ++i)
     {
-        key.xkey.keycode = code;
+        key.xkey.keycode = alt_keys[i];
         key.type = KeyPress;
         XPutBackEvent(display, &key);
         dmPlatform::PollEvents(w);
@@ -2068,7 +2095,7 @@ TEST(LinuxWindow, X11PhysicalKeymapChanges)
     KeySym keypad[] = { XK_KP_Insert, XK_KP_End, XK_KP_Down, XK_KP_Page_Down, XK_KP_Left, XK_KP_Begin,
                         XK_KP_Right, XK_KP_Home, XK_KP_Up, XK_KP_Page_Up, XK_KP_Delete };
     key.xkey.keycode = level5;
-    for (size_t i = 0; i < sizeof(keypad) / sizeof(keypad[0]); ++i)
+    for (size_t i = 0; i < DM_ARRAY_SIZE(keypad); ++i)
     {
         XChangeKeyboardMapping(display, level5, 1, &keypad[i], 1);
         XSync(display, False);
@@ -2297,7 +2324,7 @@ TEST(LinuxWindow, X11CharactersWithoutInputMethod)
     key.same_screen = True;
     KeySym symbols[] = { XK_eacute, XK_Cyrillic_ya, 0x0101f600, XK_F2, XK_Return };
     unsigned expected[] = { 0xe9, 0x44f, 0x1f600, 0, 0 };
-    for (unsigned i = 0; i < sizeof(symbols) / sizeof(symbols[0]); ++i)
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(symbols); ++i)
     {
         XChangeKeyboardMapping(display, last, 1, &symbols[i], 1);
         XSync(display, False);
@@ -2814,6 +2841,93 @@ TEST(LinuxWindow, CloseRequestCanReopenOrDelete)
     EXPECT_FALSE(action.m_Window);
 }
 
+static void DeleteDuringGraphicsClose(void* data)
+{
+    HWindow* window = (HWindow*)data;
+    WindowCreateParams p = Params();
+    p.m_Hidden = true;
+    p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    EXPECT_EQ(WINDOW_RESULT_WINDOW_ALREADY_OPENED, WindowOpen(*window, &p));
+    int fd = (*window)->m_Display ? ConnectionNumber((*window)->m_Display) : g_WaylandClient.wl_display_get_fd_((*window)->m_WlDisplay);
+    WindowDelete(*window);
+    *window = 0;
+    EXPECT_NE(-1, fcntl(fd, F_GETFD));
+}
+
+// Graphics completions may delete a closing handle. Native teardown must finish exactly once before disconnecting.
+TEST(LinuxWindow, DeleteWhileClosingGraphics)
+{
+    WindowCreateParams p = Params();
+    p.m_Hidden = true;
+    p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    for (int deleting = 0; deleting <= 1; ++deleting)
+    {
+        HWindow window = WindowNew();
+        ASSERT_TRUE(window);
+        ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(window, &p));
+        int fd = window->m_Display ? ConnectionNumber(window->m_Display) : g_WaylandClient.wl_display_get_fd_(window->m_WlDisplay);
+        dmPlatform::WindowWillCloseCallback callback;
+        callback.m_Callback = DeleteDuringGraphicsClose;
+        callback.m_UserData = &window;
+        dmPlatform::SetWindowWillCloseCallback(window, callback);
+        if (deleting)
+        {
+            WindowDelete(window);
+        }
+        else
+        {
+            WindowClose(window);
+        }
+
+        EXPECT_FALSE(window);
+        EXPECT_EQ(-1, fcntl(fd, F_GETFD));
+    }
+}
+
+struct LinuxSiblingClose
+{
+    HWindow  m_Sibling;
+    unsigned m_Calls;
+};
+
+static void DeletePolledWindow(HWindow window)
+{
+    WindowDelete(window);
+}
+
+static void DeleteSiblingDuringClose(void* data)
+{
+    LinuxSiblingClose* action = (LinuxSiblingClose*)data;
+    ++action->m_Calls;
+    WindowDelete(action->m_Sibling);
+    action->m_Sibling = 0;
+}
+
+// A deferred graphics close can delete the next window before the outer event loop advances to it.
+TEST(LinuxWindow, DeleteSiblingWhileFinishingPoll)
+{
+    WindowCreateParams p = Params();
+    p.m_Hidden = true;
+    p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    LinuxSiblingClose action = { WindowNew(), 0 };
+    ASSERT_TRUE(action.m_Sibling);
+    ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(action.m_Sibling, &p));
+    HWindow window = WindowNew();
+    ASSERT_TRUE(window);
+    ASSERT_EQ(WINDOW_RESULT_OK, WindowOpen(window, &p));
+    dmPlatform::WindowWillCloseCallback callback;
+    callback.m_Callback = DeleteSiblingDuringClose;
+    callback.m_UserData = &action;
+    dmPlatform::SetWindowWillCloseCallback(window, callback);
+    LinuxWindowOps ops = *window->m_Ops;
+    ops.m_Poll = DeletePolledWindow;
+    window->m_Ops = &ops;
+    dmPlatform::PollEvents(window);
+    EXPECT_EQ(1u, action.m_Calls);
+    EXPECT_FALSE(action.m_Sibling);
+    EXPECT_FALSE(dmPlatform::LinuxFirstWindow());
+}
+
 struct WaylandOpenClose
 {
     HWindow  m_Window;
@@ -3010,8 +3124,9 @@ class WaylandSessionTest : public jc_test_base_class
         if (m_Directory[0])
         {
             const char* files[] = { "player-wayland.ini", "player-wayland.ini.session", "reset-size" };
-            for (const char* file : files)
+            for (uint32_t i = 0; i < DM_ARRAY_SIZE(files); ++i)
             {
+                const char* file = files[i];
                 char path[128];
                 snprintf(path, sizeof(path), "%s/%s", m_Directory, file);
                 unlink(path);
@@ -3044,6 +3159,67 @@ class WaylandSessionTest : public jc_test_base_class
     }
 
 };
+
+struct TestSessionManager
+{
+    unsigned m_Requests;
+
+    static uint32_t Version(wl_proxy*)
+    {
+        return 1;
+    }
+
+    static wl_proxy* Request(wl_proxy* proxy, uint32_t, const wl_interface*, uint32_t, uint32_t, ...)
+    {
+        ++((TestSessionManager*)proxy)->m_Requests;
+        return 0;
+    }
+
+};
+
+// Two windows sharing a display and placement path must not request the same live Wayland session.
+TEST_F(WaylandSessionTest, SharedPlacementSession)
+{
+    if (!m_Window || !m_Window->m_Wayland)
+    {
+        SKIP();
+    }
+
+    strcpy(m_Directory, "test-wayland-session.XXXXXX");
+    ASSERT_TRUE(mkdtemp(m_Directory));
+    char path[128];
+    snprintf(path, sizeof(path), "%s/player", m_Directory);
+    ASSERT_EQ(0, setenv("DM_WINDOW_STATE", path, 1));
+    WindowCreateParams p = Params();
+    p.m_StorePlacement = true;
+    p.m_Hidden = true;
+    p.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, p));
+    HWindow other = dmPlatform::NewWindow();
+    ASSERT_TRUE(other && other->m_WlDisplay == m_Window->m_WlDisplay);
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(other, p));
+
+    // Count requests even on compositors that do not advertise session management.
+    TestSessionManager manager = {};
+    WaylandClient saved = g_WaylandClient;
+    xdg_session_manager_v1* original = m_Window->m_Wayland->m_SessionManager;
+    g_WaylandClient.wl_proxy_get_version_ = TestSessionManager::Version;
+    g_WaylandClient.wl_proxy_marshal_flags_ = TestSessionManager::Request;
+    m_Window->m_Wayland->m_SessionManager = (xdg_session_manager_v1*)&manager;
+    other->m_Wayland->m_Session = (xdg_session_v1*)other;
+    dmPlatform::WaylandRestoreSession(m_Window, 0);
+    EXPECT_EQ(0u, manager.m_Requests);
+    ++other->m_DispatchDepth;
+    dmPlatform::DeleteWindow(other);
+    dmPlatform::WaylandRestoreSession(m_Window, 0);
+    EXPECT_EQ(0u, manager.m_Requests);
+    other->m_Wayland->m_Session = 0;
+    dmPlatform::WaylandRestoreSession(m_Window, 0);
+    EXPECT_EQ(1u, manager.m_Requests);
+    m_Window->m_Wayland->m_SessionManager = original;
+    g_WaylandClient = saved;
+    dmPlatform::LinuxEndWindowDispatch(other);
+}
 
 // The compositor restores the same player across connections and Reset Resolution still controls its size.
 TEST_F(WaylandSessionTest, RestorePlayerAndResetSize)
@@ -3093,6 +3269,28 @@ static int CountClose(void* data)
 {
     ++*(unsigned*)data;
     return 0;
+}
+
+// A narrow Wayland title bar must only accept close clicks when the fallback frame draws the button.
+TEST(LinuxWindow, WaylandCloseButtonRequiresSpace)
+{
+    dmWindow w = {};
+    LinuxWayland wl = {};
+    unsigned closes = 0;
+    w.m_Wayland = &wl;
+    w.m_Open = true;
+    w.m_Params.m_CloseCallback = CountClose;
+    w.m_Params.m_CloseCallbackUserData = &closes;
+    wl.m_PointerSurface = wl.m_FrameParts[0].m_Surface = (wl_surface*)&wl;
+    wl.m_FramePointerX = 13;
+    wl.m_FramePointerY = 13;
+    // The 26-pixel button just fits at a content width of 18 with two 4-pixel borders.
+    wl.m_FrameWidth = 17;
+    dmPlatform::WaylandFrameButton(&w, 0, BTN_LEFT);
+    EXPECT_EQ(0u, closes);
+    wl.m_FrameWidth = 18;
+    dmPlatform::WaylandFrameButton(&w, 0, BTN_LEFT);
+    EXPECT_EQ(1u, closes);
 }
 
 static int g_FrameAllocationError;
@@ -3183,8 +3381,9 @@ TEST(LinuxWindow, WaylandFloatingPlacement)
     LinuxWayland wl = {};
     w.m_Wayland = &wl;
     uint32_t constrained[] = { XDG_TOPLEVEL_STATE_TILED_LEFT, XDG_TOPLEVEL_STATE_FULLSCREEN, XDG_TOPLEVEL_STATE_MAXIMIZED };
-    for (uint32_t state : constrained)
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(constrained); ++i)
     {
+        uint32_t state = constrained[i];
         wl_array states = { sizeof(state), sizeof(state), &state };
         dmPlatform::g_WaylandToplevelListener.configure(&w, 0, 1200, 900, &states);
         EXPECT_FALSE(dmPlatform::NormalPlacementWindow(&w));
@@ -3660,8 +3859,9 @@ TEST(LinuxWindow, WaylandPhysicalKeyCodes)
 
     const uint32_t print_keys[] = { KEY_SYSRQ, KEY_PRINT };
     uint32_t serial = 4;
-    for (uint32_t key : print_keys)
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(print_keys); ++i)
     {
+        const uint32_t key = print_keys[i];
         keyboard.key(w, 0, serial++, 0, key, WL_KEYBOARD_KEY_STATE_PRESSED);
         EXPECT_EQ(1, dmPlatform::GetKey(w, dmPlatform::PLATFORM_KEY_PRINT_SCREEN));
         keyboard.key(w, 0, serial++, 0, key, WL_KEYBOARD_KEY_STATE_RELEASED);
@@ -4151,7 +4351,7 @@ TEST(LinuxWindow, FramebufferPrecisionFallback)
     p.m_Hidden = true;
     p.m_ContextAlphabits = 255;
     const WindowsGraphicsApi apis[] = { WINDOW_GRAPHICS_API_OPENGL, WINDOW_GRAPHICS_API_OPENGLES };
-    for (unsigned i = 0; i < sizeof(apis) / sizeof(apis[0]); ++i)
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(apis); ++i)
     {
         p.m_GraphicsApi = apis[i];
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(w, p));
@@ -4299,9 +4499,9 @@ TEST(LinuxWindow, CloseWithAuxiliaryContextCurrent)
     WindowCreateParams p = Params();
     p.m_Hidden = true;
     const WindowsGraphicsApi apis[] = { WINDOW_GRAPHICS_API_OPENGL, WINDOW_GRAPHICS_API_OPENGLES };
-    for (WindowsGraphicsApi api : apis)
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(apis); ++i)
     {
-        p.m_GraphicsApi = api;
+        p.m_GraphicsApi = apis[i];
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(owner, p));
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(other, p));
         void* aux = dmPlatform::AcquireAuxContext(owner);
@@ -4344,7 +4544,7 @@ TEST(LinuxWindow, RendererAcceleration)
     const WindowsGraphicsApi apis[] = { WINDOW_GRAPHICS_API_OPENGL, WINDOW_GRAPHICS_API_OPENGLES };
     WindowCreateParams params = Params();
     params.m_Hidden = true;
-    for (unsigned i = 0; i < sizeof(apis) / sizeof(apis[0]); ++i)
+    for (unsigned i = 0; i < DM_ARRAY_SIZE(apis); ++i)
     {
         params.m_GraphicsApi = apis[i];
         HWindow hardware = dmPlatform::NewWindow();

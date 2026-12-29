@@ -16,12 +16,18 @@
 #include "window_linux.h"
 
 #include <dlib/log.h>
+#include <dlib/memprofile.h>
 #include <math.h>
 #include <string.h>
 
 namespace dmPlatform
 {
     static HWindow g_Windows;
+
+    HWindow LinuxFirstWindow()
+    {
+        return g_Windows;
+    }
 
     HWindow LinuxActiveWindow()
     {
@@ -36,6 +42,7 @@ namespace dmPlatform
 
     HWindow NewWindow()
     {
+        DM_MEMORY_SCOPE("Platform/Window");
         HWindow w = new dmWindow();
         if (!LinuxConnectX11(w) && !LinuxConnectWayland(w))
         {
@@ -70,7 +77,10 @@ namespace dmPlatform
             return;
         }
 
+        // This call owns the final unlink even if a graphics completion also requests deletion.
+        ++w->m_DispatchDepth;
         CloseWindow(w);
+        --w->m_DispatchDepth;
         HWindow* link = &g_Windows;
         while (*link && *link != w)
         {
@@ -176,12 +186,13 @@ namespace dmPlatform
 
     WindowResult OpenWindow(HWindow w, const WindowCreateParams& params)
     {
+        DM_MEMORY_SCOPE("Platform/Window");
         if (!w)
         {
             return WINDOW_RESULT_WINDOW_OPEN_ERROR;
         }
 
-        if (w->m_Open)
+        if (w->m_Open || w->m_Closing)
         {
             return WINDOW_RESULT_WINDOW_ALREADY_OPENED;
         }
@@ -243,6 +254,9 @@ namespace dmPlatform
             return;
         }
 
+        // The graphics close hook can run user callbacks while it drains outstanding work.
+        ++w->m_DispatchDepth;
+        w->m_Closing = true;
         w->m_Open = false;
         w->m_RequestingClose = false;
         w->m_WillCloseCallback.Run();
@@ -255,6 +269,8 @@ namespace dmPlatform
         w->m_MouseX = w->m_MouseY = 0;
         memset(w->m_Keys, 0, sizeof(w->m_Keys));
         memset(w->m_Buttons, 0, sizeof(w->m_Buttons));
+        w->m_Closing = false;
+        LinuxEndWindowDispatch(w);
     }
 
     void PollEvents(HWindow w)
@@ -293,6 +309,12 @@ namespace dmPlatform
                 {
                     NotifyWindowResize(current, current->m_Params, current->m_ResizeCallbackCount);
                 }
+            }
+
+            if (current->m_DeletePending)
+            {
+                // Graphics close callbacks can delete the next window. Run them before choosing the successor.
+                CloseWindow(current);
             }
 
             HWindow polled = current;
@@ -359,22 +381,25 @@ namespace dmPlatform
         }
 
         WindowPlacementSizeRequested(w);
+        // A synchronous acknowledgement can delete the window, including during a hidden resize.
+        ++w->m_DispatchDepth;
         if (w->m_X11 && w->m_Shown)
         {
-            // A synchronous size acknowledgement can delete the window from its callback.
-            ++w->m_DispatchDepth;
             X11RequestWindowSize(w, width, height);
-            LinuxEndWindowDispatch(w);
-            return;
+        }
+        else
+        {
+            const bool same_size = width == (uint32_t)w->m_Width && height == (uint32_t)w->m_Height;
+            const uint32_t count = w->m_ResizeCallbackCount;
+            const uint32_t generation = w->m_OpenGeneration;
+            w->m_Ops->m_Size(w, width, height);
+            if (same_size && w->m_Open && !w->m_DeletePending && w->m_OpenGeneration == generation && w->m_ResizeCallbackCount == count)
+            {
+                NotifyWindowResize(w, w->m_Params, w->m_ResizeCallbackCount);
+            }
         }
 
-        const bool same_size = width == (uint32_t)w->m_Width && height == (uint32_t)w->m_Height;
-        const uint32_t count = w->m_ResizeCallbackCount;
-        w->m_Ops->m_Size(w, width, height);
-        if (same_size && w->m_ResizeCallbackCount == count)
-        {
-            NotifyWindowResize(w, w->m_Params, w->m_ResizeCallbackCount);
-        }
+        LinuxEndWindowDispatch(w);
     }
 
     void SetWindowPosition(HWindow w, int32_t x, int32_t y)
@@ -387,12 +412,12 @@ namespace dmPlatform
 
     uint32_t GetWindowWidth(HWindow w)
     {
-        return w->m_PixelWidth;
+        return w ? w->m_PixelWidth : 0;
     }
 
     uint32_t GetWindowHeight(HWindow w)
     {
-        return w->m_PixelHeight;
+        return w ? w->m_PixelHeight : 0;
     }
 
     uint32_t GetWindowResizeGeneration(HWindow w)
@@ -419,7 +444,7 @@ namespace dmPlatform
 
     float GetDisplayScaleFactor(HWindow w)
     {
-        return w->m_Scale;
+        return w ? w->m_Scale : 1.0f;
     }
 
     float GetDisplayDensity(HWindow w)

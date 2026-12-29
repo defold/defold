@@ -17,7 +17,7 @@
 
 #include <dlib/configfile.h>
 #include <dlib/hash.h>
-#include <dlib/simd/simd.h>
+#include <dmsdk/dlib/simd.h>
 
 #include <dmsdk/dlib/vmath.h>
 #include <dmsdk/sound/sound.h>

@@ -17,7 +17,7 @@
 
 #include "../sound.h"
 #include <dmsdk/dlib/align.h>
-#include <dlib/simd/simd.h>
+#include <dmsdk/dlib/simd.h>
 
 namespace dmSound
 {

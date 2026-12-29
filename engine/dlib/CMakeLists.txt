@@ -356,14 +356,17 @@ if(TARGET_PLATFORM MATCHES "^(x86_64-linux|arm64-linux|x86_64-win32|x86_64-macos
     endforeach()
   endif()
   defold_codesign_target(dlib_shared "../engine/darwin/entitlements-macos-debug.plist")
+endif()
 
-  if(NOT TARGET_PLATFORM MATCHES "win32$")
-    defold_add_library(dlib_memprofile SHARED "${DLIB_CORE_DIR}/memprofile.cpp")
-    target_include_directories(dlib_memprofile PUBLIC "${DLIB_SRC_DIR}")
-    target_compile_definitions(dlib_memprofile PUBLIC DM_LIBMEMPROFILE)
-    if(TARGET_PLATFORM MATCHES "linux$")
-      target_link_libraries(dlib_memprofile PRIVATE dl)
-    endif()
+if(WITH_MEMORY_SCOPES AND BUILD_TESTS)
+  # Tests use the same allocator hooks as profilerext.
+  defold_add_library(dlib_memprofile STATIC "${DLIB_CORE_DIR}/memprofile.cpp")
+  target_include_directories(dlib_memprofile PRIVATE "${DLIB_SRC_DIR}")
+  target_compile_definitions(dlib_memprofile PRIVATE DM_LIBMEMPROFILE)
+  target_compile_options(dlib_memprofile PRIVATE ${DEFOLD_MEMORY_COMPILE_FLAGS})
+  target_link_options(dlib_memprofile INTERFACE ${DEFOLD_MEMORY_LINK_FLAGS})
+  if(TARGET_PLATFORM MATCHES "linux$")
+    target_link_libraries(dlib_memprofile PRIVATE dl)
   endif()
 endif()
 
@@ -373,9 +376,6 @@ set(DLIB_INSTALL_TARGETS
   profile profile_noasan profile_null profile_null_noasan)
 if(TARGET dlib_shared)
   list(APPEND DLIB_INSTALL_TARGETS dlib_shared)
-endif()
-if(TARGET dlib_memprofile)
-  list(APPEND DLIB_INSTALL_TARGETS dlib_memprofile)
 endif()
 
 defold_install_targets(TARGETS ${DLIB_INSTALL_TARGETS}
@@ -404,6 +404,7 @@ set(DLIB_PUBLIC_HEADERS
   "${DLIB_CORE_DIR}/http_cache_verify.h"
   "${DLIB_CORE_DIR}/image.h"
   "${DLIB_CORE_DIR}/index_pool.h"
+  "${DLIB_CORE_DIR}/inline.h"
   "${DLIB_CORE_DIR}/jobsystem.h"
   "${DLIB_CORE_DIR}/log.h"
   "${DLIB_CORE_DIR}/lz4.h"
@@ -463,22 +464,10 @@ defold_add_sdk_headers_target(dlib_profile_sdk_headers
   FILES "${DLIB_CORE_DIR}/profile/profile.h"
   DEPENDS dlib)
 
-set(DLIB_SIMD_SDK_HEADERS
-  "${DLIB_CORE_DIR}/simd/simd.h"
-  "${DLIB_CORE_DIR}/simd/simd_neon.h"
-  "${DLIB_CORE_DIR}/simd/simd_scalar.h"
-  "${DLIB_CORE_DIR}/simd/simd_sse3.h"
-  "${DLIB_CORE_DIR}/simd/simd_wasm.h")
-defold_add_sdk_headers_target(dlib_simd_sdk_headers
-  DESTINATION include/dlib/simd
-  FILES ${DLIB_SIMD_SDK_HEADERS}
-  DEPENDS dlib)
-
 set(DLIB_SDK_HEADER_TARGETS
   dlib_public_sdk_headers
   dlib_http_sdk_headers
   dlib_profile_sdk_headers
-  dlib_simd_sdk_headers
   dlib_dmsdk_sdk_headers)
 defold_add_sdk_headers_target(dlib_dmsdk_sdk_headers
   DESTINATION sdk/include/dmsdk
@@ -491,14 +480,11 @@ add_custom_target(dlib_sdk_headers
 
 install(FILES ${DLIB_PUBLIC_HEADERS} DESTINATION include/dlib)
 install(FILES ${DLIB_HTTP_PUBLIC_HEADERS} DESTINATION include/dlib/http)
-install(FILES ${DLIB_SIMD_SDK_HEADERS} DESTINATION include/dlib/simd)
 
 install(FILES "${DLIB_CORE_DIR}/profile/profile.h" DESTINATION include/dlib/profile)
 install(DIRECTORY "${DLIB_SRC_DIR}/stb/" DESTINATION ext/include/stb FILES_MATCHING PATTERN "*.h")
 install(DIRECTORY "${DLIB_SRC_DIR}/jc/" DESTINATION ext/include/jc FILES_MATCHING PATTERN "*.h")
 install(FILES "${DLIB_SRC_DIR}/python/dlib/__init__.py" DESTINATION lib/python/dlib)
-install(FILES "${DLIB_CORE_DIR}/memprofile.py" DESTINATION lib/python)
-install(PROGRAMS "${DLIB_ROOT}/bin/memprofile.sh" DESTINATION bin)
 install(DIRECTORY "${DLIB_SRC_DIR}/cs/dmsdk/" DESTINATION sdk/cs/dmsdk FILES_MATCHING PATTERN "*.cs")
 if(TARGET_PLATFORM MATCHES "web$")
   defold_install_js_library("${DLIB_CORE_DIR}/js/library_sys.js")

@@ -16,6 +16,7 @@
 #include <limits.h>
 
 #include <dlib/log.h>
+#include <dlib/memprofile.h>
 
 #include "window.hpp"
 #include "window_mobile_private.h"
@@ -115,6 +116,7 @@ namespace dmPlatform
 
     HWindow NewWindow()
     {
+        DM_MEMORY_SCOPE("Platform/Window");
         if (g_Window)
         {
             return 0;
@@ -132,6 +134,7 @@ namespace dmPlatform
 
     WindowResult OpenWindow(HWindow window, const WindowCreateParams& params)
     {
+        DM_MEMORY_SCOPE("Platform/Window");
         if (dmNativeWin.opened)
         {
             return WINDOW_RESULT_WINDOW_ALREADY_OPENED;

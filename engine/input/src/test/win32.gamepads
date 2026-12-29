@@ -67,6 +67,17 @@ mappings
     map { input: GAMEPAD_LSHOULDER type: GAMEPAD_TYPE_BUTTON index: 4 }
 }
 
+# GDC recorded a remapped Back and skipped right X and LT. These are the entries compiled before layout tags.
+mappings
+{
+    device: "Sparse GDC"
+    raw_mapping: "03006a4d5e040000d102000014017200,Sparse GDC,back:b6,righty:a3,righttrigger:a5,platform:Windows,"
+    map { input: GAMEPAD_BACK type: GAMEPAD_TYPE_BUTTON index: 6 }
+    map { input: GAMEPAD_RSTICK_UP type: GAMEPAD_TYPE_AXIS index: 3 mod { mod: GAMEPAD_MODIFIER_NEGATE } mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+    map { input: GAMEPAD_RSTICK_DOWN type: GAMEPAD_TYPE_AXIS index: 3 mod { mod: GAMEPAD_MODIFIER_CLAMP } }
+    map { input: GAMEPAD_RTRIGGER type: GAMEPAD_TYPE_AXIS index: 5 mod { mod: GAMEPAD_MODIFIER_SCALE } }
+}
+
 # Previous Bob normalized Xbox 360 axes and left buttons in XInput order without a layout field.
 mappings
 {

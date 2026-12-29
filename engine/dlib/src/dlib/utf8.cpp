@@ -14,7 +14,7 @@
 
 #include "utf8.h"
 #include <dlib/endian.h>
-#include <dlib/simd/simd.h>
+#include <dmsdk/dlib/simd.h>
 
 /**
  * utf-8 support

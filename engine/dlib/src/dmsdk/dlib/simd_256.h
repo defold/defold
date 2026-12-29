@@ -12,10 +12,10 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#ifndef DM_SIMD_256_H
-#define DM_SIMD_256_H
+#ifndef DMSDK_SIMD_256_H
+#define DMSDK_SIMD_256_H
 
-#include "simd.h"
+#include <dmsdk/dlib/simd.h>
 
 /*# Native 256-bit SIMD primitives for AVX2.
  * Values stay within one kernel and must not cross an ISA dispatch
@@ -58,7 +58,7 @@ typedef __m256i dsimd_uint8_t;
 typedef __m256i dsimd_ushort16_t;
 typedef __m256i dsimd_byte32_t;
 
-#include "simd_avx2.h"
+#include <dmsdk/dlib/simd/simd_avx2.h>
 
 #ifdef __cplusplus
 } // extern "C"
@@ -66,4 +66,4 @@ typedef __m256i dsimd_byte32_t;
 
 #endif // DM_SIMD_AVX2
 
-#endif // DM_SIMD_256_H
+#endif // DMSDK_SIMD_256_H

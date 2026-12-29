@@ -128,6 +128,45 @@ TEST_F(InputTest, CreateContext)
     dmInput::DeleteBinding(binding);
 }
 
+// An older asset can contain both a whole-stick direction and a later full-range trigger override.
+TEST_F(InputTest, GamepadDirectionOverride)
+{
+    dmInputDDF::GamepadModifier_t mods[3] = {};
+    mods[0].m_Mod = dmInputDDF::GAMEPAD_MODIFIER_NEGATE;
+    mods[1].m_Mod = dmInputDDF::GAMEPAD_MODIFIER_CLAMP;
+    mods[2].m_Mod = dmInputDDF::GAMEPAD_MODIFIER_SCALE;
+    dmInputDDF::GamepadMapEntry entries[2] = {};
+    entries[0].m_Input = dmInputDDF::GAMEPAD_LSTICK_UP;
+    entries[0].m_Type = dmInputDDF::GAMEPAD_TYPE_AXIS;
+    entries[0].m_Index = 1;
+    entries[0].m_Mod.m_Data = mods;
+    entries[0].m_Mod.m_Count = 2;
+    entries[1] = entries[0];
+    entries[1].m_Index = 4;
+    entries[1].m_Mod.m_Data = &mods[2];
+    entries[1].m_Mod.m_Count = 1;
+    dmInputDDF::GamepadMapRuntime row = {};
+    row.m_Device = "Override";
+    row.m_Map.m_Data = entries;
+    row.m_Map.m_Count = DM_ARRAY_SIZE(entries);
+    dmInputDDF::GamepadMapsRuntime maps = {};
+    maps.m_Mappings.m_Data = &row;
+    maps.m_Mappings.m_Count = 1;
+
+    dmInput::NewContextParams params;
+    params.m_HidContext = m_HidContext;
+    dmInput::HContext context = dmInput::NewContext(params);
+    dmInput::RegisterGamepads(context, &maps);
+    dmInput::GamepadConfig* config = GetGamepadConfigForLookup(context, dmHashString32(row.m_Device));
+    ASSERT_TRUE(config);
+    const dmInput::GamepadInput& up = config->m_Inputs[dmInputDDF::GAMEPAD_LSTICK_UP];
+    EXPECT_EQ(4U, up.m_Index);
+    EXPECT_EQ(1U, up.m_Scale);
+    EXPECT_EQ(0U, up.m_Negate);
+    EXPECT_EQ(0U, up.m_Clamp);
+    dmInput::DeleteContext(context);
+}
+
 TEST_F(InputTest, GuidGamepadMapsAreNotRegisteredAsLegacyNames)
 {
     dmInput::NewContextParams params;
@@ -787,6 +826,53 @@ TEST_F(InputTest, GamepadLostTriggerSample)
     dmInput::DeleteBinding(binding);
 }
 
+// A second, idle button on the same action must not hide an analog reset when a sample is lost.
+TEST_F(InputTest, GamepadMixedActionReset)
+{
+    dmInput::GamepadConfig* map = GetGamepadConfigForLookup(m_Context, dmHashString32("null_device"));
+    dmInput::GamepadInput& axis = map->m_Inputs[dmInputDDF::GAMEPAD_LTRIGGER];
+    axis.m_Type = dmInputDDF::GAMEPAD_TYPE_AXIS;
+    axis.m_Index = 3;
+    axis.m_Scale = 1;
+    dmInput::GamepadInput& button = map->m_Inputs[dmInputDDF::GAMEPAD_RPAD_DOWN];
+    button.m_Type = dmInputDDF::GAMEPAD_TYPE_BUTTON;
+    button.m_Index = 0;
+    for (unsigned order = 0; order < 2; ++order)
+    {
+        dmInputDDF::GamepadTrigger triggers[2] = {};
+        triggers[order] = { dmInputDDF::GAMEPAD_LTRIGGER, "aim" };
+        triggers[1 - order] = { dmInputDDF::GAMEPAD_RPAD_DOWN, "aim" };
+        dmInputDDF::InputBinding ddf = {};
+        ddf.m_GamepadTrigger.m_Data = triggers;
+        ddf.m_GamepadTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+        dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+        dmInput::SetBinding(binding, &ddf);
+        dmInput::GamepadBinding* gamepad = binding->m_GamepadBindings[0];
+        const dmhash_t id = dmHashString64("aim");
+        dmHID::Update(m_HidContext);
+        dmHID::SetGamepadAxis(gamepad->m_Gamepad, axis.m_Index, 0.0f);
+        dmInput::UpdateBinding(binding, m_DT);
+        ASSERT_EQ(0.5f, dmInput::GetValue(gamepad, id));
+
+        dmHID::TestSetGamepadInputLost(gamepad->m_Gamepad, true);
+        dmInput::UpdateBinding(binding, m_DT);
+        dmInput::ActionIterator iterator = dmInput::IterateActions(m_Context);
+        uint32_t resets = 0;
+        while (dmInput::ActionIterateNext(&iterator))
+        {
+            const dmInput::InputAction* action = dmInput::GetInputAction(&iterator);
+            resets += action->m_ActionId == id && action->m_Value == 0.0f;
+        }
+
+        EXPECT_EQ(1U, resets);
+        dmInput::UpdateBinding(binding, m_DT);
+        iterator = dmInput::IterateActions(m_Context);
+        EXPECT_FALSE(dmInput::ActionIterateNext(&iterator));
+        dmHID::TestSetGamepadInputLost(gamepad->m_Gamepad, false);
+        dmInput::DeleteBinding(binding);
+    }
+}
+
 void InputTest::CheckGamepadReplacement(const char* disconnect_action)
 {
     dmInputDDF::GamepadTrigger triggers[] = {
@@ -1267,6 +1353,19 @@ TEST_F(InputTest, ForEachActive)
     dmInput::ForEachActive(binding, ActionCallback, &value);
     ASSERT_EQ(1.0f, value);
 
+    // Enumerating the same update again must leave its repeat event intact.
+    const dmhash_t key = dmHashString64("KEY_0");
+    dmInput::UpdateBinding(binding, 0.5f);
+    ASSERT_TRUE(dmInput::Repeated(binding, key));
+    dmInput::ForEachActive(binding, ActionCallback, &value);
+    ASSERT_TRUE(dmInput::Repeated(binding, key));
+
+    // The full 0.2 s interval must still elapse before the next repeat.
+    dmInput::UpdateBinding(binding, 0.1f);
+    ASSERT_FALSE(dmInput::Repeated(binding, key));
+    dmInput::UpdateBinding(binding, 0.1f);
+    ASSERT_TRUE(dmInput::Repeated(binding, key));
+
     dmInput::DeleteBinding(binding);
 }
 
@@ -1373,51 +1472,146 @@ TEST_F(InputTest, StickButtonDoesNotFilterTrigger)
 }
 
 #if DM_HAVE_KEYBOARD_SUPPORT
+// Holding either key from #10693 must repeat at the same rate as a single binding, even with extra mouse triggers.
 TEST_F(InputTest, TestRepeat)
 {
+    dmInputDDF::KeyTrigger keys[] = {
+        { dmInputDDF::KEY_LEFT, "debug" },
+        { dmInputDDF::KEY_SPACE, "debug" },
+        { dmInputDDF::KEY_LEFT, "left" },
+        { dmInputDDF::KEY_SPACE, "space" },
+        { dmInputDDF::KEY_LEFT, "mixed" },
+        { dmInputDDF::KEY_SPACE, "mixed" },
+    };
+    dmInputDDF::MouseTrigger buttons[] = {
+        { dmInputDDF::MOUSE_BUTTON_LEFT, "mixed" },
+        { dmInputDDF::MOUSE_BUTTON_RIGHT, "mixed" },
+    };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_KeyTrigger.m_Data = keys;
+    ddf.m_KeyTrigger.m_Count = DM_ARRAY_SIZE(keys);
+    ddf.m_MouseTrigger.m_Data = buttons;
+    ddf.m_MouseTrigger.m_Count = DM_ARRAY_SIZE(buttons);
     dmInput::HBinding binding = dmInput::NewBinding(m_Context);
-    dmInput::SetBinding(binding, m_TestDDF);
-
+    dmInput::SetBinding(binding, &ddf);
     dmHID::HKeyboard keyboard = dmHID::GetKeyboard(m_HidContext, 0);
-
-    dmHID::SetKey(keyboard, dmHID::KEY_0, true);
-
-    dmHID::Update(m_HidContext);
-
-    dmhash_t key_0_id = dmHashString64("KEY_0");
-
-    float v = dmInput::GetValue(binding, key_0_id);
-    ASSERT_EQ(0.0f, v);
-
-    ASSERT_FALSE(dmInput::Repeated(binding, key_0_id));
-
-    dmInput::UpdateBinding(binding, m_DT);
-    ASSERT_FALSE(dmInput::Repeated(binding, key_0_id));
-
-    for (int i = 0; i < 29; ++i)
+    const dmhash_t debug = dmHashString64("debug");
+    const dmHID::Key held_keys[] = { dmHID::KEY_LEFT, dmHID::KEY_SPACE };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(held_keys); ++i)
     {
+        dmHID::SetKey(keyboard, held_keys[i], true);
+        dmHID::Update(m_HidContext);
+        ASSERT_EQ(0.0f, dmInput::GetValue(binding, debug));
+        ASSERT_FALSE(dmInput::Repeated(binding, debug));
+
+        // At 60 Hz the 0.5 s delay and 0.2 s interval give repeats 30 and 42 updates after the press.
+        for (uint32_t frame = 0; frame < 44; ++frame)
+        {
+            dmInput::UpdateBinding(binding, m_DT);
+            const bool repeated = frame == 30 || frame == 42;
+            EXPECT_EQ(repeated, dmInput::Repeated(binding, debug));
+
+            dmInput::ActionIterator iterator = dmInput::IterateActions(m_Context);
+            uint32_t count = 0;
+            while (dmInput::ActionIterateNext(&iterator))
+            {
+                ASSERT_EQ(frame == 0, dmInput::ActionIsPressed(&iterator));
+                EXPECT_EQ(repeated, dmInput::ActionIsRepeated(&iterator));
+                ++count;
+            }
+
+            ASSERT_EQ(3u, count); // The single key, debug and mixed actions.
+        }
+
+        dmHID::SetKey(keyboard, held_keys[i], false);
+        dmHID::Update(m_HidContext);
         dmInput::UpdateBinding(binding, m_DT);
-        ASSERT_FALSE(dmInput::Repeated(binding, key_0_id));
+        ASSERT_TRUE(dmInput::Released(binding, debug));
+        ASSERT_FALSE(dmInput::Repeated(binding, debug));
     }
-
-    dmInput::UpdateBinding(binding, m_DT);
-    ASSERT_TRUE(dmInput::Repeated(binding, key_0_id));
-
-    for (int i = 0; i < 11; ++i)
-    {
-        dmInput::UpdateBinding(binding, m_DT);
-        ASSERT_FALSE(dmInput::Repeated(binding, key_0_id));
-    }
-
-    dmInput::UpdateBinding(binding, m_DT);
-    ASSERT_TRUE(dmInput::Repeated(binding, key_0_id));
-
-    dmInput::UpdateBinding(binding, m_DT);
-    ASSERT_FALSE(dmInput::Repeated(binding, key_0_id));
 
     dmInput::DeleteBinding(binding);
 }
 #endif // DM_HAVE_KEYBOARD_SUPPORT
+
+static dmInput::HBinding NewGamepadRepeatBinding(dmInput::HContext context)
+{
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_LSTICK_UP, "up" },
+        { dmInputDDF::GAMEPAD_RSTICK_UP, "up" },
+    };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_GamepadTrigger.m_Data = triggers;
+    ddf.m_GamepadTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+    dmInput::HBinding binding = dmInput::NewBinding(context);
+    dmInput::SetBinding(binding, &ddf);
+    return binding;
+}
+
+static void SetLeftStickUp(dmInput::HBinding binding, float value)
+{
+    dmInput::GamepadConfig* map = GetGamepadConfigForLookup(binding->m_Context, dmHashString32("null_device"));
+    const uint32_t axis = map->m_Inputs[dmInputDDF::GAMEPAD_LSTICK_UP].m_Index;
+    dmHID::SetGamepadAxis(binding->m_GamepadBindings[0]->m_Gamepad, axis, value);
+    dmHID::Update(binding->m_Context->m_HidContext);
+}
+
+// Two stick directions bound to the same action must advance the gamepad's repeat timer only once per update.
+TEST_F(InputTest, GamepadRepeat)
+{
+    dmInput::HBinding binding = NewGamepadRepeatBinding(m_Context);
+    dmInput::HGamepadBinding gamepad = binding->m_GamepadBindings[0];
+    dmInput::SetRepeat(m_Context, 0.05f, 0.1f);
+    SetLeftStickUp(binding, 1.0f);
+    const dmhash_t up = dmHashString64("up");
+    for (uint32_t frame = 0; frame < 11; ++frame)
+    {
+        dmInput::UpdateBinding(binding, m_DT);
+        ASSERT_EQ(frame == 3 || frame == 9, dmInput::Repeated(gamepad, up));
+    }
+
+    dmInput::DeleteBinding(binding);
+}
+
+// A partial tilt must not trigger a repeat before the first press.
+TEST_F(InputTest, GamepadRepeatBeforePress)
+{
+    dmInput::HBinding binding = NewGamepadRepeatBinding(m_Context);
+    dmInput::HGamepadBinding gamepad = binding->m_GamepadBindings[0];
+    const dmhash_t up = dmHashString64("up");
+
+    SetLeftStickUp(binding, 0.5f);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_EQ(0.5f, dmInput::GetValue(gamepad, up));
+    ASSERT_FALSE(dmInput::Pressed(gamepad, up));
+    ASSERT_FALSE(dmInput::Repeated(gamepad, up));
+
+    dmInput::DeleteBinding(binding);
+}
+
+// Dropping below the press threshold when the first repeat is due must only release the action.
+TEST_F(InputTest, GamepadRepeatOnRelease)
+{
+    dmInput::HBinding binding = NewGamepadRepeatBinding(m_Context);
+    dmInput::HGamepadBinding gamepad = binding->m_GamepadBindings[0];
+    const dmhash_t up = dmHashString64("up");
+
+    SetLeftStickUp(binding, 1.0f);
+    for (uint32_t frame = 0; frame < 30; ++frame)
+    {
+        dmInput::UpdateBinding(binding, m_DT);
+        ASSERT_EQ(frame == 0, dmInput::Pressed(gamepad, up));
+        ASSERT_FALSE(dmInput::Repeated(gamepad, up));
+    }
+
+    SetLeftStickUp(binding, 0.5f);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_EQ(0.5f, dmInput::GetValue(gamepad, up));
+    ASSERT_TRUE(dmInput::Released(gamepad, up));
+    ASSERT_FALSE(dmInput::Repeated(gamepad, up));
+
+    dmInput::DeleteBinding(binding);
+}
 
 #if DM_HAVE_KEYBOARD_SUPPORT
 // Verifies keyboard and mouse sources survive press, hold, repeat, and release.
@@ -1451,6 +1645,7 @@ TEST_F(InputTest, ButtonSourceLifetime)
         dmInput::UpdateBinding(binding, m_DT);
         ASSERT_EQ(sources[i], action->m_Source);
         ASSERT_TRUE(action->m_Released);
+        ASSERT_FALSE(action->m_Repeated);
     }
     dmInput::DeleteBinding(binding);
 }

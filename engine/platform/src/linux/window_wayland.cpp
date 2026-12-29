@@ -438,7 +438,7 @@ namespace dmPlatform
         libdecor_window_state state;
         if (g_Decor.libdecor_configuration_get_window_state_(cfg, &state))
         {
-            w->m_Maximized = state & LIBDECOR_WINDOW_STATE_MAXIMIZED;
+            w->m_Maximized = (state & LIBDECOR_WINDOW_STATE_MAXIMIZED) != 0;
             w->m_Wayland->m_ShellFullscreen = state & LIBDECOR_WINDOW_STATE_FULLSCREEN;
             w->m_Wayland->m_ShellTiled = state & (LIBDECOR_WINDOW_STATE_TILED_LEFT | LIBDECOR_WINDOW_STATE_TILED_RIGHT |
                                                   LIBDECOR_WINDOW_STATE_TILED_TOP | LIBDECOR_WINDOW_STATE_TILED_BOTTOM);
@@ -1133,7 +1133,15 @@ namespace dmPlatform
         }
 
         wl_event_queue* queue = g_WaylandClient.wl_display_create_queue_(display);
-        return queue ? new WaylandInputQueue{ queue, 1, false } : 0;
+        if (!queue)
+        {
+            return 0;
+        }
+
+        WaylandInputQueue* input = new WaylandInputQueue();
+        input->m_Queue = queue;
+        input->m_Windows = 1;
+        return input;
     }
 
     static wl_registry* GetWindowRegistry(HWindow w)

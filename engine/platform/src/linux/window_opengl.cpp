@@ -83,16 +83,21 @@ struct LinuxGL
     EGL_FUNCTIONS(FIELD)
 #undef FIELD
     GLXFBConfig m_XConfig;
-    GLXContext  m_XMain, m_XAux;
+    GLXContext  m_XMain;
+    GLXContext  m_XAux;
     GLXDrawable m_XAuxDrawable;
     Window      m_XAuxWindow;
     EGLDisplay  m_EDisplay;
     EGLConfig   m_EConfig;
     void*       m_EClient;
-    EGLContext  m_EMain, m_EAux;
-    EGLSurface  m_ESurface, m_EAuxSurface;
+    EGLContext  m_EMain;
+    EGLContext  m_EAux;
+    EGLSurface  m_ESurface;
+    EGLSurface  m_EAuxSurface;
     EGLenum     m_Api;
-    bool        m_EConfigHasPbuffer, m_PresentOpaque, m_Accelerated;
+    bool        m_EConfigHasPbuffer;
+    bool        m_PresentOpaque;
+    bool        m_Accelerated;
 };
 
 namespace dmPlatform
@@ -245,7 +250,7 @@ namespace dmPlatform
         };
         int samples = ConfigAttribute(w, glx, egl, GLX_SAMPLES, EGL_SAMPLES);
         OpenGLFormatScore score = ScoreOpenGLSamples(w->m_Params.m_Samples, samples, pbuffer);
-        for (size_t i = 0; i < sizeof(channels) / sizeof(channels[0]); ++i)
+        for (size_t i = 0; i < DM_ARRAY_SIZE(channels); ++i)
         {
             int bits = ConfigAttribute(w, glx, egl, channels[i][0], channels[i][1]);
             ScoreOpenGLChannel(score, channels[i][2], bits);
@@ -970,7 +975,7 @@ namespace dmPlatform
 
     void SetSwapInterval(HWindow w, uint32_t interval)
     {
-        LinuxGL* g = w->m_GL;
+        LinuxGL* g = w ? w->m_GL : 0;
         if (!g)
         {
             return;

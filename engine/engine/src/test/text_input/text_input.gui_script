@@ -2,8 +2,10 @@ function on_input(self, action_id, action)
     if action_id == hash("text") then
         assert(action.source == hash("text"))
         assert(action.text == (expected_input_text or "A"))
-        assert(action.value == nil)
-        assert(action.pressed == nil)
+        assert(action.value == nil and action.pressed == nil and action.released == nil and action.repeated == nil)
+        assert(action.x == nil and action.y == nil and action.dx == nil and action.dy == nil)
+        assert(action.screen_x == nil and action.screen_y == nil and action.screen_dx == nil and action.screen_dy == nil)
+        assert(action.touch == nil and action.acc_x == nil and action.acc_y == nil and action.acc_z == nil)
         msg.post("/text_input#script", "gui_text_ok")
     end
 end

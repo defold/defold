@@ -38,8 +38,9 @@ namespace dmPlatform
         uint8_t     m_AxisCount;
         uint8_t     m_HatCount;
         uint8_t     m_ButtonCount;
+        uint8_t     m_PhysicalButtonCount; // Enumerated DirectInput buttons, excluding POV directions
+        uint8_t     m_AxisMask;            // Enumerated DirectInput axis usages, in packet order
         uint8_t     m_IsXInput : 1;
-        uint8_t     m_HasCombinedTriggerAxis : 1;
         uint8_t     m_InputLost : 1;
     };
 

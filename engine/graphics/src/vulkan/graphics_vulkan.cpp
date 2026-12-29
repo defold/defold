@@ -24,7 +24,7 @@
 #include <dlib/thread.h>
 #include <dlib/time.h>
 
-#include <dmsdk/vectormath/cpp/vectormath_aos.h>
+#include <dlib/vmath.h>
 
 #include "../graphics_private.h"
 #include "../graphics_native.h"
@@ -1977,19 +1977,22 @@ namespace dmGraphics
     static VkResult CreateVulkanLogicalDevice(VkInstance instance, VkSurfaceKHR surface, bool require_surface, bool enable_runtime_optional_extensions,
         bool use_validation_layers, PhysicalDevice* physical_device_out, LogicalDevice* logical_device_out, QueueFamily* queue_family_out,
         SwapChainCapabilities* swap_chain_capabilities_out, VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT* fragment_shader_interlock_features_out,
-        SwapChainPresentSync* present_sync = 0)
+        SwapChainPresentSync* present_sync)
     {
-        uint32_t device_count = GetPhysicalDeviceCount(instance);
+        dmArray<PhysicalDevice> device_list;
+        VkResult res = GetPhysicalDevices(instance, device_list, NULL);
+        if (res != VK_SUCCESS)
+        {
+            dmLogError("Failed to enumerate Vulkan physical devices: %s", VkResultToStr(res));
+            return res;
+        }
 
+        const uint32_t device_count = device_list.Size();
         if (device_count == 0)
         {
             dmLogError("Could not get any Vulkan devices.");
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-
-        PhysicalDevice* device_list = new PhysicalDevice[device_count];
-        memset(device_list, 0, sizeof(PhysicalDevice) * device_count);
-        GetPhysicalDevices(instance, &device_list, device_count, NULL);
 
         dmArray<const char*> required_device_extensions;
         AddRequiredDeviceExtensions(required_device_extensions);
@@ -2044,7 +2047,6 @@ namespace dmGraphics
             {
                 DestroyPhysicalDevice(&device_list[i]);
             }
-            delete[] device_list;
             return VK_ERROR_INITIALIZATION_FAILED;
         }
 
@@ -2187,7 +2189,7 @@ namespace dmGraphics
         LogicalDevice logical_device;
         memset(&logical_device, 0, sizeof(logical_device));
 
-        VkResult res = CreateLogicalDevice(selected_device, surface, selected_queue_family,
+        res = CreateLogicalDevice(selected_device, surface, selected_queue_family,
             device_extensions.Begin(), (uint8_t)device_extensions.Size(),
             validation_layers, (uint8_t)validation_layers_count, device_pNext_chain, &logical_device);
         if (res != VK_SUCCESS)
@@ -2254,7 +2256,6 @@ namespace dmGraphics
         {
             DestroyPhysicalDevice(&device_list[i]);
         }
-        delete[] device_list;
 
         return res;
     }
@@ -2315,9 +2316,17 @@ namespace dmGraphics
         VkExtent2D requested = context->m_FixedSwapChainExtent;
         if (!requested.width)
         {
+        #if defined(DM_PLATFORM_LINUX)
+            // Placement and Wayland scaling can change the drawable before the first frame.
+            requested.width  = dmPlatform::GetWindowWidth(context->m_BaseContext.m_Window);
+            requested.height = dmPlatform::GetWindowHeight(context->m_BaseContext.m_Window);
+        #else
             requested.width  = context->m_BaseContext.m_Width;
             requested.height = context->m_BaseContext.m_Height;
+        #endif
         }
+        context->m_LastCheckedWindowExtent = requested;
+
         // Unmapped Wayland surfaces never receive frame callbacks. Mailbox lets
         // offscreen captures continue rendering until the game is shown.
         context->m_SwapChainUnmapped = dmPlatform::VulkanIsSurfaceUnmapped(context->m_BaseContext.m_Window);
@@ -2354,11 +2363,8 @@ namespace dmGraphics
             goto bail;
         }
 
-        context->m_LastCheckedWindowExtent.width = context->m_BaseContext.m_Width;
-        context->m_LastCheckedWindowExtent.height = context->m_BaseContext.m_Height;
-
-        // macOS and Win32 already report their drawable size in pixels.
-    #if !defined(__MACH__) && !defined(_WIN32)
+        // Desktop windows already report drawable pixels. Writing them back can trigger a resize during initialization.
+    #if !defined(__MACH__) && !defined(_WIN32) && !defined(DM_PLATFORM_LINUX)
         if (!context->m_FixedSwapChainExtent.width && (requested.width != context->m_BaseContext.m_Width || requested.height != context->m_BaseContext.m_Height))
         {
             dmPlatform::SetWindowSize(context->m_BaseContext.m_Window, requested.width, requested.height);
@@ -2473,7 +2479,7 @@ namespace dmGraphics
         uint32_t vk_api_version = VK_MAKE_API_VERSION(0, 1, 0, 0);
 
         VkInstance inst;
-        VkResult res = CreateInstance(&inst, vk_api_version, extensionNames, extensionNameCount, 0, 0, 0, 0);
+        VkResult res = CreateInstance(&inst, vk_api_version, extensionNames, extensionNameCount, 0, 0, 0, 0, 0);
         bool is_supported = res == VK_SUCCESS;
 
         if (res == VK_SUCCESS)
@@ -2488,7 +2494,7 @@ namespace dmGraphics
             memset(&logical_device, 0, sizeof(logical_device));
 
             res = CreateVulkanLogicalDevice(inst, VK_NULL_HANDLE, false, false, false,
-                &physical_device, &logical_device, &queue_family, 0x0, 0x0);
+                &physical_device, &logical_device, &queue_family, 0x0, 0x0, 0x0);
 
             if (res == VK_SUCCESS)
             {
@@ -2511,12 +2517,24 @@ namespace dmGraphics
 
     static void VulkanDeleteContext(HContext context);
 
-    static void RetirePresentBeforeWindowClose(void* user_data)
+    static void OnNativeWindowClose(void* user_data)
     {
         VulkanContext* context = (VulkanContext*)user_data;
         // The hook is consumed. The handle can be deleted or reopened before graphics teardown.
         context->m_WindowCloseCallbackInstalled = 0;
-        context->m_SwapChain->RetireLastPresent(context->m_LogicalDevice.m_Device);
+        if (!dmPlatform::VULKAN_RELEASE_SWAP_CHAIN_ON_WINDOW_CLOSE)
+        {
+            context->m_SwapChain->RetireLastPresent(context->m_LogicalDevice.m_Device);
+            return;
+        }
+
+        // Keep the device alive for the owner's remaining resource cleanup.
+        context->m_BaseContext.m_Window = 0;
+        context->m_FrameBegun = 0;
+        SynchronizeDevice(&context->m_LogicalDevice);
+        DestroySwapChainResources(context);
+        context->m_SwapChain->m_Surface = VK_NULL_HANDLE;
+        DestroyWindowSurface(context);
     }
 
     static HContext VulkanNewContext(const ContextParams& params)
@@ -2563,9 +2581,12 @@ namespace dmGraphics
 
             if (NativeInitializeContext((HContext) g_VulkanContext))
             {
-                if (g_VulkanContext->m_SwapChain->m_WaitForPresent)
+                if (dmPlatform::VULKAN_RELEASE_SWAP_CHAIN_ON_WINDOW_CLOSE || g_VulkanContext->m_SwapChain->m_WaitForPresent)
                 {
-                    dmPlatform::SetWindowWillCloseCallback(params.m_Window, { RetirePresentBeforeWindowClose, g_VulkanContext });
+                    dmPlatform::WindowWillCloseCallback callback;
+                    callback.m_Callback = OnNativeWindowClose;
+                    callback.m_UserData = g_VulkanContext;
+                    dmPlatform::SetWindowWillCloseCallback(params.m_Window, callback);
                     g_VulkanContext->m_WindowCloseCallbackInstalled = 1;
                 }
 
@@ -2784,7 +2805,7 @@ namespace dmGraphics
     static void VulkanBeginFrame(HContext _context)
     {
         VulkanContext* context = (VulkanContext*) _context;
-        if (context->m_FrameBegun)
+        if (context->m_FrameBegun || !context->m_BaseContext.m_Window)
         {
             return;
         }

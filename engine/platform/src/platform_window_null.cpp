@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <dlib/memprofile.h>
 #include <dlib/array.h>
 #include <dlib/log.h>
 
@@ -67,6 +68,7 @@ namespace dmPlatform
 
     HWindow NewWindow()
     {
+        DM_MEMORY_SCOPE("Platform/Window");
         dmWindow* wnd = new dmWindow();
         memset(wnd, 0, sizeof(dmWindow));
         return wnd;
@@ -247,14 +249,6 @@ namespace dmPlatform
         if (z) *z = 0.0f;
         return false;
     }
-
-#if defined(DM_PLATFORM_LINUX)
-    LinuxJoystickPacket GetLinuxJoystickPacket(uint32_t)
-    {
-        return {};
-    }
-
-#endif
 
     const char* GetJoystickDeviceName(HWindow window, uint32_t joystick_index)
     {

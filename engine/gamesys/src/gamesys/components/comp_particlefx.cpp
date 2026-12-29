@@ -26,6 +26,7 @@
 #include <dlib/hash.h>
 #include <dlib/log.h>
 #include <dlib/math.h>
+#include <dlib/memprofile.h>
 #include <dlib/profile.h>
 #include <dmsdk/dlib/intersection.h>
 #include <particle/particle.h>
@@ -44,8 +45,6 @@
 DM_PROPERTY_EXTERN(rmtp_Components);
 DM_PROPERTY_U32(rmtp_ParticleFx, 0, PROFILE_PROPERTY_FRAME_RESET, "# components", &rmtp_Components);
 DM_PROPERTY_U32(rmtp_ParticleVertexCount, 0, PROFILE_PROPERTY_FRAME_RESET, "# vertices", &rmtp_ParticleFx);
-DM_PROPERTY_U32(rmtp_ParticleVertexSize, 0, PROFILE_PROPERTY_FRAME_RESET, "size of CPU vertex buffer (in bytes)", &rmtp_ParticleFx);
-DM_PROPERTY_U32(rmtp_ParticleVertexSizeGPU, 0, PROFILE_PROPERTY_FRAME_RESET, "size of GPU vertex buffer (in bytes)", &rmtp_ParticleFx);
 
 namespace dmGameSystem
 {
@@ -383,6 +382,7 @@ namespace dmGameSystem
         dmArray<uint8_t>& vertex_buffer = pfx_world->m_VertexBufferData;
         if (vertex_buffer.Capacity() < max_cpu_size)
         {
+            DM_MEMORY_SCOPE("Component/particlefxc/VertexBuffer");
             vertex_buffer.SetCapacity(max_cpu_size);
             vertex_buffer.SetSize(max_cpu_size);
         }
@@ -601,8 +601,6 @@ namespace dmGameSystem
                 if (pfx_world->m_VertexBufferOffset)
                 {
                     DM_PROPERTY_ADD_U32(rmtp_ParticleVertexCount, pfx_world->m_VerticesWritten);
-                    DM_PROPERTY_ADD_U32(rmtp_ParticleVertexSize, pfx_world->m_VertexBufferData.Capacity());
-                    DM_PROPERTY_ADD_U32(rmtp_ParticleVertexSizeGPU, pfx_world->m_VertexBufferSize);
                     pfx_world->m_DispatchCount++;
                 }
                 break;

@@ -180,6 +180,8 @@ library.
 Local engine builds can omit runtime generation with
 `--disable-feature=font_gen`. Such an engine rejects Dynamic font resources
 with an explicit error, while Static fonts continue to load normally.
+The SDK functions `FontLoadFromPath` and `FontLoadFromMemory` return null
+for `.ttf` and `.otf` files when runtime generation is disabled.
 
 For a custom engine built by Extender, select the API-compatible null library
 in an app manifest:
