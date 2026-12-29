@@ -1,0 +1,6 @@
+default_animation: "atlas_texture_valid_png_128"
+material: "/sprite/sprite.material"
+textures {
+  sampler: "texture_sampler"
+  texture: "/sprite/atlas_valid.atlas"
+}
