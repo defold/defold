@@ -19,12 +19,17 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 
+import com.dynamo.bob.fs.GltfMaterialResource;
 import com.dynamo.bob.fs.IResource;
 import com.dynamo.bob.fs.ResourceUtil;
+import com.dynamo.bob.logging.Logger;
 
 import com.dynamo.bob.pipeline.ShaderUtil.VariantTextureArrayFallback;
 import com.dynamo.bob.util.MurmurHash;
@@ -45,6 +50,14 @@ import com.google.protobuf.TextFormat;
 @BuilderParams(name = "Material", inExts = {".material"}, outExt = ".materialc")
 public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
 
+    private static final Logger logger = Logger.getLogger(MaterialBuilder.class.getName());
+
+    // The engine binds these model samplers itself, so materials don't have to declare them.
+    private static final Set<String> ENGINE_BOUND_SAMPLERS = Set.of("pose_matrix_cache", "morph_targets");
+
+    // Samplers that the font renderer binds by name.
+    private static final String GLYPH_SAMPLER = "texture_sampler";
+    private static final String FONT_EFFECTS_SAMPLER = "font_effects";
 
     // This is the uniform name we are looking for in the reflection:
     private static final String PBR_MATERIAL_NAME = "PbrMaterial";
@@ -85,6 +98,16 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
         }
     }
 
+    private static MaterialDesc.Sampler createDefaultSampler(String name) {
+        return MaterialDesc.Sampler.newBuilder()
+                .setName(name)
+                .setWrapU(MaterialDesc.WrapMode.WRAP_MODE_CLAMP_TO_EDGE)
+                .setWrapV(MaterialDesc.WrapMode.WRAP_MODE_CLAMP_TO_EDGE)
+                .setFilterMin(MaterialDesc.FilterModeMin.FILTER_MODE_MIN_LINEAR)
+                .setFilterMag(MaterialDesc.FilterModeMag.FILTER_MODE_MAG_LINEAR)
+                .build();
+    }
+
     private static void migrateTexturesToSamplers(MaterialDesc.Builder materialBuilder) {
         List<MaterialDesc.Sampler> samplers = materialBuilder.getSamplersList();
 
@@ -94,13 +117,7 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
                 continue;
             }
 
-            MaterialDesc.Sampler.Builder samplerBuilder = MaterialDesc.Sampler.newBuilder();
-            samplerBuilder.setName(texture);
-            samplerBuilder.setWrapU(MaterialDesc.WrapMode.WRAP_MODE_CLAMP_TO_EDGE);
-            samplerBuilder.setWrapV(MaterialDesc.WrapMode.WRAP_MODE_CLAMP_TO_EDGE);
-            samplerBuilder.setFilterMin(MaterialDesc.FilterModeMin.FILTER_MODE_MIN_LINEAR);
-            samplerBuilder.setFilterMag(MaterialDesc.FilterModeMag.FILTER_MODE_MAG_LINEAR);
-            materialBuilder.addSamplers(samplerBuilder);
+            materialBuilder.addSamplers(createDefaultSampler(texture));
         }
 
         materialBuilder.clearTextures();
@@ -281,6 +298,71 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
         return parameters.getHasParameters() ? parameters.setHasFixedLayout(hasFixedLayout).build() : null;
     }
 
+    /**
+     * Returns the textures the shaders sample that the material doesn't declare as samplers, sorted by name
+     * so that the result doesn't depend on the reflection order.
+     */
+    static List<String> getUndeclaredSamplerNames(Collection<String> declaredSamplerNames, ShaderDesc.ShaderReflection shaderReflection) {
+        Set<String> undeclared = new TreeSet<>();
+        if (shaderReflection == null) {
+            return new ArrayList<>(undeclared);
+        }
+        for (ShaderDesc.ResourceBinding texture : shaderReflection.getTexturesList()) {
+            String name = texture.getName();
+            if (texture.getType().getShaderType() == ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER ||
+                    ENGINE_BOUND_SAMPLERS.contains(name) || declaredSamplerNames.contains(name)) {
+                continue;
+            }
+            undeclared.add(name);
+        }
+        return new ArrayList<>(undeclared);
+    }
+
+    private static String getUndeclaredSamplersMessage(String materialPath, List<String> undeclaredSamplerNames) {
+        return String.format("Material %s uses samplers that it doesn't declare: %s. Add them to the material's samplers to set their filter and wrap modes.",
+                materialPath, String.join(", ", undeclaredSamplerNames));
+    }
+
+    /**
+     * Returns the samplers to add to a built font material: the glyph cache sampler, if the shader reads both it and
+     * the font effects but the material doesn't declare it. Without a declaration the font effects sampler
+     * in the builtin vertex shaders can take the texture unit the glyph cache is bound to.
+     */
+    public static List<MaterialDesc.Sampler> getImplicitSamplers(Collection<String> declaredSamplerNames, ShaderDesc.ShaderReflection shaderReflection) {
+        if (shaderReflection == null || declaredSamplerNames.contains(GLYPH_SAMPLER)) {
+            return List.of();
+        }
+        boolean readsGlyphs = false;
+        boolean readsFontEffects = false;
+        for (ShaderDesc.ResourceBinding texture : shaderReflection.getTexturesList()) {
+            ShaderDesc.ShaderDataType type = texture.getType().getShaderType();
+            readsFontEffects |= texture.getName().equals(FONT_EFFECTS_SAMPLER);
+            readsGlyphs |= texture.getName().equals(GLYPH_SAMPLER) &&
+                    (type == ShaderDesc.ShaderDataType.SHADER_TYPE_SAMPLER2D || type == ShaderDesc.ShaderDataType.SHADER_TYPE_TEXTURE2D);
+        }
+        return readsGlyphs && readsFontEffects ? List.of(createDefaultSampler(GLYPH_SAMPLER)) : List.of();
+    }
+
+    private static List<String> getDeclaredSamplerNames(MaterialDesc.Builder materialBuilder) {
+        List<String> declaredSamplerNames = new ArrayList<>();
+        for (MaterialDesc.Sampler sampler : materialBuilder.getSamplersList()) {
+            declaredSamplerNames.add(sampler.getName());
+        }
+        return declaredSamplerNames;
+    }
+
+    private static void warnUndeclaredSamplers(IResource material, MaterialDesc.Builder materialBuilder, ShaderDesc.Builder shaderBuilder) {
+        String materialPath = material.getPath().startsWith("/") ? material.getPath() : "/" + material.getPath();
+        // Projects can't change the builtin materials or the ones generated from glTF files.
+        if (materialPath.startsWith("/builtins/") || material instanceof GltfMaterialResource) {
+            return;
+        }
+        List<String> undeclaredSamplerNames = getUndeclaredSamplerNames(getDeclaredSamplerNames(materialBuilder), shaderBuilder.getReflection());
+        if (!undeclaredSamplerNames.isEmpty()) {
+            logger.warning("%s", getUndeclaredSamplersMessage(materialPath, undeclaredSamplerNames));
+        }
+    }
+
     private static void buildPbrParameters(MaterialDesc.Builder materialBuilder, ShaderDesc.Builder shaderBuilder) {
         MaterialDesc.PbrParameters builtPbrParameters = makePbrParametersProtoMessage(shaderBuilder.getReflection());
         if (builtPbrParameters != null) {
@@ -292,6 +374,9 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
     // It is used for both the stand-alone invocation and during project building.
     private static MaterialDesc finalizeMaterial(MaterialDesc.Builder materialBuilder, ShaderDesc.Builder shaderBuilder) throws CompileExceptionError {
         migrateTexturesToSamplers(materialBuilder);
+        if (shaderBuilder != null) {
+            materialBuilder.addAllSamplers(getImplicitSamplers(getDeclaredSamplerNames(materialBuilder), shaderBuilder.getReflection()));
+        }
         buildVertexAttributes(materialBuilder);
         buildSamplers(materialBuilder);
         if (shaderBuilder != null) {
@@ -321,6 +406,8 @@ public class MaterialBuilder extends ProtoBuilder<MaterialDesc.Builder> {
         ShaderDesc.Builder shaderBuilder = ShaderDesc.newBuilder();
         shaderBuilder.mergeFrom(resShader.getContent());
 
+        migrateTexturesToSamplers(materialBuilder);
+        warnUndeclaredSamplers(res, materialBuilder, shaderBuilder);
         MaterialDesc materialDesc = finalizeMaterial(materialBuilder, shaderBuilder);
 
         task.output(0).setContent(materialDesc.toByteArray());
