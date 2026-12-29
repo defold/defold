@@ -330,7 +330,7 @@ namespace dmRender
     // generation-checked render item handles.
     struct RenderItemDispatch
     {
-        // Pending enabled-membership/tag edits, deduplicated by slot. Each record keeps
+        // Pending membership, tag and order edits, deduplicated by slot. Each record keeps
         // the tag key from before its first edit so an old cached entry can be found,
         // including after deletion or slot reuse. Small edits patch the caches in place.
         RenderItemCacheChange m_Changes[MAX_RENDER_ITEM_CACHE_CHANGES];
@@ -339,8 +339,8 @@ namespace dmRender
         // swaps out the slot using PersistentRenderItem::m_EnabledIndex for constant-time removal.
         dmArray<uint32_t> m_EnabledItems;
 
-        // Cached enabled slots sorted by material-tag key, then slot index. Pending edits
-        // are applied before drawing. This groups tags; final depth/batch ordering is separate.
+        // Enabled slots grouped by material tags and kept in submission order.
+        // Each pass filters these indices before applying its depth and batch order.
         dmArray<uint32_t> m_SortIndices;
 
         // Contiguous material-tag groups in m_SortIndices. Frame spans reference these
@@ -362,10 +362,14 @@ namespace dmRender
         // RENDERLIST_INVALID_DISPATCH before submission; reset by RenderListBegin().
         HRenderListDispatch m_FrameDispatch;
 
+        // Preserves logical sprite order when sprites move around in memory.
+        // Deleting A from three overlapping sprites A, B, C can leave C, B in memory.
+        // This flag ensures they still draw B, C when their sort keys are equal.
+        uint8_t m_OrderByUserData : 1;
+
         // Rebuild m_SortIndices and m_Ranges from m_EnabledItems before the next draw.
-        // Initially true; also set when the pending-edit queue overflows. Transform,
-        // bounds and camera changes do not require rebuilding this membership/tag cache.
-        bool m_RebuildCache;
+        // Set on first use, when the ordering mode changes or when the edit queue fills up.
+        uint8_t m_RebuildCache : 1;
     };
 
     struct MaterialTagList
@@ -789,9 +793,6 @@ namespace dmRender
     void FindRenderListRanges(uint32_t* first, size_t offset, size_t size, RenderListEntry* entries, FindRangeComparator& comp, void* ctx, RangeCallback callback );
 
     bool FindTagListRange(RenderListRange* ranges, uint32_t num_ranges, uint32_t tag_list_key, RenderListRange& range);
-
-    // Restore logical text/debug order for equal sort keys, independent of persistent slot reuse.
-    void SortRenderListBatchByUserData(const RenderListDispatchParams& params);
 
     // Set the renderer's time and clear submitted lights at the start of a frame,
     // on the render owner. Leaves the game's recording time unchanged.

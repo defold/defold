@@ -216,7 +216,7 @@ namespace dmGameSystem
                                 update_func, late_update_func, fixed_update_func, render_func, post_update_func, on_message_func, on_input_func, \
                                 on_reload_func, get_property_func, set_property_func, \
                                 iter_child_func, iter_property_func, \
-                                set_reads_transforms)\
+                                set_reads_transforms, render_type) \
     factory_result = dmResource::GetTypeFromExtension(factory, extension, &type);\
     if (factory_result != dmResource::RESULT_OK)\
     {\
@@ -250,7 +250,8 @@ namespace dmGameSystem
     component_type.m_ReadsTransforms = set_reads_transforms;\
     component_type.m_InstanceHasUserData = (uint32_t)true;\
     component_type.m_UpdateOrderPrio = prio;\
-    go_result = game_system ? RegisterComponentType(game_system, component_type) : dmGameObject::RegisterComponentType(regist, component_type);\
+    component_type.m_RenderTraversal = component_type.m_RenderFunction == CompCollectionProxyRender;\
+    go_result = game_system ? RegisterComponentType(game_system, component_type, render_type) : dmGameObject::RegisterComponentType(regist, component_type);\
     if (go_result != dmGameObject::RESULT_OK)\
         return go_result;
 
@@ -265,7 +266,7 @@ namespace dmGameSystem
                 &CompCollectionProxyUpdate, 0, 0, &CompCollectionProxyRender, &CompCollectionProxyPostUpdate, &CompCollectionProxyOnMessage, &CompCollectionProxyOnInput,
                 0, 0, 0,
                 &CompCollectionProxyIterChildren, 0,
-                0);
+                0, 0);
 
         // See gameobject_comp.cpp for these two component types:
         // Priority 200 is reserved for scriptc (read+write transforms)
@@ -280,7 +281,7 @@ namespace dmGameSystem
                 &CompCollisionObjectUpdate, 0, CompCollisionObjectFixedUpdate, 0, &CompCollisionObjectPostUpdate, &CompCollisionObjectOnMessage, 0,
                 &CompCollisionObjectOnReload, CompCollisionObjectGetProperty, CompCollisionObjectSetProperty,
                 0, CompCollisionIterProperties,
-                1);
+                1, 0);
 
         REGISTER_COMPONENT_TYPE("camerac", 500, render_context,
                 &CompCameraNewWorld, &CompCameraDeleteWorld,
@@ -288,7 +289,7 @@ namespace dmGameSystem
                 0, &CompCameraLateUpdate, 0, 0, 0, &CompCameraOnMessage, 0,
                 &CompCameraOnReload, CompCameraGetProperty, CompCameraSetProperty,
                 0, 0,
-                1);
+                1, 0);
 
         REGISTER_COMPONENT_TYPE("modelc", 700, model_context,
                 CompModelNewWorld, CompModelDeleteWorld,
@@ -296,7 +297,7 @@ namespace dmGameSystem
                 CompModelUpdate, CompModelLateUpdate, 0, CompModelRender, 0, CompModelOnMessage, 0,
                 0, CompModelGetProperty, CompModelSetProperty,
                 0, CompModelIterProperties,
-                0);
+                0, 0);
 
         // prio: 725  comp_mesh.cpp
 
@@ -308,7 +309,7 @@ namespace dmGameSystem
                 CompFactoryUpdate, 0, 0, 0, 0, CompFactoryOnMessage, 0,
                 0, CompFactoryGetProperty, 0,
                 0, 0,
-                0);
+                0, 0);
 
         REGISTER_COMPONENT_TYPE("collectionfactoryc", 950, collectionfactory_context,
                 CompCollectionFactoryNewWorld, CompCollectionFactoryDeleteWorld,
@@ -316,17 +317,19 @@ namespace dmGameSystem
                 CompCollectionFactoryUpdate, 0, 0, 0, 0, 0, 0,
                 0, CompCollectionFactoryGetProperty, 0,
                 0, 0,
-                0);
+                0, 0);
 
         // prio: 1000 comp_light.cpp
 
+        ComponentRenderType sprite_render_type;
+        GetSpriteRenderType(*sprite_context, &sprite_render_type);
         REGISTER_COMPONENT_TYPE("spritec", 1100, sprite_context,
                 CompSpriteNewWorld, CompSpriteDeleteWorld,
                 CompSpriteCreate, CompSpriteDestroy, 0, 0, CompSpriteAddToUpdate, CompSpriteGetComponent,
-                CompSpriteUpdate, CompSpriteLateUpdate, 0, CompSpriteRender, 0, CompSpriteOnMessage, 0,
+                CompSpriteUpdate, 0, 0, 0, 0, CompSpriteOnMessage, 0,
                 CompSpriteOnReload, CompSpriteGetProperty, CompSpriteSetProperty,
                 0, CompSpriteIterProperties,
-                1);
+                1, &sprite_render_type);
 
         // prio: 1200  comp_tilegrid.cpp
 
@@ -336,7 +339,7 @@ namespace dmGameSystem
                 CompLabelUpdate, CompLabelLateUpdate, 0, CompLabelRender, 0, CompLabelOnMessage, CompLabelOnInput,
                 CompLabelOnReload, CompLabelGetProperty, CompLabelSetProperty,
                 0, CompLabelIterProperties,
-                1);
+                1, 0);
 
         #undef REGISTER_COMPONENT_TYPE
 

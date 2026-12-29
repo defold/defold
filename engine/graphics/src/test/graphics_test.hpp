@@ -47,6 +47,7 @@ namespace dmGraphics
     void                          TestSetTextureFormats(HContext context, uint64_t formats);
     void                          TestSetAsyncTextureLoad(HContext context, bool enabled);
     void                          TestSetBufferCreationFailures(HContext context, bool vertex, bool index);
+    void                          TestSet32BitIndexSupport(HContext context, bool supported);
     // Null-adapter frame counters and borrowed main color0/depth storage.
     uint32_t                      TestGetBeginFrameCount(HContext context);
     uint32_t                      TestGetFlipCount(HContext context);

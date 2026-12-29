@@ -66,7 +66,9 @@ namespace dmGameObject
         uint32_t                m_TypeIndex : 16;
         uint32_t                m_InstanceHasUserData : 1;
         uint32_t                m_ReadsTransforms : 1;
-        uint32_t                m_Reserved : 14;
+        // This callback only visits child collections. It submits no rendering of its own.
+        uint32_t                m_RenderTraversal : 1;
+        uint32_t                m_Reserved : 13;
         uint16_t                m_UpdateOrderPrio;
 #if defined(DM_MEMORY_SCOPES)
         dmMemProfile::HScope    m_MemoryScope;

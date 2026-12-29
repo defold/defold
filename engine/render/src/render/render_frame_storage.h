@@ -37,9 +37,8 @@ namespace dmRender
     };
 
     /**
-     * Hard per-slot capacities for the fixed arena, tables and references, allocated once.
-     * Dynamic tables use separately allocated, reusable blocks while sharing the table limit.
-     * All payload alignment is at most 16 bytes.
+     * Initial storage per slot. These are hard limits unless growth is enabled.
+     * Explicit dynamic tables always use separate, reusable payload blocks.
      */
     struct RenderFrameLimits
     {
@@ -59,10 +58,10 @@ namespace dmRender
 
     /**
      * Current storage usage, used to allocate payloads, read tables and release references.
-     * TableCount includes tables trimmed to zero elements; each reservation appends one table.
+     * TableCount includes tables trimmed to zero elements. Packed ranges share one table.
      * PayloadBytes and DynamicPayloadBytes include alignment padding within their storage.
      * DynamicPayloadCapacity counts retained block payload bytes and survives reset;
-     * DynamicAllocationCount counts new blocks allocated during this capture, not table reservations.
+     * DynamicAllocationCount counts new blocks and metadata expansions during this capture.
      * CopiedBytes tracks bytes copied into tables, excluding alignment padding.
      */
     struct RenderFrameUsage
@@ -97,12 +96,13 @@ namespace dmRender
     typedef void (*FRenderFrameRelease)(void* context, void* resource);
 
     /**
-     * Allocate the fixed arena and metadata once. Dynamic blocks are allocated on demand
-     * during capture and retained for reuse until deletion.
-     * @param limits Hard payload, table and retained-reference capacities
-     * @return Empty frame storage, or null for unsupported capacities/allocation failure
+     * Allocate frame storage. Explicit dynamic tables use reusable blocks in both modes.
+     * @param limits Initial payload, table and reference capacities
+     * @param allow_growth Pass true to allow payload overflow into reusable blocks and
+     *                     grow the table and reference arrays. Pass false to enforce the limits.
+     * @return Empty frame storage, or null for unsupported capacities or allocation failure
      */
-    HRenderFrameStorage NewRenderFrame(const RenderFrameLimits& limits);
+    HRenderFrameStorage NewRenderFrame(const RenderFrameLimits& limits, bool allow_growth);
 
     /**
      * Release remaining references and delete storage on the game owner, after all CPU readers finish.
@@ -141,8 +141,9 @@ namespace dmRender
     RenderFrameResult FailRenderFrame(HRenderFrameStorage frame, RenderFrameResult error);
 
     /**
-     * Reserve an owned table in the fixed arena. Initialize every element before sealing; do not
-     * retain mutable access after publication. Errors are sticky until ResetRenderFrame.
+     * Reserve an owned table in the fixed arena, using a dynamic block if the
+     * arena fills up and growth is enabled. Initialize every element before sealing.
+     * Errors are sticky until ResetRenderFrame.
      * @param frame Building storage
      * @param type Caller-defined table type
      * @param count Nonzero element count; an empty frame contains no tables
@@ -168,6 +169,18 @@ namespace dmRender
      * @return RENDER_FRAME_OK, or a sticky argument/state/capacity/allocation error
      */
     RenderFrameResult AllocateRenderFrameDynamicTable(HRenderFrameStorage frame, uint32_t type, uint32_t count, uint32_t stride, uint32_t alignment, uint32_t* table_index, void** data);
+
+    /**
+     * Append a 16-byte aligned range to a dynamic byte table without moving earlier ranges.
+     * Start a new table if another payload intervened or the current block is full.
+     * @param frame Building storage
+     * @param type Caller-defined table type
+     * @param bytes Nonzero size of the new range
+     * @param table_index Initialize to UINT32_MAX for each capture, then reuse the returned index
+     * @param data Receives the start of the new range
+     * @return RENDER_FRAME_OK on success, otherwise a sticky capture error
+     */
+    RenderFrameResult AppendRenderFrameDynamicBytes(HRenderFrameStorage frame, uint32_t type, uint32_t bytes, uint32_t* table_index, void** data);
 
     /**
      * Reserve a table and copy its input bytes. The source remains caller-owned and may be

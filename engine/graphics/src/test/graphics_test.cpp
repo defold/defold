@@ -77,6 +77,11 @@ namespace dmGraphics
         ((NullContext*)context)->m_UseAsyncTextureLoad = enabled;
     }
 
+    void TestSet32BitIndexSupport(HContext context, bool supported)
+    {
+        ((NullContext*)context)->m_Disable32BitIndices = !supported;
+    }
+
     void TestSetBufferCreationFailures(HContext context, bool vertex, bool index)
     {
         NullContext* null_context = (NullContext*)context;
