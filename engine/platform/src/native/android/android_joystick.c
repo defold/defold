@@ -66,8 +66,8 @@ static int dmNativeAndroidDeviceAxisIndex(int joy, int axis)
     return NATIVE_ANDROID_GAMEPAD_NUMAXIS + axis;
 }
 
-static int32_t dmNativeAndroidConnectJoystick(int32_t deviceId, const char* deviceName, const char* deviceGuid,
-                                             unsigned int buttonMask, const float* axes, int axisCount)
+int32_t dmNativeAndroidConnectJoystick(int32_t deviceId, const char* deviceName, const char* deviceGuid,
+                                       unsigned int buttonMask, const float* axes, int axisCount)
 {
     for (int32_t joystickIndex = 0; joystickIndex <= NATIVE_JOYSTICK_LAST; joystickIndex++)
     {
@@ -148,6 +148,38 @@ static void dmNativeAndroidDisconnectJoystick(const int joystickIndex)
         dmNativeJoy[joystickIndex].NumButtons = 0;
         dmNativeWin.gamepadCallback(joystickIndex, 0);
     }
+}
+
+// Android can assign a new ID when a gamepad reconnects while paused. Free
+// missing devices first so the same scan can reuse their joystick indices.
+int dmNativeAndroidPrepareJoystickConnections(const int32_t* device_ids, int count, int32_t new_ids[NATIVE_JOYSTICK_LAST + 1])
+{
+    uint8_t present[NATIVE_JOYSTICK_LAST + 1] = { 0 };
+    int new_count = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        int slot = dmNativeAndroidFindJoystick(device_ids[i]);
+        if (slot >= 0)
+        {
+            present[slot] = 1;
+        }
+        else if (new_count <= NATIVE_JOYSTICK_LAST)
+        {
+            new_ids[new_count++] = device_ids[i];
+        }
+    }
+
+    int available = 0;
+    for (int slot = 0; slot <= NATIVE_JOYSTICK_LAST; ++slot)
+    {
+        if (!present[slot])
+        {
+            dmNativeAndroidDisconnectJoystick(slot);
+            ++available;
+        }
+    }
+
+    return new_count < available ? new_count : available;
 }
 
 //========================================================================
@@ -345,10 +377,7 @@ int dmNativeAndroidUpdateJoystick(const AInputEvent* event)
 
 int dmNativeAndroidDiscoverJoysticks(void)
 {
-    int32_t joystickIndex;
     int discovery_succeeded = 0;
-    int out_of_slots = 0;
-    int freed_slot = 0;
 
     int did_attach = 0;
     JNIEnv* env = JNIAttachCurrentThreadIfNeeded(&did_attach);
@@ -356,48 +385,15 @@ int dmNativeAndroidDiscoverJoysticks(void)
     {
         jobject native_activity = g_AndroidApp->activity->clazz;
 
-        jmethodID get_game_controller_device_ids = 0;
-        jmethodID get_game_controller_device_name = 0;
-        jmethodID get_game_controller_device_descriptor = 0;
-        jmethodID get_game_controller_device_vendor_id = 0;
-        jmethodID get_game_controller_device_product_id = 0;
-        jmethodID get_game_controller_device_button_mask = 0;
-        jmethodID get_game_controller_device_axes = 0;
         jintArray device_ids = 0;
         jsize device_ids_len = 0;
-        jint *device_ids_elements = 0;
+        jint* device_ids_elements = 0;
 
-        get_game_controller_device_ids = JNIGetMethodID(env, native_activity, "getGameControllerDeviceIds", "()[I");
+        jmethodID get_game_controller_device_ids = JNIGetMethodID(env, native_activity, "getGameControllerDeviceIds", "()[I");
         if (get_game_controller_device_ids == 0)
         {
             goto cleanup_and_early_exit;
         }
-        get_game_controller_device_name = JNIGetMethodID(env, native_activity, "getGameControllerDeviceName", "(I)Ljava/lang/String;");
-        if (get_game_controller_device_name == 0)
-        {
-            goto cleanup_and_early_exit;
-        }
-        get_game_controller_device_descriptor = JNIGetMethodID(env, native_activity, "getGameControllerDeviceDescriptor", "(I)Ljava/lang/String;");
-        if (get_game_controller_device_descriptor == 0)
-        {
-            goto cleanup_and_early_exit;
-        }
-        get_game_controller_device_vendor_id = JNIGetMethodID(env, native_activity, "getGameControllerDeviceVendorId", "(I)I");
-        if (get_game_controller_device_vendor_id == 0)
-        {
-            goto cleanup_and_early_exit;
-        }
-        get_game_controller_device_product_id = JNIGetMethodID(env, native_activity, "getGameControllerDeviceProductId", "(I)I");
-        if (get_game_controller_device_product_id == 0)
-        {
-            goto cleanup_and_early_exit;
-        }
-        get_game_controller_device_button_mask = JNIGetMethodID(env, native_activity, "getGameControllerDeviceButtonMask", "(I)I");
-        if (get_game_controller_device_button_mask == 0)
-            goto cleanup_and_early_exit;
-        get_game_controller_device_axes = JNIGetMethodID(env, native_activity, "getGameControllerDeviceAxes", "(I)[F");
-        if (get_game_controller_device_axes == 0)
-            goto cleanup_and_early_exit;
 
         device_ids = (*env)->CallObjectMethod(env, native_activity, get_game_controller_device_ids);
         if (JNICheckAndClearException(env) || device_ids == 0)
@@ -420,24 +416,50 @@ int dmNativeAndroidDiscoverJoysticks(void)
             }
         }
 
-        // Prepare connected gamepads to be refreshed only after discovery has
-        // returned a valid array. Earlier failures must leave their state intact.
-        for (joystickIndex = 0; joystickIndex <= NATIVE_JOYSTICK_LAST; joystickIndex++)
+        int32_t new_ids[NATIVE_JOYSTICK_LAST + 1];
+        int new_count = dmNativeAndroidPrepareJoystickConnections(device_ids_elements, device_ids_len, new_ids);
+        if (new_count > 0)
         {
-            if (dmNativeJoy[joystickIndex].State == NATIVE_ANDROID_GAMEPAD_CONNECTED)
+            jmethodID get_game_controller_device_name = JNIGetMethodID(env, native_activity, "getGameControllerDeviceName", "(I)Ljava/lang/String;");
+            if (get_game_controller_device_name == 0)
             {
-                dmNativeJoy[joystickIndex].State = NATIVE_ANDROID_GAMEPAD_REFRESHING;
+                goto cleanup_and_early_exit;
             }
-        }
-        discovery_succeeded = 1;
 
-        for (int i=0; i<device_ids_len; i++)
-        {
-            int32_t deviceId = device_ids_elements[i];
-            int deviceIndex = dmNativeAndroidFindJoystick(deviceId);
-            if (deviceIndex == -1)
+            jmethodID get_game_controller_device_descriptor = JNIGetMethodID(env, native_activity, "getGameControllerDeviceDescriptor", "(I)Ljava/lang/String;");
+            if (get_game_controller_device_descriptor == 0)
             {
-                jint jni_device_id = deviceId;
+                goto cleanup_and_early_exit;
+            }
+
+            jmethodID get_game_controller_device_vendor_id = JNIGetMethodID(env, native_activity, "getGameControllerDeviceVendorId", "(I)I");
+            if (get_game_controller_device_vendor_id == 0)
+            {
+                goto cleanup_and_early_exit;
+            }
+
+            jmethodID get_game_controller_device_product_id = JNIGetMethodID(env, native_activity, "getGameControllerDeviceProductId", "(I)I");
+            if (get_game_controller_device_product_id == 0)
+            {
+                goto cleanup_and_early_exit;
+            }
+
+            jmethodID get_game_controller_device_button_mask = JNIGetMethodID(env, native_activity, "getGameControllerDeviceButtonMask", "(I)I");
+            if (get_game_controller_device_button_mask == 0)
+            {
+                goto cleanup_and_early_exit;
+            }
+
+            jmethodID get_game_controller_device_axes = JNIGetMethodID(env, native_activity, "getGameControllerDeviceAxes", "(I)[F");
+            if (get_game_controller_device_axes == 0)
+            {
+                goto cleanup_and_early_exit;
+            }
+
+            for (int i = 0; i < new_count; ++i)
+            {
+                int connected = 0;
+                jint jni_device_id = new_ids[i];
                 jint vendor_id = 0;
                 jint product_id = 0;
                 jstring jni_device_name = 0;
@@ -451,69 +473,62 @@ int dmNativeAndroidDiscoverJoysticks(void)
                 int has_rx_ry = 0;
                 const char* deviceName = 0;
                 const char* deviceDescriptor = 0;
-                
+
                 jni_device_name = (*env)->CallObjectMethod(env, native_activity, get_game_controller_device_name, jni_device_id);
                 if (JNICheckAndClearException(env) || jni_device_name == 0)
                 {
-                    discovery_succeeded = 0;
-                    goto cleanup_and_break;
+                    goto cleanup_device;
                 }
 
                 jni_device_descriptor = (*env)->CallObjectMethod(env, native_activity, get_game_controller_device_descriptor, jni_device_id);
                 if (JNICheckAndClearException(env) || jni_device_descriptor == 0)
                 {
-                    discovery_succeeded = 0;
-                    goto cleanup_and_break;
+                    goto cleanup_device;
                 }
 
                 vendor_id = (*env)->CallIntMethod(env, native_activity, get_game_controller_device_vendor_id, jni_device_id);
                 if (JNICheckAndClearException(env))
                 {
-                    discovery_succeeded = 0;
-                    goto cleanup_and_break;
+                    goto cleanup_device;
                 }
 
                 product_id = (*env)->CallIntMethod(env, native_activity, get_game_controller_device_product_id, jni_device_id);
                 if (JNICheckAndClearException(env))
                 {
-                    discovery_succeeded = 0;
-                    goto cleanup_and_break;
+                    goto cleanup_device;
                 }
 
                 deviceName = (*env)->GetStringUTFChars(env, jni_device_name, 0);
                 if (JNICheckAndClearException(env) || deviceName == 0)
                 {
-                    discovery_succeeded = 0;
-                    goto cleanup_and_break;
+                    goto cleanup_device;
                 }
 
                 deviceDescriptor = (*env)->GetStringUTFChars(env, jni_device_descriptor, 0);
                 if (JNICheckAndClearException(env) || deviceDescriptor == 0)
                 {
-                    discovery_succeeded = 0;
-                    goto cleanup_and_break;
+                    goto cleanup_device;
                 }
 
                 button_mask = (unsigned int)(*env)->CallIntMethod(env, native_activity, get_game_controller_device_button_mask, jni_device_id);
                 if (JNICheckAndClearException(env))
                 {
-                    discovery_succeeded = 0;
-                    goto cleanup_and_break;
+                    goto cleanup_device;
                 }
+
                 jni_axes = (*env)->CallObjectMethod(env, native_activity, get_game_controller_device_axes, jni_device_id);
                 if (JNICheckAndClearException(env) || jni_axes == 0)
                 {
-                    discovery_succeeded = 0;
-                    goto cleanup_and_break;
+                    goto cleanup_device;
                 }
+
                 axis_count = (*env)->GetArrayLength(env, jni_axes) / 3;
                 if (axis_count > NATIVE_ANDROID_GAMEPAD_MAX_AXES)
                     axis_count = NATIVE_ANDROID_GAMEPAD_MAX_AXES;
                 (*env)->GetFloatArrayRegion(env, jni_axes, 0, axis_count * 3, axes);
                 if (JNICheckAndClearException(env))
                 {
-                    discovery_succeeded = 0;
-                    goto cleanup_and_break;
+                    goto cleanup_device;
                 }
                 if (axis_count >= 2) axis_mask |= 0x03;
                 if (axis_count >= 4) axis_mask |= 0x0c;
@@ -530,41 +545,43 @@ int dmNativeAndroidDiscoverJoysticks(void)
                 char deviceGuid[DEVICE_GUID_LENGTH + 1];
                 dmNativeAndroidCreateJoystickDeviceGuid((unsigned short)vendor_id, (unsigned short)product_id,
                     deviceDescriptor, button_mask, axis_mask, deviceGuid);
-                if (dmNativeAndroidConnectJoystick(deviceId, deviceName, deviceGuid, button_mask, axes, axis_count) == -1)
-                {
-                    out_of_slots = 1;
-                }
-cleanup_and_break:
+                connected = dmNativeAndroidConnectJoystick(jni_device_id, deviceName, deviceGuid, button_mask, axes, axis_count) >= 0;
+            cleanup_device:
                 if (jni_axes != 0)
+                {
                     (*env)->DeleteLocalRef(env, jni_axes);
+                }
+
                 if (deviceDescriptor != 0)
                 {
                     (*env)->ReleaseStringUTFChars(env, jni_device_descriptor, deviceDescriptor);
                 }
+
                 if (deviceName != 0)
                 {
                     (*env)->ReleaseStringUTFChars(env, jni_device_name, deviceName);
                 }
+
                 if (jni_device_descriptor != 0)
                 {
                     (*env)->DeleteLocalRef(env, jni_device_descriptor);
                 }
+
                 if (jni_device_name != 0)
                 {
                     (*env)->DeleteLocalRef(env, jni_device_name);
                 }
-                if (!discovery_succeeded)
+
+                if (!connected)
                 {
-                    break;
+                    goto cleanup_and_early_exit;
                 }
-            }
-            else
-            {
-                dmNativeJoy[deviceIndex].State = NATIVE_ANDROID_GAMEPAD_CONNECTED;
             }
         }
 
-cleanup_and_early_exit:
+        discovery_succeeded = 1;
+
+    cleanup_and_early_exit:
         if (device_ids_elements != 0)
         {
             (*env)->ReleaseIntArrayElements(env, device_ids, device_ids_elements, JNI_ABORT); // JNI_ABORT because we are not modifying elements
@@ -577,25 +594,7 @@ cleanup_and_early_exit:
         JNIDetachCurrentThreadIfNeeded(did_attach);
     }
 
-    // disconnect gamepads that we failed to refresh
-    for (joystickIndex = 0; joystickIndex <= NATIVE_JOYSTICK_LAST; joystickIndex++)
-    {
-        if (dmNativeJoy[joystickIndex].State == NATIVE_ANDROID_GAMEPAD_REFRESHING)
-        {
-            if (discovery_succeeded)
-            {
-                dmNativeAndroidDisconnectJoystick(joystickIndex);
-                freed_slot = 1;
-            }
-            else
-            {
-                dmNativeJoy[joystickIndex].State = NATIVE_ANDROID_GAMEPAD_CONNECTED;
-            }
-        }
-    }
-
-    // At capacity, a controller removed in this same scan held a slot until now.
-    return discovery_succeeded && !(out_of_slots && freed_slot);
+    return discovery_succeeded;
 }
 
 

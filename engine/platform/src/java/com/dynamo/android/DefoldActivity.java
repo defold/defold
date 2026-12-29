@@ -300,6 +300,10 @@ public class DefoldActivity extends NativeActivity implements InputManager.Input
 
         nativeOnCreate(this);
 
+        // The engine still polls events while the activity is paused.
+        InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
+        inputManager.registerInputDeviceListener(this, null);
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
             View decorView = getWindow().getDecorView();
             decorView.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
@@ -317,17 +321,15 @@ public class DefoldActivity extends NativeActivity implements InputManager.Input
     @Override
     protected void onResume() {
         super.onResume();
-        InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
-        inputManager.registerInputDeviceListener(this, null);
         // Include devices that were already connected or changed while paused.
         dmNativeRequestJoystickDiscovery();
     }
 
     @Override
-    protected void onPause() {
+    protected void onDestroy() {
         InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         inputManager.unregisterInputDeviceListener(this);
-        super.onPause();
+        super.onDestroy();
     }
 
     @Override

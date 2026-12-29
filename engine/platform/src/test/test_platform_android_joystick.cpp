@@ -208,6 +208,76 @@ class AndroidJoystickTest : public jc_test_base_class
     TestInputEvent m_Event;
 };
 
+struct GamepadEvent
+{
+    int m_Index;
+    int m_Connected;
+};
+
+static GamepadEvent g_GamepadEvents[2];
+static int          g_GamepadEventCount;
+
+static void RecordGamepadEvent(int index, int connected)
+{
+    if (g_GamepadEventCount < 2)
+    {
+        g_GamepadEvents[g_GamepadEventCount].m_Index = index;
+        g_GamepadEvents[g_GamepadEventCount].m_Connected = connected;
+    }
+
+    ++g_GamepadEventCount;
+}
+
+// Supply the device list and metadata that discovery normally reads from the Activity.
+static void DiscoverGamepads(const int32_t* device_ids, int count)
+{
+    Nativegamepadfun previous = dmNativeWin.gamepadCallback;
+    dmNativeWin.gamepadCallback = RecordGamepadEvent;
+    g_GamepadEventCount = 0;
+    int32_t new_ids[NATIVE_JOYSTICK_LAST + 1];
+    int new_count = dmNativeAndroidPrepareJoystickConnections(device_ids, count, new_ids);
+    for (int i = 0; i < new_count; ++i)
+    {
+        dmNativeAndroidConnectJoystick(new_ids[i], "Test Gamepad", "", 0, 0, 0);
+    }
+
+    dmNativeWin.gamepadCallback = previous;
+}
+
+// After a disconnect and reconnect while paused, the resume scan sees only the new ID.
+// Verify that HID receives a disconnect followed by a reconnect at index zero.
+TEST_F(AndroidJoystickTest, ReconnectWhilePaused)
+{
+    const int32_t device_ids[] = { 11 };
+    DiscoverGamepads(device_ids, 1);
+    ASSERT_EQ(2, g_GamepadEventCount);
+    ASSERT_EQ(0, g_GamepadEvents[0].m_Index);
+    ASSERT_EQ(0, g_GamepadEvents[0].m_Connected);
+    ASSERT_EQ(0, g_GamepadEvents[1].m_Index);
+    ASSERT_EQ(1, g_GamepadEvents[1].m_Connected);
+    ASSERT_EQ(11, dmNativeJoy[0].DeviceId);
+    ASSERT_EQ(NATIVE_ANDROID_GAMEPAD_DISCONNECTED, dmNativeJoy[1].State);
+}
+
+// Verify a single scan replaces a gamepad at capacity without moving the other players.
+TEST_F(AndroidJoystickTest, ReplaceAtCapacity)
+{
+    int32_t device_ids[NATIVE_JOYSTICK_LAST + 1];
+    for (int i = 0; i <= NATIVE_JOYSTICK_LAST; ++i)
+    {
+        device_ids[i] = 10 + i;
+    }
+
+    DiscoverGamepads(device_ids, NATIVE_JOYSTICK_LAST + 1);
+    device_ids[0] = 100;
+    DiscoverGamepads(device_ids, NATIVE_JOYSTICK_LAST + 1);
+    ASSERT_EQ(2, g_GamepadEventCount);
+    for (int i = 0; i <= NATIVE_JOYSTICK_LAST; ++i)
+    {
+        ASSERT_EQ(device_ids[i], dmNativeJoy[i].DeviceId);
+    }
+}
+
 // Verifies the measured Bluetooth DualSense GUID includes SDL's capability masks and byte order.
 TEST(AndroidJoystickGuid, DualSenseCapabilities)
 {

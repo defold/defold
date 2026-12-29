@@ -17,7 +17,6 @@
 
 #define NATIVE_ANDROID_GAMEPAD_DISCONNECTED   0
 #define NATIVE_ANDROID_GAMEPAD_CONNECTED      1
-#define NATIVE_ANDROID_GAMEPAD_REFRESHING     2
 
 // SDL reserves the last four Android GUID bytes for button and axis capabilities.
 static inline void dmNativeAndroidCreateJoystickDeviceGuid(unsigned short vendor, unsigned short product, const char* descriptor,
@@ -36,6 +35,10 @@ static inline void dmNativeAndroidCreateJoystickDeviceGuid(unsigned short vendor
 
 // Return nonzero for a handled gamepad key to suppress Android navigation fallback events.
 int dmNativeAndroidUpdateJoystick(const AInputEvent* event);
+// Disconnect missing devices and return the new IDs that fit in the available slots.
+int     dmNativeAndroidPrepareJoystickConnections(const int32_t* device_ids, int count, int32_t new_ids[NATIVE_JOYSTICK_LAST + 1]);
+int32_t dmNativeAndroidConnectJoystick(int32_t deviceId, const char* deviceName, const char* deviceGuid,
+                                       unsigned int buttonMask, const float* axes, int axisCount);
 // Returns zero if discovery needs to be retried on the next event poll.
 int  dmNativeAndroidDiscoverJoysticks(void);
 void dmNativeAndroidSetJoystickLayoutLegacy(int joy, int legacy);
