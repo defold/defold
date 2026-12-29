@@ -1826,6 +1826,8 @@ static void AssertInvalidRenderItem(dmRender::HRenderContext context, dmRender::
     ASSERT_FALSE(dmRender::Enable(context, item, true));
     ASSERT_FALSE(dmRender::Enable(context, item, false));
     ASSERT_FALSE(dmRender::SetWorldTransform(context, item, Matrix4::identity()));
+    ASSERT_FALSE(dmRender::SetWorldTransformIfChanged(context, item, Matrix4::identity()));
+    AssertMatrixUniformData(Matrix4::identity(), (const float*)&dmRender::GetRenderItemWorldTransform(context, item));
     ASSERT_FALSE(dmRender::SetBoundingSphere(context, item, Point3(0, 0, 0), 1.0f));
     ASSERT_FALSE(dmRender::SetBoundingAABB(context, item, Vector3(-1, -1, -1), Vector3(1, 1, 1)));
     ASSERT_FALSE(dmRender::SetBoundingOBB(context, item, Vector3(-1, -1, -1), Vector3(1, 1, 1)));
@@ -1977,6 +1979,9 @@ TEST_F(dmRenderTest, PersistentRenderItemLifecycle)
     ASSERT_EQ(dmRender::BOUNDING_VOLUME_NONE, context->m_PersistentRenderItems[slot].m_BoundingVolumeType);
     const Matrix4& replacement_transform = context->m_PersistentRenderItems[slot].m_WorldTransform;
     AssertMatrixUniformData(Matrix4::identity(), (const float*)&replacement_transform);
+    ASSERT_TRUE(dmRender::SetWorldTransformIfChanged(m_Context, replacement, Matrix4::translation(Vector3(1, 2, 3))));
+    AssertInvalidRenderItem(m_Context, item);
+    ASSERT_EQ(1.0f, dmRender::GetRenderItemWorldTransform(m_Context, replacement).getTranslation().getX());
     ASSERT_TRUE(dmRender::DeleteRenderItem(m_Context, replacement));
     dmRender::UnregisterRenderListDispatch(m_Context, dispatch);
     ASSERT_EQ(dispatch, dmRender::RegisterRenderListDispatch(m_Context, PersistentItemDispatch, 0, &drawn));
@@ -2341,7 +2346,7 @@ TEST_F(dmRenderTest, PersistentRenderItemTransform)
 
     world_transform = expected;
     world_transform.setTranslation(Vector3(0, 0, 2.5f));
-    ASSERT_TRUE(dmRender::SetWorldTransform(m_Context, first, world_transform));
+    ASSERT_TRUE(dmRender::SetWorldTransformIfChanged(m_Context, first, world_transform));
     ASSERT_FALSE(context->m_RenderItemDispatches[dispatch]->m_RebuildCache);
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_BACK_TO_FRONT));
     ASSERT_EQ(3u, visibility_count);
@@ -2351,6 +2356,11 @@ TEST_F(dmRenderTest, PersistentRenderItemTransform)
     dmRender::SubmitRenderListDispatch(m_Context, dispatch);
     dmRender::RenderListEnd(m_Context);
     AssertMatrixUniformData(world_transform, (const float*)&context->m_PersistentRenderItems[(uint32_t)first].m_WorldTransform);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_BACK_TO_FRONT));
+    ASSERT_EQ(5u, visibility_count);
+
+    // Unchanged model transforms preserve cached visibility.
+    ASSERT_TRUE(dmRender::SetWorldTransformIfChanged(m_Context, first, world_transform));
     ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_BACK_TO_FRONT));
     ASSERT_EQ(5u, visibility_count);
 

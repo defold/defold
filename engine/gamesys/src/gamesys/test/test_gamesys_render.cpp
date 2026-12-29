@@ -2362,6 +2362,148 @@ TEST_F(ModelTest, RetainedRenderItems)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+// The render item must follow its owner through reparenting, reuse of another
+// model's slot and a resource reload.
+TEST_F(ModelTest, RetainedTransformAfterReparentAndReuse)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const char* prototype = "/model/static_vertex_attributes.goc";
+    dmGameObject::HInstance parent = Spawn(m_Factory, m_Collection, prototype, dmHashString64("/parent"));
+    dmGameObject::HInstance child = Spawn(m_Factory, m_Collection, prototype, dmHashString64("/child"));
+    ASSERT_NE((dmGameObject::HInstance)0, parent);
+    ASSERT_NE((dmGameObject::HInstance)0, child);
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetParent(child, parent));
+    dmGameObject::SetPosition(parent, Point3(4, 5, 6));
+    dmGameObject::SetRotation(parent, Quat::rotationY(0.5f));
+    dmGameObject::SetPosition(child, Point3(2, 0, 0));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(2u, dmRender::TestGetPersistentRenderItemCount(m_RenderContext));
+    Matrix4 actual = dmRender::TestGetPersistentRenderItem(m_RenderContext, 1).m_WorldTransform;
+    ASSERT_EQ(0, memcmp(&dmGameObject::GetWorldMatrix(child), &actual, sizeof(actual)));
+
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetParent(child, 0));
+    dmGameObject::Delete(m_Collection, parent, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    dmGameObject::HInstance replacement = Spawn(m_Factory, m_Collection, prototype, dmHashString64("/replacement"));
+    ASSERT_NE((dmGameObject::HInstance)0, replacement);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/model/dynamic_vertex_attributes.modelc", 0));
+    dmGameObject::SetPosition(replacement, Point3(8, 9, 10));
+    dmGameObject::SetPosition(child, Point3(-3, 0, 2));
+    dmGameObject::SetRotation(child, Quat::rotationX(0.25f));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    actual = dmRender::TestGetPersistentRenderItem(m_RenderContext, 1).m_WorldTransform;
+    ASSERT_EQ(0, memcmp(&dmGameObject::GetWorldMatrix(child), &actual, sizeof(actual)));
+    actual = dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_WorldTransform;
+    ASSERT_EQ(0, memcmp(&dmGameObject::GetWorldMatrix(replacement), &actual, sizeof(actual)));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// A vacant slot must leave the next model and its render entry intact, including
+// when a single-mesh model reuses the slot before a model with a local offset.
+TEST_F(ModelTest, RenderEntriesFollowComponentSlots)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    const char* simple = "/model/static_vertex_attributes.goc";
+    const char* offset = "/model/static_vertex_attributes_offset.goc";
+
+    dmGameObject::HInstance first = Spawn(m_Factory, m_Collection, simple, dmHashString64("/first"));
+    dmGameObject::HInstance last  = Spawn(m_Factory, m_Collection, offset, dmHashString64("/last"));
+    ASSERT_NE((dmGameObject::HInstance)0, first);
+    ASSERT_NE((dmGameObject::HInstance)0, last);
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    uint32_t                 type;
+    dmGameObject::HComponent before;
+    dmGameObject::HComponent after;
+    const dmhash_t           model = dmHashString64("model");
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(last, model, &type, &before, 0));
+
+    dmGameObject::Delete(m_Collection, first, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    dmGameObject::SetPosition(last, Point3(2, 0, 0));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(3.0f, dmRender::TestGetPersistentRenderItem(m_RenderContext, 1).m_WorldTransform.getTranslation().getX());
+
+    dmGameObject::HInstance replacement = Spawn(m_Factory, m_Collection, simple, dmHashString64("/replacement"));
+    ASSERT_NE((dmGameObject::HInstance)0, replacement);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(last, model, &type, &after, 0));
+    ASSERT_EQ(before, after);
+
+    dmGameObject::SetPosition(last, Point3(4, 5, 6));
+    dmGameObject::SetPosition(replacement, Point3(8, 0, 0));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+
+    const Matrix4& a = dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_WorldTransform;
+    const Matrix4& b = dmRender::TestGetPersistentRenderItem(m_RenderContext, 1).m_WorldTransform;
+    ASSERT_EQ(8.0f, a.getTranslation().getX());
+    ASSERT_EQ(5.0f, b.getTranslation().getX()); // The model component adds an offset of (1, 2, 3).
+    ASSERT_EQ(7.0f, b.getTranslation().getY());
+    ASSERT_EQ(9.0f, b.getTranslation().getZ());
+
+    dmGameObject::Delete(m_Collection, last, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    dmGameObject::SetPosition(replacement, Point3(12, 0, 0));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_FALSE(dmRender::TestGetPersistentRenderItem(m_RenderContext, 1).m_Alive);
+    ASSERT_TRUE(dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_Alive);
+    ASSERT_EQ(12.0f, dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_WorldTransform.getTranslation().getX());
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// Reloading a rig can fail when the collection runs out of room for bone objects.
+// The game object must keep the same component and render index for the next reload.
+TEST_F(ModelTest, RenderEntryAfterFailedRigReload)
+{
+    dmGameObject::HCollection collection = dmGameObject::NewCollection("model_reload", m_Factory, m_Register, 2, 0);
+    ASSERT_NE((dmGameObject::HCollection)0, collection);
+    ASSERT_TRUE(dmGameObject::Init(collection));
+    dmGameObject::HInstance instance = Spawn(m_Factory, collection, "/model/static_vertex_attributes.goc", dmHashString64("/model"));
+    ASSERT_NE((dmGameObject::HInstance)0, instance);
+    ASSERT_TRUE(dmGameObject::Update(collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(collection));
+
+    uint32_t type;
+    dmGameObject::HComponent before;
+    dmGameObject::HComponent after;
+    const dmhash_t model = dmHashString64("model");
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(instance, model, &type, &before, 0));
+
+    const char* path = "/model/dynamic_vertex_attributes.modelc";
+    void* bytes;
+    uint32_t size;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, "/model/fox.modelc", &bytes, &size));
+    dmResource::Result result = dmResource::SetResource(m_Factory, dmHashString64(path), bytes, size);
+    free(bytes);
+    ASSERT_EQ(dmResource::RESULT_OK, result);
+    ASSERT_TRUE(dmGameObject::Update(collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(collection));
+    ASSERT_FALSE(dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_Alive);
+
+    // The failed reload must release the one bone that fit.
+    dmGameObject::HInstance extra = dmGameObject::New(collection, 0);
+    ASSERT_NE((dmGameObject::HInstance)0, extra);
+    dmGameObject::Delete(collection, extra, false);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, path, 0));
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(instance, model, &type, &after, 0));
+    ASSERT_EQ(before, after);
+    dmGameObject::SetPosition(instance, Point3(17, 0, 0));
+    ASSERT_TRUE(dmGameObject::Update(collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(collection));
+    ASSERT_TRUE(dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_Alive);
+    ASSERT_EQ(17.0f, dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_WorldTransform.getTranslation().getX());
+    ASSERT_TRUE(dmGameObject::Final(collection));
+    dmGameObject::DeleteCollection(collection);
+}
+
 static void ReloadMaterialTag(dmResource::HFactory factory, const char* path, const char* tag)
 {
     void*    bytes = 0;

@@ -213,7 +213,19 @@ namespace dmRender
         return ((uint64_t)item.m_Generation << 32) | index;
     }
 
-    bool SetWorldTransform(HRenderContext context, HRenderItem handle, const Matrix4& world_transform)
+    const Matrix4& GetRenderItemWorldTransform(HRenderContext context, HRenderItem handle)
+    {
+        const PersistentRenderItem* item = GetPersistentRenderItem(context, handle);
+        if (item)
+        {
+            return item->m_WorldTransform;
+        }
+
+        static const Matrix4 identity = Matrix4::identity();
+        return identity;
+    }
+
+    static bool UpdateWorldTransform(HRenderContext context, HRenderItem handle, const Matrix4& world_transform, bool force_visibility_update)
     {
         PersistentRenderItem* item = GetPersistentRenderItem(context, handle);
         if (!item)
@@ -221,12 +233,22 @@ namespace dmRender
             return false;
         }
 
-        bool changed = item->m_GpuSlot != ~0u && memcmp(&item->m_WorldTransform, &world_transform, sizeof(world_transform)) != 0;
-        item->m_WorldTransform = world_transform;
+        // Public calls can also signal changes to bounds owned by a visibility callback.
+        bool compare = !force_visibility_update || item->m_GpuSlot != ~0u;
+        bool changed = !compare || memcmp(&item->m_WorldTransform, &world_transform, sizeof(world_transform)) != 0;
         if (changed)
         {
-            MarkGpuWorldDirty(context, (uint32_t)handle);
+            item->m_WorldTransform = world_transform;
+            if (item->m_GpuSlot != ~0u)
+            {
+                MarkGpuWorldDirty(context, (uint32_t)handle);
+            }
         }
+        else if (!force_visibility_update)
+        {
+            return true;
+        }
+
         RenderListEntry& entry = context->m_RenderList[(uint32_t)handle];
         entry.m_WorldPosition = Point3(world_transform.getTranslation());
         if (entry.m_FrustumHash != FRUSTUM_HASH_GPU_CULLING)
@@ -234,6 +256,16 @@ namespace dmRender
             entry.m_FrustumHash = FRUSTUM_HASH_UNINITIALIZED;
         }
         return true;
+    }
+
+    bool SetWorldTransform(HRenderContext context, HRenderItem handle, const Matrix4& world_transform)
+    {
+        return UpdateWorldTransform(context, handle, world_transform, true);
+    }
+
+    bool SetWorldTransformIfChanged(HRenderContext context, HRenderItem handle, const Matrix4& world_transform)
+    {
+        return UpdateWorldTransform(context, handle, world_transform, false);
     }
 
     static bool SetBoundingVolume(HRenderContext context, HRenderItem handle, BoundingVolumeType type, const float* bounds)
