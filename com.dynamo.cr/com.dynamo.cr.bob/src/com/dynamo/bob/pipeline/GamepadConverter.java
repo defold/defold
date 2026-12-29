@@ -626,13 +626,36 @@ public final class GamepadConverter {
             return rightX == RecordedAxis.MATCH && rightY != RecordedAxis.CONFLICT;
         }
 
+        // A complete recording describes four centered axes and two endpoints.
+        // Which action receives each physical axis is a separate choice.
+        private boolean completeHidAxes() {
+            return sixthAxisTrigger && wholeTrigger("4") && centeredZ && wholeStickAxis(sources, "3")
+                    && wholeStickAxis(sources, "0") && wholeStickAxis(sources, "1");
+        }
+
+        // Axes 0, 1 and a whole trigger on 5 have the same indices in both
+        // packets. They cannot establish a different order for the buttons.
+        boolean commonTriggerAxes() {
+            if (!sixthAxisTrigger) {
+                return false;
+            }
+            for (var entry : sources.entrySet()) {
+                Binding source = entry.getValue();
+                if (isAxis(source) && !axis(source, "0") && !axis(source, "1")
+                        && !(isTrigger(entry.getKey()) && fullAxis(source, "5"))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         // Without a known profile, require an independent trigger endpoint
         // before adapting the recording to a five-axis DirectInput packet.
         private boolean recordedHidAxes() {
             if (!sixthAxisTrigger || triggerOnZ) {
                 return false;
             }
-            if (matchesRecordedX() || swappedRightStick) {
+            if (matchesRecordedX() || swappedRightStick || completeHidAxes()) {
                 return true;
             }
             if (rightX != RecordedAxis.ABSENT || rightY != RecordedAxis.MATCH) {
@@ -1008,12 +1031,19 @@ public final class GamepadConverter {
         }
 
         private static WindowsLayout legacyLayout(String guid, WindowsProfile profile, WindowsSources recording) {
-            if (profile == null) {
-                // Valid GDC subtype GUIDs already have a profile. A malformed alias is not a hardware recording.
-                return guid.startsWith(XINPUT_GUID_PREFIX) ? WindowsLayout.DIRECTINPUT : recording.physicalLayout();
-            }
-            if (profile.layout != WindowsLayout.XINPUT && profile.layout != WindowsLayout.SDL) {
+            // Preserve explicit database formats and the old generic XInput conversion.
+            if (profile != null && profile.layout != WindowsLayout.XINPUT && profile.layout != WindowsLayout.SDL) {
                 return profile.layout;
+            }
+            if (profile == null && guid.startsWith(XINPUT_GUID_PREFIX)) {
+                return WindowsLayout.DIRECTINPUT;
+            }
+            boolean generic = guid.equals(SDL_GUID_ALIASES.get("xinput"));
+            if (!generic && !recording.extraButton && recording.commonTriggerAxes()) {
+                return WindowsLayout.XINPUT_HID_EXACT;
+            }
+            if (profile == null) {
+                return recording.physicalLayout();
             }
             Map<String, Binding> sources = recording.sources;
             if (profile.layout == WindowsLayout.SDL && recording.extraButton) {
@@ -1039,14 +1069,13 @@ public final class GamepadConverter {
                     return recordedLayout(profile, recording);
                 }
             }
-            // RT is a5 in both layouts. Without a2 or a4, keep the recorded
-            // right Y on a3 regardless of button swaps on an exact hardware match.
             // Old Bob normalized the generic XInput fallback, so its buttons still matter.
             boolean partialY = recordedY && recording.rightX == RecordedAxis.ABSENT && !recording.extraButton
                     && !recording.usesAxis("2") && !recording.usesAxis("4");
-            if (partialY && (!guid.equals(SDL_GUID_ALIASES.get("xinput")) || recording.recordedButtons(true))) {
+            if (partialY && (!generic || recording.recordedButtons(true))) {
                 return WindowsLayout.XINPUT_HID_EXACT;
             }
+            // A row with SDL axes can still use the recorded HID button order.
             return recording.recordedButtons(false) ? WindowsLayout.SDL_HID : profile.layout;
         }
 

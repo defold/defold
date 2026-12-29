@@ -46,6 +46,20 @@ CalibrationSample AcceptSample(bool connected, const dmHID::GamepadPacket& sampl
     return SAMPLE_READY;
 }
 
+CalibrationSample ReadSample(dmHID::HContext context, dmHID::HGamepad& gamepad, dmHID::GamepadPacket* packet)
+{
+    // Update polls the window and can invalidate the selected gamepad.
+    // A second poll could advance the device GUID ahead of the HID packet.
+    dmHID::Update(context);
+    dmHID::GamepadPacket sample;
+    if (!gamepad || !dmHID::GetGamepadPacket(gamepad, &sample))
+    {
+        return SAMPLE_DISCONNECTED;
+    }
+
+    return AcceptSample(dmHID::IsGamepadConnected(gamepad), sample, packet);
+}
+
 bool FinishRecording(Driver* driver, bool xinput, const char* guid, const char* device)
 {
     if (driver->m_XInput != xinput)

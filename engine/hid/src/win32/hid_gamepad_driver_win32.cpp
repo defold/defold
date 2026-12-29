@@ -220,17 +220,21 @@ namespace dmHID
         return RECORDED_AXIS_MATCH;
     }
 
-    // Old Bob wrote SCALE for signed triggers too. A stick half starts
-    // at zero, unlike a full trigger whose released value is -1.
-    static uint32_t RecordedTriggerMask(const RecordedBinding& binding)
+    static uint32_t StickAxisMask(const char* value)
     {
-        const char* value = binding.m_Value;
-        if (!binding.m_HalfAxis || (!IsBinding(value, "a0", "a1") && !IsBinding(value, "a2", "a3")))
+        if (!IsBinding(value, "a0", "a1") && !IsBinding(value, "a2", "a3"))
         {
             return 0;
         }
 
         return 1U << (value[1] - '0');
+    }
+
+    // Old Bob wrote SCALE for signed triggers too. A stick half starts
+    // at zero, unlike a full trigger whose released value is -1.
+    static uint32_t RecordedTriggerMask(const RecordedBinding& binding)
+    {
+        return binding.m_HalfAxis ? StickAxisMask(binding.m_Value) : 0;
     }
 
     // Current Bob assets already name the packet. Only the three earlier
@@ -282,6 +286,7 @@ namespace dmHID
         static const char* original[] = { "b0", "b1", "a0", "a1", "a3", "a4" };
         DM_STATIC_ASSERT(DM_ARRAY_SIZE(original) == RY + 1, win32_original_fields);
         uint32_t original_fields = 0;
+        uint32_t centered_sticks = 0;
         bool conflicting_y_axis = false;
         bool stick_on_axis2 = false;
         bool stick_on_axis4 = false;
@@ -289,6 +294,7 @@ namespace dmHID
         bool stick_on_axis5 = false;
         bool centered_on_axis5 = false;
         bool needs_axis_layout = false;
+        bool common_axes = true;
         bool only_right_stick = true;
         bool needs_button_layout = false;
         bool unsupported_button = false;
@@ -391,6 +397,7 @@ namespace dmHID
             if (IsAxisBinding(value) && !IsBinding(value, "a0", "a1"))
             {
                 needs_axis_layout = true;
+                common_axes &= (i == LT || i == RT) && !bindings[index].m_HalfAxis && IsBinding(value, "a5");
                 // A whole trigger on a4 is compatible with a recording
                 // that skipped right X, even when LT and RT traded actions.
                 const bool trigger_on_axis4 = (i == LT || i == RT) && !bindings[index].m_HalfAxis && IsBinding(value, "a4");
@@ -400,6 +407,14 @@ namespace dmHID
 
             if (i >= LX && i <= RY)
             {
+                // Match Bob's wholeStickAxis after directional overrides.
+                // Either stick can receive both signs of a physical axis.
+                const RecordedBinding& positive = bindings[LX_POSITIVE + i - LX];
+                if (index == i && bindings[i].m_Negate != positive.m_Negate && IsBinding(positive.m_Value, value))
+                {
+                    centered_sticks |= StickAxisMask(value);
+                }
+
                 stick_on_axis2 |= IsBinding(value, "a2");
                 if (IsBinding(value, "a4"))
                 {
@@ -450,6 +465,7 @@ namespace dmHID
         // Triggers can trade actions or be skipped. A lone a5 fits both
         // layouts, while a lone a4 could be a physical DirectInput stick.
         const bool full_axes = !bindings[LT].m_HalfAxis && !bindings[RT].m_HalfAxis;
+        const bool complete_hid_axes = centered_sticks == 0xf && full_axes && IsBindingPair(bindings[LT].m_Value, bindings[RT].m_Value, "a4", "a5");
         const char* single_trigger = bindings[LT].m_Value && bindings[RT].m_Value ? 0 : (bindings[LT].m_Value ? bindings[LT].m_Value : bindings[RT].m_Value);
         // Old recordings can omit one stick axis or exchange a trigger
         // with a stick direction. Require a whole sixth axis and evidence
@@ -495,8 +511,10 @@ namespace dmHID
             result = right ? GAMEPAD_LAYOUT_XINPUT_HID : GAMEPAD_LAYOUT_DEVICE;
         }
         else if (layout == GAMEPAD_LAYOUT_UNSPECIFIED && !unsupported_button && !centered_on_axis4 && !centered_on_axis5 &&
-                 sixth_axis && !trigger_on_z && (recorded_x || recorded_y || swapped))
+                 sixth_axis && !trigger_on_z && (recorded_x || recorded_y || swapped || complete_hid_axes || common_axes))
         {
+            // The surviving axes identify a compatible packet, but cannot
+            // establish SDL button order. Keep the indices on this device only.
             result = GAMEPAD_LAYOUT_XINPUT_HID_EXACT;
         }
         else if (sdl_triggers && !stick_on_axis2 && !stick_on_axis5)

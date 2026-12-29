@@ -685,6 +685,49 @@ public class GamepadConverterTest extends AbstractProtoBuilderTest {
         }
     }
 
+    // Omitting the last stick axis must preserve all six recorded button indices, including untouched actions.
+    @Test
+    public void testXboxButtonOrderWithoutRightStick() throws Exception {
+        String[] buttons = { "back", "start", "leftstick", "rightstick", "leftshoulder", "rightshoulder" };
+        String pad = "030000005e0400008e02000000000000,Xbox,back:b4,start:b5,leftstick:b6,rightstick:b7,"
+                + "leftshoulder:b8,rightshoulder:b9,leftx:a0,lefty:a1,righttrigger:a5,platform:Windows,";
+        for (int i = 0; i < buttons.length; ++i) {
+            for (int j = i + 1; j < buttons.length; ++j) {
+                String swap = swapControls(pad, buttons[i], buttons[j]);
+                for (String row : List.of(swap, swap.replace("5e0400008e02", "341200007856"))) {
+                    GamepadMapRuntime withY = windowsMapping(row + "righty:a3,");
+                    GamepadMapRuntime withoutY = windowsMapping(row);
+                    assertOnlyInputsRemoved(withY, withoutY, Gamepad.GAMEPAD_RSTICK_UP, Gamepad.GAMEPAD_RSTICK_DOWN);
+                    assertEquals(row, withY.getDirectInputButtonsList(), withoutY.getDirectInputButtonsList());
+                    assertEquals(row, windowsMapping(row + "defold:xinput-hid,").getMapList(), withoutY.getMapList());
+                }
+            }
+        }
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT, windowsMapping(pad + "defold:xinput,").getLayout());
+        assertEquals(GamepadMapLayout.GAMEPAD_LAYOUT_DIRECTINPUT, windowsMapping(pad + "defold:directinput,").getLayout());
+        assertNotEquals(GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT_HID_EXACT, windowsMapping("xinput" + pad.substring(32)).getLayout());
+    }
+
+    // A six-axis recording describes the same physical sticks after either pair is reassigned or inverted.
+    @Test
+    public void testUnlistedStickReassignment() throws Exception {
+        String pad = "03000000341200007856000000000000,Unlisted,a:b0,b:b1,x:b2,y:b3,back:b4,start:b5,"
+                + "leftstick:b6,rightstick:b7,leftshoulder:b8,rightshoulder:b9,";
+        for (String sticks : List.of("leftx:a2,lefty:a3,rightx:a0,righty:a1",
+                "righty:a1,rightx:a0,lefty:a2~,leftx:a3", "leftx:a3,lefty:a2,rightx:a1,righty:a0",
+                "rightx:a0,righty:a1,lefty:a3,+leftx:+a2,-leftx:-a2")) {
+            for (String triggers : List.of("lefttrigger:a4,righttrigger:a5", "lefttrigger:a5,righttrigger:a4")) {
+                String row = pad + sticks + "," + triggers + ",platform:Windows,";
+                GamepadMapRuntime map = windowsMapping(row);
+                assertEquals(row, GamepadMapLayout.GAMEPAD_LAYOUT_XINPUT_HID_EXACT, map.getLayout());
+                assertEquals(row, windowsMapping(row + "defold:xinput-hid,").getMapList(), map.getMapList());
+                assertEquals(row, GamepadMapLayout.GAMEPAD_LAYOUT_DIRECTINPUT, windowsMapping(row + "defold:directinput,").getLayout());
+                assertEquals(row, GamepadMapLayout.GAMEPAD_LAYOUT_DIRECTINPUT,
+                        windowsMapping(row.replaceAll("(left|right)trigger:a5,", "")).getLayout());
+            }
+        }
+    }
+
     // Pre-marker GDC recordings can exchange sticks and skip LT. The physical Z axis stays centered.
     @Test
     public void testRecordedStickReassignment() throws Exception {

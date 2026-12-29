@@ -157,7 +157,21 @@ both possible owners in all four timings.
 
 ### Recording compatibility
 
-Older Windows recordings lack a driver tag. Bob and the HID driver use
+Bob honors driver tags first. For older rows it checks the original device
+profile and the surviving physical sources before inferring button order.
+A complete capture with centered axes 0 through 3 and triggers on 4 and 5
+keeps its stick assignments even when the sticks trade places. On an
+unlisted device this requires an exact hardware match.
+
+A whole trigger on axis 5 and axes 0 and 1 are common to both layouts.
+If only these axes remain, a skipped right stick gives no reason to reorder
+the buttons. An untagged recording then keeps its original button indices
+on the exact device. An SDL remap with the same ambiguous sources needs
+an explicit driver tag to request SDL button order. The generic XInput
+mapping retains the conversion used by the original compiler.
+
+Bob writes the selected layout to the asset. For pre-marker recordings
+the HID driver recovers it from the stored row. Both readers use
 the same evidence for a split stick. At least one direction must use the
 recorded axis. A skipped direction, a button or a hat leaves that evidence
 intact. Resolve all four stick axes into their logical directions before

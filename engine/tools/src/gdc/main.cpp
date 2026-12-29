@@ -90,12 +90,6 @@ dmHID::HContext g_HidContext = 0;
 
 static volatile bool g_SkipTrigger = false;
 
-static void UpdateHID(HWindow window)
-{
-    dmHID::Update(g_HidContext);
-    dmPlatform::PollEvents(window);
-}
-
 static void PrintGamepadPacketDebug(dmHID::HGamepad gamepad, dmHID::GamepadPacket* packet)
 {
     printf("\tdebug packet:");
@@ -160,24 +154,12 @@ static bool IsXInput(dmHID::HGamepad gamepad)
            (dmHID::GetGamepadMappingSupport(g_HidContext, gamepad) & dmHID::GAMEPAD_MAPPING_SUPPORT_AUTOMATIC) != 0;
 }
 
-static CalibrationSample ReadSample(HWindow window, dmHID::HGamepad& gamepad, dmHID::GamepadPacket* packet)
-{
-    UpdateHID(window);
-    dmHID::GamepadPacket sample;
-    if (!gamepad || !dmHID::GetGamepadPacket(gamepad, &sample))
-    {
-        return SAMPLE_DISCONNECTED;
-    }
-
-    return AcceptSample(dmHID::IsGamepadConnected(gamepad), sample, packet);
-}
-
-static bool WaitForGamepadReady(HWindow window, dmHID::HGamepad& gamepad, dmHID::GamepadPacket* packet, bool debug_input)
+static bool WaitForGamepadReady(dmHID::HGamepad& gamepad, dmHID::GamepadPacket* packet, bool debug_input)
 {
     const uint32_t wait_steps = 300;
     for (uint32_t step = 0; step < wait_steps; ++step)
     {
-        CalibrationSample status = ReadSample(window, gamepad, packet);
+        CalibrationSample status = ReadSample(g_HidContext, gamepad, packet);
         if (status == SAMPLE_DISCONNECTED)
         {
             gamepad = dmHID::INVALID_GAMEPAD_HANDLE;
@@ -328,7 +310,7 @@ retry:
     const uint32_t wait_steps = 180;
     for (uint32_t step = 0; step < wait_steps && gamepad_count == 0; ++step)
     {
-        UpdateHID(window);
+        dmHID::Update(g_HidContext);
 
         gamepad_count = 0;
         for (uint32_t i = 0; i < dmHID::MAX_GAMEPAD_COUNT; ++i)
@@ -414,7 +396,7 @@ retry:
     }
     printf("* Using SDL gamepad packet layout.\n");
 
-    if (!WaitForGamepadReady(window, gamepad, &packet, debug_input))
+    if (!WaitForGamepadReady(gamepad, &packet, debug_input))
     {
         if (!gamepad)
         {
@@ -441,7 +423,7 @@ retry:
     timer = wait_delay;
     for (int w = wait_count; w > 0; --w, --wait_count)
     {
-        CalibrationSample status = ReadSample(window, gamepad, &packet);
+        CalibrationSample status = ReadSample(g_HidContext, gamepad, &packet);
         if (status == SAMPLE_DISCONNECTED)
         {
             goto retry;
@@ -505,7 +487,7 @@ retry:
                 break;
             }
 
-            CalibrationSample status = ReadSample(window, gamepad, &packet);
+            CalibrationSample status = ReadSample(g_HidContext, gamepad, &packet);
             if (status == SAMPLE_DISCONNECTED)
             {
                 goto retry;
@@ -580,8 +562,7 @@ retry:
         }
     }
 
-    UpdateHID(window);
-    if (!gamepad || !dmHID::IsGamepadConnected(gamepad))
+    if (ReadSample(g_HidContext, gamepad, &packet) == SAMPLE_DISCONNECTED)
     {
         goto retry;
     }

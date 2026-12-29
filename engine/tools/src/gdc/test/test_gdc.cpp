@@ -13,11 +13,55 @@
 // specific language governing permissions and limitations under the License.
 
 
+#if defined(DM_PLATFORM_WINDOWS)
+#include "mock_win32_joystick.h"
+#include <hid_gamepad_mapping.h>
+#endif
+
 #define JC_TEST_IMPLEMENTATION
 #include <jc_test/jc_test.h>
 
 #include "../mapping.h"
 #include <dlib/platform.h>
+
+#if defined(DM_PLATFORM_WINDOWS)
+// The final calibration sample and the device identity must come from the same poll.
+TEST(Gdc, HandoffDuringCalibration)
+{
+    InitMockJoystickContext();
+    g_Mock.m_DirectLayout = MOCK_DIRECT_XBOX;
+    g_Mock.m_DirectButtonCount = 10;
+    HWindow window = dmPlatform::NewWindow();
+    ASSERT_TRUE(window);
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    params.m_Hidden = true;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+
+    dmHID::NewContextParams hid_params;
+    dmHID::HContext context = dmHID::NewContext(hid_params);
+    dmHID::SetWindow(context, window);
+    ASSERT_TRUE(dmHID::Init(context));
+    dmHID::HGamepad selected = dmHID::GetGamepad(context, 0);
+    dmHID::SetGamepadMappingChangedCallback(context, InvalidateCalibration, &selected);
+    dmHID::GamepadPacket packet;
+    g_Mock.m_DirectReads = 0;
+    EXPECT_EQ(SAMPLE_READY, ReadSample(context, selected, &packet));
+    EXPECT_EQ(1U, g_Mock.m_DirectReads);
+
+    g_Mock.m_Connected[3] = true;
+    g_Mock.m_XInputHidPath = g_Mock.m_DirectPaths[0];
+    SendMessageW(dmPlatform::GetWindowsHWND(window), WM_DEVICECHANGE, 0, 0);
+    EXPECT_EQ(SAMPLE_DISCONNECTED, ReadSample(context, selected, &packet));
+    EXPECT_EQ(dmHID::INVALID_GAMEPAD_HANDLE, selected);
+
+    dmHID::SetGamepadMappingChangedCallback(context, 0, 0);
+    dmHID::Final(context);
+    dmHID::DeleteContext(context);
+    dmPlatform::DeleteWindow(window);
+}
+#endif
 
 static Driver EmptyRecording(bool xinput)
 {
