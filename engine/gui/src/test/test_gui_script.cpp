@@ -1485,8 +1485,8 @@ TEST_F(dmGuiScriptTest, TestCancelAnimationAll)
         dmVMath::Vector3 currentDiagonal = Vector3(t1[0][0], t1[1][1], t1[2][2]);
 
         // Make sure that the values don't change after the animations were cancelled
-        ASSERT_LE(Vectormath::Aos::lengthSqr(currentTranslation - translation), epsilon);
-        ASSERT_LE(Vectormath::Aos::lengthSqr(currentDiagonal - postScaleDiagonal), epsilon);
+        ASSERT_LE(dmVMath::LengthSqr(currentTranslation - translation), epsilon);
+        ASSERT_LE(dmVMath::LengthSqr(currentDiagonal - postScaleDiagonal), epsilon);
 
         ++ticks;
     }

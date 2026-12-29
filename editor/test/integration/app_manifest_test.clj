@@ -1785,6 +1785,45 @@
         (is (false? (:dirty save-data)))
         (is (= content (resource-node/save-data-content save-data)))))))
 
+;; Verifies independent screenshot and video exclusions in a saved app manifest.
+(deftest independent-screenshot-exclusion-test
+  (test-util/with-loaded-project
+    (let [node
+          (test-util/resource-node project "/app_manifest/default.appmanifest")]
+      (g/set-property! node :exclude-screenshots true)
+      (is (true? (g/node-value node :exclude-screenshots)))
+      (is (false? (g/node-value node :exclude-record)))
+      (let [saved
+            (yaml/load (resource-node/save-data-content (g/node-value node :save-data)) keyword)]
+        (doseq [platform app-manifest/desktop]
+          (is (= ["screenshot" "screenshot_script" "screenshot_service"]
+                 (get-in saved [:platforms platform :context :excludeLibs])))
+          (is (= ["Screenshot" "ScriptScreenshot" "ScreenshotService"]
+                 (get-in saved [:platforms platform :context :excludeSymbols])))))
+      (g/set-property! node :exclude-record true)
+      (g/set-property! node :exclude-screenshots false)
+      (is (true? (g/node-value node :exclude-record)))
+      (is (false? (g/node-value node :exclude-screenshots))))))
+
+;; Toggling Exclude Screenshots must preserve lib-prefixed Windows exclusions.
+(deftest preserve-custom-windows-screenshot-exclusions-test
+  (let [path [:platforms :x86_64-win32 :context :excludeLibs]
+
+        exclusions
+        ["libscreenshot" "libscreenshot_script" "libscreenshot_service"]
+
+        manifest (assoc-in {} path exclusions)
+        initial-content (yaml/dump manifest)]
+    (test-util/with-temp-project-content
+      {"/custom.appmanifest" (data/string->lines initial-content)}
+      (let [node (test-util/resource-node project "/custom.appmanifest")]
+        (g/set-property! node :exclude-screenshots true)
+        (g/set-property! node :exclude-screenshots false)
+        (let [save-data (g/node-value node :save-data)
+              content (resource-node/save-data-content save-data)
+              saved (yaml/load content keyword)]
+          (is (= exclusions (get-in saved path))))))))
+
 (deftest modification-test
   (test-util/with-loaded-project
     (let [manifest (test-util/resource-node project "/app_manifest/default.appmanifest")

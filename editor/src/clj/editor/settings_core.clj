@@ -46,7 +46,7 @@
     (conj settings {:path path :value value})))
 
 (defn- non-blank [vals]
-  (remove string/blank? vals))
+  (filterv (complement string/blank?) vals))
 
 (def ^:private empty-parse-state
   {:current-category nil :settings []})
@@ -55,24 +55,38 @@
   (when-let [[_ new-category] (re-find #"^\s*\[([^\]]*)\]" line)]
     (assoc parse-state :current-category new-category)))
 
-(defn- parse-setting-line [parse-state line]
-  (when-let [[_ key value] (seq (map string/trim (re-find #"([^=]+)=(.*)" line)))]
-    (let [[cleaned-path index-string] (non-blank (string/split key #"\#"))]
-      (when-let [setting-path (seq (non-blank (string/split cleaned-path #"\.")))]
-        (when-not (:current-category parse-state)
-          (throw (Exception. (format "Setting without a category: %s" setting-path))))
+(defn- parse-error [parse-state on-error message-format value]
+  (case on-error
+    :skip parse-state
+    :throw (throw (Exception. (format message-format value)))))
+
+(defn- parse-setting-line [parse-state line on-error]
+  (when-let [[_ key value] (re-find #"([^=]+)=(.*)" line)]
+    (let [value (string/trim value)
+
+          [cleaned-path index-string]
+          (-> key string/trim (string/split #"\#") non-blank)
+
+          setting-path
+          (some-> cleaned-path (string/split #"\.") non-blank coll/not-empty)]
+      (cond
+        (nil? setting-path) nil
+
+        (nil? (:current-category parse-state))
+        (parse-error parse-state on-error "Setting without a category: %s" setting-path)
+
+        :else
         (let [full-path (into [(:current-category parse-state)] setting-path)]
           ;; For non-list values, the value will be a string.
           ;; For list values, we build up a vector of strings that we then join
           ;; into comma-separated strings in the parse-state->settings function.
           (if (nil? index-string)
             (update parse-state :settings conj {:path full-path :value value})
-            (update parse-state :settings (fn [settings]
-                                            (let [entries (or (get-setting settings full-path) [])]
-                                              (set-setting settings full-path (conj entries value)))))))))))
-
-(defn- parse-error [line]
-  (throw (Exception. (format "Invalid setting line: %s" line))))
+            (let [settings (:settings parse-state)
+                  entries (or (get-setting settings full-path) [])]
+              (when (vector? entries)
+                (assoc parse-state :settings
+                       (set-setting settings full-path (conj entries value)))))))))))
 
 (defn- parse-state->settings [parse-state]
   ;; After parsing, list values will be vectors of strings.
@@ -85,7 +99,14 @@
                                           value)))))
         (:settings parse-state)))
 
-(defn parse-settings [reader]
+(defn parse-settings
+  "Parse settings from a reader
+
+  Optional kv-args:
+    :on-error    how to handle malformed lines, either :throw (default) or
+                 :skip to continue in the current category"
+  [reader & {:keys [on-error] :or {on-error :throw}}]
+  {:pre [(case on-error (:throw :skip) true false)]}
   (transduce
     (comp
       (map string/trim)
@@ -95,8 +116,8 @@
        (parse-state->settings parse-state))
       ([parse-state line]
        (or (parse-category-line parse-state line)
-           (parse-setting-line parse-state line)
-           (parse-error line))))
+           (parse-setting-line parse-state line on-error)
+           (parse-error parse-state on-error "Invalid setting line: %s" line))))
     empty-parse-state
     (line-seq reader)))
 

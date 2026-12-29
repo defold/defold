@@ -35,6 +35,7 @@ struct CustomMessageData1
 
 void HandleMessage(dmMessage::Message *message_object, void *user_ptr)
 {
+    ASSERT_EQ(0u, (uint32_t)((uintptr_t)message_object->m_Data % 16));
     switch(message_object->m_Id)
     {
         case m_HashMessage1:

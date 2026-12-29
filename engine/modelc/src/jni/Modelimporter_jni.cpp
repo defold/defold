@@ -1882,27 +1882,27 @@ bool J2C_CreateMorphTarget(JNIEnv* env, TypeInfos* types, jobject obj, MorphTarg
     {
         jobject field_object = env->GetObjectField(obj, types->m_MorphTargetJNI.positions);
         if (field_object) {
-            uint32_t tmp_count;
-            float* tmp = dmJNI::J2C_CreateFloatArray(env, (jfloatArray)field_object, &tmp_count);
-            out->m_Positions.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Positions.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Positions.Size();
+            if (count) env->GetFloatArrayRegion((jfloatArray)field_object, 0, count, (jfloat*)out->m_Positions.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_MorphTargetJNI.normals);
         if (field_object) {
-            uint32_t tmp_count;
-            float* tmp = dmJNI::J2C_CreateFloatArray(env, (jfloatArray)field_object, &tmp_count);
-            out->m_Normals.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Normals.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Normals.Size();
+            if (count) env->GetFloatArrayRegion((jfloatArray)field_object, 0, count, (jfloat*)out->m_Normals.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_MorphTargetJNI.tangents);
         if (field_object) {
-            uint32_t tmp_count;
-            float* tmp = dmJNI::J2C_CreateFloatArray(env, (jfloatArray)field_object, &tmp_count);
-            out->m_Tangents.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Tangents.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Tangents.Size();
+            if (count) env->GetFloatArrayRegion((jfloatArray)field_object, 0, count, (jfloat*)out->m_Tangents.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
@@ -1923,54 +1923,54 @@ bool J2C_CreateMesh(JNIEnv* env, TypeInfos* types, jobject obj, Mesh* out) {
     {
         jobject field_object = env->GetObjectField(obj, types->m_MeshJNI.positions);
         if (field_object) {
-            uint32_t tmp_count;
-            float* tmp = dmJNI::J2C_CreateFloatArray(env, (jfloatArray)field_object, &tmp_count);
-            out->m_Positions.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Positions.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Positions.Size();
+            if (count) env->GetFloatArrayRegion((jfloatArray)field_object, 0, count, (jfloat*)out->m_Positions.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_MeshJNI.normals);
         if (field_object) {
-            uint32_t tmp_count;
-            float* tmp = dmJNI::J2C_CreateFloatArray(env, (jfloatArray)field_object, &tmp_count);
-            out->m_Normals.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Normals.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Normals.Size();
+            if (count) env->GetFloatArrayRegion((jfloatArray)field_object, 0, count, (jfloat*)out->m_Normals.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_MeshJNI.tangents);
         if (field_object) {
-            uint32_t tmp_count;
-            float* tmp = dmJNI::J2C_CreateFloatArray(env, (jfloatArray)field_object, &tmp_count);
-            out->m_Tangents.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Tangents.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Tangents.Size();
+            if (count) env->GetFloatArrayRegion((jfloatArray)field_object, 0, count, (jfloat*)out->m_Tangents.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_MeshJNI.colors);
         if (field_object) {
-            uint32_t tmp_count;
-            float* tmp = dmJNI::J2C_CreateFloatArray(env, (jfloatArray)field_object, &tmp_count);
-            out->m_Colors.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Colors.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Colors.Size();
+            if (count) env->GetFloatArrayRegion((jfloatArray)field_object, 0, count, (jfloat*)out->m_Colors.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_MeshJNI.weights);
         if (field_object) {
-            uint32_t tmp_count;
-            float* tmp = dmJNI::J2C_CreateFloatArray(env, (jfloatArray)field_object, &tmp_count);
-            out->m_Weights.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Weights.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Weights.Size();
+            if (count) env->GetFloatArrayRegion((jfloatArray)field_object, 0, count, (jfloat*)out->m_Weights.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_MeshJNI.bones);
         if (field_object) {
-            uint32_t tmp_count;
-            uint32_t* tmp = dmJNI::J2C_CreateUIntArray(env, (jintArray)field_object, &tmp_count);
-            out->m_Bones.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Bones.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Bones.Size();
+            if (count) env->GetIntArrayRegion((jintArray)field_object, 0, count, (jint*)out->m_Bones.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
@@ -1978,9 +1978,9 @@ bool J2C_CreateMesh(JNIEnv* env, TypeInfos* types, jobject obj, Mesh* out) {
     {
         jobject field_object = env->GetObjectField(obj, types->m_MeshJNI.texCoords0);
         if (field_object) {
-            uint32_t tmp_count;
-            float* tmp = dmJNI::J2C_CreateFloatArray(env, (jfloatArray)field_object, &tmp_count);
-            out->m_TexCoords0.Set(tmp, tmp_count, tmp_count, false);
+            out->m_TexCoords0.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_TexCoords0.Size();
+            if (count) env->GetFloatArrayRegion((jfloatArray)field_object, 0, count, (jfloat*)out->m_TexCoords0.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
@@ -1988,9 +1988,9 @@ bool J2C_CreateMesh(JNIEnv* env, TypeInfos* types, jobject obj, Mesh* out) {
     {
         jobject field_object = env->GetObjectField(obj, types->m_MeshJNI.texCoords1);
         if (field_object) {
-            uint32_t tmp_count;
-            float* tmp = dmJNI::J2C_CreateFloatArray(env, (jfloatArray)field_object, &tmp_count);
-            out->m_TexCoords1.Set(tmp, tmp_count, tmp_count, false);
+            out->m_TexCoords1.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_TexCoords1.Size();
+            if (count) env->GetFloatArrayRegion((jfloatArray)field_object, 0, count, (jfloat*)out->m_TexCoords1.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
@@ -2004,9 +2004,9 @@ bool J2C_CreateMesh(JNIEnv* env, TypeInfos* types, jobject obj, Mesh* out) {
     {
         jobject field_object = env->GetObjectField(obj, types->m_MeshJNI.indices);
         if (field_object) {
-            uint32_t tmp_count;
-            uint32_t* tmp = dmJNI::J2C_CreateUIntArray(env, (jintArray)field_object, &tmp_count);
-            out->m_Indices.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Indices.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Indices.Size();
+            if (count) env->GetIntArrayRegion((jintArray)field_object, 0, count, (jint*)out->m_Indices.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
@@ -2015,18 +2015,19 @@ bool J2C_CreateMesh(JNIEnv* env, TypeInfos* types, jobject obj, Mesh* out) {
     {
         jobject field_object = env->GetObjectField(obj, types->m_MeshJNI.morphTargets);
         if (field_object) {
-            uint32_t tmp_count;
-            MorphTarget* tmp = J2C_CreateMorphTargetArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_MorphTargets.Set(tmp, tmp_count, tmp_count, false);
+            out->m_MorphTargets.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_MorphTargets.Size();
+            if (count) memset(out->m_MorphTargets.Begin(), 0, sizeof(MorphTarget) * count);
+            J2C_CreateMorphTargetArrayInPlace(env, types, (jobjectArray)field_object, out->m_MorphTargets.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_MeshJNI.morphBaseWeights);
         if (field_object) {
-            uint32_t tmp_count;
-            float* tmp = dmJNI::J2C_CreateFloatArray(env, (jfloatArray)field_object, &tmp_count);
-            out->m_MorphBaseWeights.Set(tmp, tmp_count, tmp_count, false);
+            out->m_MorphBaseWeights.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_MorphBaseWeights.Size();
+            if (count) env->GetFloatArrayRegion((jfloatArray)field_object, 0, count, (jfloat*)out->m_MorphBaseWeights.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
@@ -2039,9 +2040,10 @@ bool J2C_CreateModel(JNIEnv* env, TypeInfos* types, jobject obj, Model* out) {
     {
         jobject field_object = env->GetObjectField(obj, types->m_ModelJNI.meshes);
         if (field_object) {
-            uint32_t tmp_count;
-            Mesh* tmp = J2C_CreateMeshArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Meshes.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Meshes.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Meshes.Size();
+            if (count) memset(out->m_Meshes.Begin(), 0, sizeof(Mesh) * count);
+            J2C_CreateMeshArrayInPlace(env, types, (jobjectArray)field_object, out->m_Meshes.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
@@ -2089,9 +2091,9 @@ bool J2C_CreateBone(JNIEnv* env, TypeInfos* types, jobject obj, Bone* out) {
     {
         jobject field_object = env->GetObjectField(obj, types->m_BoneJNI.children);
         if (field_object) {
-            uint32_t tmp_count;
-            Bone** tmp = J2C_CreateBonePtrArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Children.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Children.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Children.Size();
+            J2C_CreateBonePtrArrayInPlace(env, types, (jobjectArray)field_object, out->m_Children.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
@@ -2104,9 +2106,10 @@ bool J2C_CreateSkin(JNIEnv* env, TypeInfos* types, jobject obj, Skin* out) {
     {
         jobject field_object = env->GetObjectField(obj, types->m_SkinJNI.bones);
         if (field_object) {
-            uint32_t tmp_count;
-            Bone* tmp = J2C_CreateBoneArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Bones.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Bones.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Bones.Size();
+            if (count) memset(out->m_Bones.Begin(), 0, sizeof(Bone) * count);
+            J2C_CreateBoneArrayInPlace(env, types, (jobjectArray)field_object, out->m_Bones.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
@@ -2114,9 +2117,9 @@ bool J2C_CreateSkin(JNIEnv* env, TypeInfos* types, jobject obj, Skin* out) {
     {
         jobject field_object = env->GetObjectField(obj, types->m_SkinJNI.boneRemap);
         if (field_object) {
-            uint32_t tmp_count;
-            uint32_t* tmp = dmJNI::J2C_CreateUIntArray(env, (jintArray)field_object, &tmp_count);
-            out->m_BoneRemap.Set(tmp, tmp_count, tmp_count, false);
+            out->m_BoneRemap.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_BoneRemap.Size();
+            if (count) env->GetIntArrayRegion((jintArray)field_object, 0, count, (jint*)out->m_BoneRemap.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
@@ -2167,9 +2170,9 @@ bool J2C_CreateNode(JNIEnv* env, TypeInfos* types, jobject obj, Node* out) {
     {
         jobject field_object = env->GetObjectField(obj, types->m_NodeJNI.children);
         if (field_object) {
-            uint32_t tmp_count;
-            Node** tmp = J2C_CreateNodePtrArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Children.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Children.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Children.Size();
+            J2C_CreateNodePtrArrayInPlace(env, types, (jobjectArray)field_object, out->m_Children.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
@@ -2204,45 +2207,48 @@ bool J2C_CreateNodeAnimation(JNIEnv* env, TypeInfos* types, jobject obj, NodeAni
     {
         jobject field_object = env->GetObjectField(obj, types->m_NodeAnimationJNI.translationKeys);
         if (field_object) {
-            uint32_t tmp_count;
-            KeyFrame* tmp = J2C_CreateKeyFrameArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_TranslationKeys.Set(tmp, tmp_count, tmp_count, false);
+            out->m_TranslationKeys.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_TranslationKeys.Size();
+            if (count) memset(out->m_TranslationKeys.Begin(), 0, sizeof(KeyFrame) * count);
+            J2C_CreateKeyFrameArrayInPlace(env, types, (jobjectArray)field_object, out->m_TranslationKeys.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_NodeAnimationJNI.rotationKeys);
         if (field_object) {
-            uint32_t tmp_count;
-            KeyFrame* tmp = J2C_CreateKeyFrameArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_RotationKeys.Set(tmp, tmp_count, tmp_count, false);
+            out->m_RotationKeys.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_RotationKeys.Size();
+            if (count) memset(out->m_RotationKeys.Begin(), 0, sizeof(KeyFrame) * count);
+            J2C_CreateKeyFrameArrayInPlace(env, types, (jobjectArray)field_object, out->m_RotationKeys.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_NodeAnimationJNI.scaleKeys);
         if (field_object) {
-            uint32_t tmp_count;
-            KeyFrame* tmp = J2C_CreateKeyFrameArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_ScaleKeys.Set(tmp, tmp_count, tmp_count, false);
+            out->m_ScaleKeys.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_ScaleKeys.Size();
+            if (count) memset(out->m_ScaleKeys.Begin(), 0, sizeof(KeyFrame) * count);
+            J2C_CreateKeyFrameArrayInPlace(env, types, (jobjectArray)field_object, out->m_ScaleKeys.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_NodeAnimationJNI.morphWeightKeyTimes);
         if (field_object) {
-            uint32_t tmp_count;
-            float* tmp = dmJNI::J2C_CreateFloatArray(env, (jfloatArray)field_object, &tmp_count);
-            out->m_MorphWeightKeyTimes.Set(tmp, tmp_count, tmp_count, false);
+            out->m_MorphWeightKeyTimes.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_MorphWeightKeyTimes.Size();
+            if (count) env->GetFloatArrayRegion((jfloatArray)field_object, 0, count, (jfloat*)out->m_MorphWeightKeyTimes.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_NodeAnimationJNI.morphWeightKeyValues);
         if (field_object) {
-            uint32_t tmp_count;
-            float* tmp = dmJNI::J2C_CreateFloatArray(env, (jfloatArray)field_object, &tmp_count);
-            out->m_MorphWeightKeyValues.Set(tmp, tmp_count, tmp_count, false);
+            out->m_MorphWeightKeyValues.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_MorphWeightKeyValues.Size();
+            if (count) env->GetFloatArrayRegion((jfloatArray)field_object, 0, count, (jfloat*)out->m_MorphWeightKeyValues.Begin());
             env->DeleteLocalRef(field_object);
         }
     }
@@ -2258,9 +2264,10 @@ bool J2C_CreateAnimation(JNIEnv* env, TypeInfos* types, jobject obj, Animation* 
     {
         jobject field_object = env->GetObjectField(obj, types->m_AnimationJNI.nodeAnimations);
         if (field_object) {
-            uint32_t tmp_count;
-            NodeAnimation* tmp = J2C_CreateNodeAnimationArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_NodeAnimations.Set(tmp, tmp_count, tmp_count, false);
+            out->m_NodeAnimations.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_NodeAnimations.Size();
+            if (count) memset(out->m_NodeAnimations.Begin(), 0, sizeof(NodeAnimation) * count);
+            J2C_CreateNodeAnimationArrayInPlace(env, types, (jobjectArray)field_object, out->m_NodeAnimations.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
@@ -2287,99 +2294,108 @@ bool J2C_CreateScene(JNIEnv* env, TypeInfos* types, jobject obj, Scene* out) {
     {
         jobject field_object = env->GetObjectField(obj, types->m_SceneJNI.nodes);
         if (field_object) {
-            uint32_t tmp_count;
-            Node* tmp = J2C_CreateNodeArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Nodes.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Nodes.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Nodes.Size();
+            if (count) memset(out->m_Nodes.Begin(), 0, sizeof(Node) * count);
+            J2C_CreateNodeArrayInPlace(env, types, (jobjectArray)field_object, out->m_Nodes.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_SceneJNI.models);
         if (field_object) {
-            uint32_t tmp_count;
-            Model* tmp = J2C_CreateModelArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Models.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Models.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Models.Size();
+            if (count) memset(out->m_Models.Begin(), 0, sizeof(Model) * count);
+            J2C_CreateModelArrayInPlace(env, types, (jobjectArray)field_object, out->m_Models.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_SceneJNI.skins);
         if (field_object) {
-            uint32_t tmp_count;
-            Skin* tmp = J2C_CreateSkinArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Skins.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Skins.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Skins.Size();
+            if (count) memset(out->m_Skins.Begin(), 0, sizeof(Skin) * count);
+            J2C_CreateSkinArrayInPlace(env, types, (jobjectArray)field_object, out->m_Skins.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_SceneJNI.rootNodes);
         if (field_object) {
-            uint32_t tmp_count;
-            Node** tmp = J2C_CreateNodePtrArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_RootNodes.Set(tmp, tmp_count, tmp_count, false);
+            out->m_RootNodes.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_RootNodes.Size();
+            J2C_CreateNodePtrArrayInPlace(env, types, (jobjectArray)field_object, out->m_RootNodes.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_SceneJNI.animations);
         if (field_object) {
-            uint32_t tmp_count;
-            Animation* tmp = J2C_CreateAnimationArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Animations.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Animations.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Animations.Size();
+            if (count) memset(out->m_Animations.Begin(), 0, sizeof(Animation) * count);
+            J2C_CreateAnimationArrayInPlace(env, types, (jobjectArray)field_object, out->m_Animations.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_SceneJNI.materials);
         if (field_object) {
-            uint32_t tmp_count;
-            Material* tmp = J2C_CreateMaterialArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Materials.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Materials.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Materials.Size();
+            if (count) memset(out->m_Materials.Begin(), 0, sizeof(Material) * count);
+            J2C_CreateMaterialArrayInPlace(env, types, (jobjectArray)field_object, out->m_Materials.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_SceneJNI.samplers);
         if (field_object) {
-            uint32_t tmp_count;
-            Sampler* tmp = J2C_CreateSamplerArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Samplers.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Samplers.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Samplers.Size();
+            if (count) memset(out->m_Samplers.Begin(), 0, sizeof(Sampler) * count);
+            J2C_CreateSamplerArrayInPlace(env, types, (jobjectArray)field_object, out->m_Samplers.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_SceneJNI.images);
         if (field_object) {
-            uint32_t tmp_count;
-            Image* tmp = J2C_CreateImageArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Images.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Images.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Images.Size();
+            if (count) memset(out->m_Images.Begin(), 0, sizeof(Image) * count);
+            J2C_CreateImageArrayInPlace(env, types, (jobjectArray)field_object, out->m_Images.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_SceneJNI.textures);
         if (field_object) {
-            uint32_t tmp_count;
-            Texture* tmp = J2C_CreateTextureArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Textures.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Textures.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Textures.Size();
+            if (count) memset(out->m_Textures.Begin(), 0, sizeof(Texture) * count);
+            J2C_CreateTextureArrayInPlace(env, types, (jobjectArray)field_object, out->m_Textures.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_SceneJNI.buffers);
         if (field_object) {
-            uint32_t tmp_count;
-            Buffer* tmp = J2C_CreateBufferArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_Buffers.Set(tmp, tmp_count, tmp_count, false);
+            out->m_Buffers.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_Buffers.Size();
+            if (count) memset(out->m_Buffers.Begin(), 0, sizeof(Buffer) * count);
+            J2C_CreateBufferArrayInPlace(env, types, (jobjectArray)field_object, out->m_Buffers.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }
     {
         jobject field_object = env->GetObjectField(obj, types->m_SceneJNI.dynamicMaterials);
         if (field_object) {
-            uint32_t tmp_count;
-            Material** tmp = J2C_CreateMaterialPtrArray(env, types, (jobjectArray)field_object, &tmp_count);
-            out->m_DynamicMaterials.Set(tmp, tmp_count, tmp_count, false);
+            out->m_DynamicMaterials.EnsureSize(env->GetArrayLength((jarray)field_object));
+            uint32_t count = out->m_DynamicMaterials.Size();
+            J2C_CreateMaterialPtrArrayInPlace(env, types, (jobjectArray)field_object, out->m_DynamicMaterials.Begin(), count);
             env->DeleteLocalRef(field_object);
         }
     }

@@ -21,7 +21,6 @@
 #include <dlib/jobsystem.h>
 #include <dlib/mutex.h>
 #include <dmsdk/dlib/atomic.h>
-#include <dmsdk/vectormath/cpp/vectormath_aos.h>
 #include <dlib/opaque_handle_container.h>
 #include <platform/window.h>
 
@@ -63,6 +62,7 @@ namespace dmGraphics
         OpenGLSampler m_Sampler;
         OpenGLSampler m_SamplerDirty;
         uint16_t      m_AllocatedMipMapMask; // glTexImage defines each mip separately.
+        uint8_t       m_UseRGBAForRGB : 1;
     };
 
     struct OpenGLTextureBinding

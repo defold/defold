@@ -20,6 +20,7 @@
 #include <dlib/dstrings.h>
 #include <dlib/log.h>
 #include <dlib/math.h>
+#include <dlib/memory.h>
 #include <dlib/thread.h>
 #include <dlib/hash.h>
 
@@ -554,8 +555,15 @@ namespace dmGraphics
         {
             return 0;
         }
+
+        char* buffer;
+        if (dmMemory::AlignedMalloc((void**)&buffer, alignof(Vector4), size ? size : 1) != dmMemory::RESULT_OK)
+        {
+            return 0;
+        }
+
         VertexBuffer* vb = new VertexBuffer();
-        vb->m_Buffer = new char[size];
+        vb->m_Buffer = buffer;
         vb->m_Copy = 0x0;
         vb->m_Base.m_Size = size;
         vb->m_DataSetCount = 0;
@@ -573,7 +581,7 @@ namespace dmGraphics
             return;
         VertexBuffer* vb = (VertexBuffer*)buffer;
         assert(vb->m_Copy == 0x0);
-        delete [] vb->m_Buffer;
+        dmMemory::AlignedFree(vb->m_Buffer);
         delete vb;
     }
 
@@ -581,13 +589,22 @@ namespace dmGraphics
     {
         VertexBuffer* vb = (VertexBuffer*)buffer;
         assert(vb->m_Copy == 0x0);
+        char* new_buffer;
+        if (dmMemory::AlignedMalloc((void**)&new_buffer, alignof(Vector4), size ? size : 1) != dmMemory::RESULT_OK)
+        {
+            return;
+        }
+
+        if (data)
+        {
+            memcpy(new_buffer, data, size);
+        }
+
         ++vb->m_DataSetCount;
         vb->m_DataSetBytes += size;
-        delete [] vb->m_Buffer;
-        vb->m_Buffer = new char[size];
+        dmMemory::AlignedFree(vb->m_Buffer);
+        vb->m_Buffer = new_buffer;
         vb->m_Base.m_Size = size;
-        if (data != 0x0)
-            memcpy(vb->m_Buffer, data, size);
     }
 
     static void NullSetVertexBufferSubData(HVertexBuffer buffer, uint32_t offset, uint32_t size, const void* data)
@@ -1242,7 +1259,7 @@ namespace dmGraphics
     }
 
     // Tests Only
-    const Vector4& GetConstantV4Ptr(HContext _context, HUniformLocation base_location)
+    Vector4 GetConstantV4(HContext _context, HUniformLocation base_location)
     {
         assert(_context);
         NullContext* context = (NullContext*) _context;
@@ -1257,8 +1274,9 @@ namespace dmGraphics
         ProgramResourceBinding& pgm_res = program->m_BaseProgram.m_ResourceBindings[set][binding];
         uint32_t offset                 = pgm_res.m_UniformBufferOffset + buffer_offset;
 
-        Vector4* ptr = (Vector4*) (program->m_UniformData + offset);
-        return *ptr;
+        Vector4 value;
+        memcpy(&value, program->m_UniformData + offset, sizeof(value));
+        return value;
     }
 
     static inline void WriteConstantData(NullProgram* program, uint32_t offset, uint8_t* data_ptr, uint32_t data_size)
@@ -1447,6 +1465,10 @@ namespace dmGraphics
 
     static void NullDeleteRenderTarget(HContext context, HRenderTarget render_target)
     {
+        if (context->m_BoundRenderTarget == render_target)
+        {
+            g_NullContext->m_CurrentFrameBuffer = &g_NullContext->m_MainFrameBuffer;
+        }
         DM_MUTEX_OPTIONAL_SCOPED_LOCK(g_NullContext->m_BaseContext.m_AssetHandleContainerMutex);
         NullRenderTarget* rt = GetAssetFromContainer<NullRenderTarget>(g_NullContext->m_BaseContext.m_AssetHandleContainer, render_target);
 
@@ -1489,7 +1511,7 @@ namespace dmGraphics
             }
         }
 
-        context->m_BaseContext.m_OffscreenTargetBound = rt != 0;
+        context->m_BaseContext.m_BoundRenderTarget = rt ? render_target : DM_RENDER_TARGET_BACKBUFFER;
         context->m_CurrentFrameBuffer = rt ?
             (rt->m_Base.m_TextureType == TEXTURE_TYPE_CUBE_MAP ? &rt->m_CubeMapFrameBuffers[params.m_CubeMapFace] : &rt->m_FrameBuffer) :
             &context->m_MainFrameBuffer;
@@ -1791,6 +1813,8 @@ namespace dmGraphics
             delete [] (char*)tex->m_Data;
         }
 
+        tex->m_UploadSize = params.m_Data && !params.m_SubUpdate ? params.m_DataSize : 0;
+        tex->m_UploadMip = params.m_MipMap;
         tex->m_Base.m_Format = params.m_Format;
         // Allocate even for 0x0 size so that the rendertarget dummies will work.
         tex->m_Data = new char[params.m_DataSize];
@@ -1850,10 +1874,33 @@ namespace dmGraphics
         ((NullContext*) context)->m_Textures[unit] = 0;
     }
 
-    static void NullReadPixels(HContext context, int32_t x, int32_t y, uint32_t width, uint32_t height, void* buffer, uint32_t buffer_size)
+    static Result NullReadbackPixels(HContext context, const PixelReadback& read, void* buffer)
     {
-        assert (buffer_size >= width * height * 4);
-        memset(buffer, 0, width * height * 4);
+        // The null adapter only retains the last complete upload.
+        if (!read.m_Texture)
+        {
+            return RESULT_NOT_SUPPORTED;
+        }
+        DM_MUTEX_OPTIONAL_SCOPED_LOCK(context->m_AssetHandleContainerMutex);
+        const NullTexture* texture = GetAssetFromContainer<NullTexture>(context->m_AssetHandleContainer, read.m_Texture);
+        const ReadbackParams& p = read.m_Params;
+        if (!texture || !texture->m_Data || !texture->m_UploadSize || texture->m_UploadMip != p.m_MipMap)
+        {
+            return RESULT_NOT_SUPPORTED;
+        }
+        const uint32_t width = dmMath::Max(1u, (uint32_t)texture->m_Base.m_Width >> p.m_MipMap);
+        const uint32_t height = dmMath::Max(1u, (uint32_t)texture->m_Base.m_Height >> p.m_MipMap);
+        PixelReadbackLayout layout = GetReadbackLayout(read, texture->m_Base.m_Format, 1, 1);
+        layout.m_RowPitch = width * layout.m_PixelSize;
+        layout.m_SlicePitch = (uint64_t)height * layout.m_RowPitch;
+        const uint32_t first = p.m_Z + p.m_Slice;
+        if ((first + read.m_SliceCount) * layout.m_SlicePitch > texture->m_UploadSize)
+        {
+            return RESULT_NOT_SUPPORTED;
+        }
+        const uint8_t* src = (const uint8_t*)texture->m_Data + first * layout.m_SlicePitch + p.m_Y * layout.m_RowPitch + p.m_X * layout.m_PixelSize;
+        CopyReadback(read, layout, src, buffer);
+        return RESULT_OK;
     }
 
     static void NullEnableState(HContext context, State state)
@@ -2125,8 +2172,13 @@ namespace dmGraphics
     void* MapVertexBuffer(HContext context, HVertexBuffer buffer, BufferAccess access)
     {
         VertexBuffer* vb = (VertexBuffer*)buffer;
-        vb->m_Copy = new char[vb->m_Base.m_Size];
-        memcpy(vb->m_Copy, vb->m_Buffer, vb->m_Base.m_Size);
+        uint32_t size = vb->m_Base.m_Size;
+        if (dmMemory::AlignedMalloc((void**)&vb->m_Copy, alignof(Vector4), size ? size : 1) != dmMemory::RESULT_OK)
+        {
+            return 0;
+        }
+
+        memcpy(vb->m_Copy, vb->m_Buffer, size);
         return vb->m_Copy;
     }
 
@@ -2134,7 +2186,7 @@ namespace dmGraphics
     {
         VertexBuffer* vb = (VertexBuffer*)buffer;
         memcpy(vb->m_Buffer, vb->m_Copy, vb->m_Base.m_Size);
-        delete [] vb->m_Copy;
+        dmMemory::AlignedFree(vb->m_Copy);
         vb->m_Copy = 0x0;
         return true;
     }

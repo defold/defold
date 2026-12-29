@@ -36,6 +36,7 @@ namespace dmGraphics
     const static uint8_t              DM_MAX_FRAMES_IN_FLIGHT                  = 3; // In flight frames - number of concurrent frames being processed
     const static uint8_t              MAX_FENCE_RESOURCES_TO_DESTROY_PER_ENTRY = 2; // Increase if necessary (or make fully dynamic)
     static const VkPipelineStageFlags STORAGE_BUFFER_GRAPHICS_STAGES           = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    const VkDeviceSize                MAX_DEVICE_BUFFER_SIZE                   = 0x7fffffff;
     const uint64_t                    TEXTURE_UPLOAD_IDLE_BUDGET               = 16 * 1024 * 1024;
     const uint64_t                    BUFFER_UPLOAD_IDLE_BUDGET                = 16 * 1024 * 1024;
     const uint64_t                    BUFFER_UPLOAD_FRAME_CACHE_LIMIT          = 64 * 1024 * 1024;
@@ -729,8 +730,7 @@ namespace dmGraphics
     void DestroyRenderTarget(VkDevice vk_device, VulkanRenderTarget::VulkanHandle* handle);
 
     // Get functions
-    uint32_t              GetPhysicalDeviceCount(VkInstance vkInstance);
-    void                  GetPhysicalDevices(VkInstance vkInstance, PhysicalDevice** deviceListOut, uint32_t deviceListSize, void* pNextFeature);
+    VkResult              GetPhysicalDevices(VkInstance vkInstance, dmArray<PhysicalDevice>& device_list, void* pNextFeatures);
     // Use the first compatible type without avoided properties. On unified memory devices
     // all compatible types may share those properties, so keep the first one as a fallback.
     bool                  GetMemoryTypeIndex(const VkPhysicalDeviceMemoryProperties& properties, uint32_t type_filter, VkMemoryPropertyFlags required_flags, uint32_t* memory_index_out, VkMemoryPropertyFlags avoided_flags = 0);
@@ -754,6 +754,7 @@ namespace dmGraphics
     VkResult        QueueSubmit(LogicalDevice* logical_device, uint32_t submit_count, const VkSubmitInfo* submit_info, VkFence fence);
     VkResult        QueuePresent(LogicalDevice* logical_device, const VkPresentInfoKHR* present_info);
     VkResult        SubmitCommandBuffer(LogicalDevice* logical_device, VkCommandBuffer cmd, VkFence* fence_out);
+    VkResult        WaitForSubmittedCommands(LogicalDevice* logical_device, VkFence fence);
     VkResult        EndSingleTimeCommands(LogicalDevice* logical_device, VkCommandPool pool, VkCommandBuffer cmd);
 
     // Implemented in graphics_vulkan_swap_chain.cpp

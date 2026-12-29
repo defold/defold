@@ -123,30 +123,6 @@ namespace
             return certificates;
         }
     }
-
-    static bool ValidatePeerCertificateChain(CFReadStreamRef read_stream)
-    {
-        if (g_TrustedCertificates == 0)
-        {
-            return true;
-        }
-
-        SecTrustRef trust = (SecTrustRef)CFReadStreamCopyProperty(read_stream, kCFStreamPropertySSLPeerTrust);
-        if (trust == 0)
-        {
-            return false;
-        }
-
-        OSStatus status = SecTrustSetAnchorCertificates(trust, g_TrustedCertificates);
-        if (status == errSecSuccess)
-        {
-            status = SecTrustSetAnchorCertificatesOnly(trust, true);
-        }
-
-        bool trusted = status == errSecSuccess && SecTrustEvaluateWithError(trust, 0);
-        CFRelease(trust);
-        return trusted;
-    }
 }
 
 namespace dmSSLSocket
@@ -157,7 +133,40 @@ namespace dmSSLSocket
         CFReadStreamRef  m_ReadStream;
         CFWriteStreamRef m_WriteStream;
         CFRunLoopRef     m_RunLoop;
+        CFArrayRef       m_PendingTrustAnchors;
     };
+
+    // Opening the streams only starts TLS. Peer trust is available once a stream
+    // is ready for I/O. Verify it before the first read or write (Apple TN2232).
+    static bool ValidatePeerCertificateChain(Socket socket)
+    {
+        if (socket->m_PendingTrustAnchors == 0)
+        {
+            return true;
+        }
+
+        SecTrustRef trust = (SecTrustRef)CFReadStreamCopyProperty(socket->m_ReadStream, kCFStreamPropertySSLPeerTrust);
+        if (trust == 0)
+        {
+            return false;
+        }
+
+        OSStatus status = SecTrustSetAnchorCertificates(trust, socket->m_PendingTrustAnchors);
+        if (status == errSecSuccess)
+        {
+            status = SecTrustSetAnchorCertificatesOnly(trust, true);
+        }
+
+        bool trusted = status == errSecSuccess && SecTrustEvaluateWithError(trust, 0);
+        CFRelease(trust);
+        if (trusted)
+        {
+            CFRelease(socket->m_PendingTrustAnchors);
+            socket->m_PendingTrustAnchors = 0;
+        }
+
+        return trusted;
+    }
 
     static void ScheduleStreams(CFReadStreamRef read_stream, CFWriteStreamRef write_stream, CFRunLoopRef run_loop)
     {
@@ -369,17 +378,6 @@ namespace dmSSLSocket
             return result;
         }
 
-        if (!ValidatePeerCertificateChain(read_stream))
-        {
-            UnscheduleStreams(read_stream, write_stream, run_loop);
-            CFRelease(run_loop);
-            CFReadStreamClose(read_stream);
-            CFWriteStreamClose(write_stream);
-            CFRelease(read_stream);
-            CFRelease(write_stream);
-            return RESULT_HANDSHAKE_FAILED;
-        }
-
         Socket ssl_socket = (Socket)malloc(sizeof(SSLSocket));
         if (ssl_socket == 0)
         {
@@ -397,6 +395,12 @@ namespace dmSSLSocket
         ssl_socket->m_ReadStream  = read_stream;
         ssl_socket->m_WriteStream = write_stream;
         ssl_socket->m_RunLoop     = run_loop;
+        // Keep the configured CA bundle alive until this socket verifies its peer.
+        if (g_TrustedCertificates)
+        {
+            ssl_socket->m_PendingTrustAnchors = (CFArrayRef)CFRetain(g_TrustedCertificates);
+        }
+
         *sslsocket = ssl_socket;
         return RESULT_OK;
     }
@@ -413,6 +417,11 @@ namespace dmSSLSocket
         CFRelease(socket->m_ReadStream);
         CFRelease(socket->m_WriteStream);
         CFRelease(socket->m_RunLoop);
+        if (socket->m_PendingTrustAnchors)
+        {
+            CFRelease(socket->m_PendingTrustAnchors);
+        }
+
         free(socket);
         return RESULT_OK;
     }
@@ -429,6 +438,11 @@ namespace dmSSLSocket
         {
             CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true);
             return WriteStreamNotReadyResult(socket->m_WriteStream);
+        }
+
+        if (!ValidatePeerCertificateChain(socket))
+        {
+            return dmSocket::RESULT_ACCES;
         }
 
         CFIndex result = CFWriteStreamWrite(socket->m_WriteStream, (const UInt8*)buffer, length);
@@ -459,6 +473,11 @@ namespace dmSSLSocket
         {
             CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true);
             return ReadStreamNotReadyResult(socket->m_ReadStream);
+        }
+
+        if (!ValidatePeerCertificateChain(socket))
+        {
+            return dmSocket::RESULT_ACCES;
         }
 
         CFIndex result = CFReadStreamRead(socket->m_ReadStream, (UInt8*)buffer, length);

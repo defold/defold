@@ -446,6 +446,10 @@ set(ENGINE_RECORD_SYMBOLS)
 if(TARGET record)
   set(ENGINE_RECORD_SYMBOLS ScriptRecord EngineRecord)
 endif()
+set(ENGINE_SCREENSHOT_SYMBOLS)
+if(TARGET screenshot)
+  set(ENGINE_SCREENSHOT_SYMBOLS Screenshot ScriptScreenshot ScreenshotService)
+endif()
 set(ENGINE_DEBUGGER_LIBS)
 set(ENGINE_DEBUGGER_SYMBOLS)
 if(NOT TARGET_PLATFORM MATCHES "web$")
@@ -483,6 +487,9 @@ function(engine_configure_executable target variant engine_lib engine_service_li
     defold_target_link_libraries(${target} "${TARGET_PLATFORM}" ${ENGINE_DEBUGGER_LIBS} platform_service)
     if(NOT graphics_mode STREQUAL "null" AND TARGET record)
       defold_target_link_libraries(${target} "${TARGET_PLATFORM}" record_script record_service)
+    endif()
+    if(NOT graphics_mode STREQUAL "null" AND TARGET screenshot)
+      defold_target_link_libraries(${target} "${TARGET_PLATFORM}" screenshot_script screenshot_service screenshot)
     endif()
   endif()
   defold_target_link_libraries(${target} "${TARGET_PLATFORM}"
@@ -545,11 +552,12 @@ function(engine_add_binary target)
   endif()
 endfunction()
 
-# Extensions are prepended during registration. Register ScriptRecord first so
-# Linux captures after the other extensions' post-render callbacks.
+# Register capture hooks before drawing extensions. Registration prepends callbacks,
+# so both captures see the final backbuffer just before Flip.
 set(ENGINE_DMENGINE_SYMBOLS
   EnginePlatform
   ${ENGINE_RECORD_SYMBOLS}
+  ${ENGINE_SCREENSHOT_SYMBOLS}
   ${ENGINE_DEBUGGER_SYMBOLS}
   ${ENGINE_EXPORTED_SYMBOLS}
   ${ENGINE_PROFILE_SYMBOLS}
@@ -708,9 +716,6 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/proto/engine/engine_ddf_pb2.py" DESTI
 if(TARGET_PLATFORM MATCHES "win32$")
   install(FILES "${ENGINE_SRC_DIR}/defold.ico" "${ENGINE_SRC_DIR}/engine.rc" DESTINATION lib/${TARGET_PLATFORM})
 endif()
-install(FILES "${ENGINE_ROOT}/scripts/dmengine_memprofile.sh"
-  DESTINATION bin
-  PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 install(DIRECTORY "${ENGINE_ROOT}/src/dmsdk/"
   DESTINATION sdk/include/dmsdk
   FILES_MATCHING

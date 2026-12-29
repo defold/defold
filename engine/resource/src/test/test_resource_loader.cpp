@@ -18,6 +18,7 @@
 #include <dlib/hash.h>
 #include <dlib/jobsystem.h>
 #include <dlib/log.h>
+#include <dlib/memory.h>
 #include <dlib/mutex.h>
 #include <dlib/thread.h>
 #include <dlib/time.h>
@@ -235,7 +236,10 @@ class ResourceLoaderTest : public jc_test_params_class<int>
         }
         else
         {
-            decoded = (uint32_t*)new uint8_t[params->m_BufferSize];
+            if (dmMemory::AlignedMalloc((void**)&decoded, alignof(uint32_t), params->m_BufferSize) != dmMemory::RESULT_OK)
+            {
+                return dmResource::RESULT_OUT_OF_MEMORY;
+            }
             memcpy(decoded, file, params->m_BufferSize);
         }
         *params->m_PreloadData = decoded;
@@ -429,7 +433,7 @@ class ResourceLoaderTest : public jc_test_params_class<int>
             --self->m_Decoded;
             self->m_DecodedBytes -= params->m_BufferSize;
         }
-        delete[] (uint8_t*)decoded;
+        dmMemory::AlignedFree(decoded);
         if (result != dmResource::RESULT_OK)
         {
             for (uint32_t i = 0; i < resource->m_Dependencies.Size(); ++i)

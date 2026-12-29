@@ -20,16 +20,12 @@
 
 extern "C" void* RenderFrameTestMalloc(size_t size);
 extern "C" void* RenderFrameTestRealloc(void* ptr, size_t size);
-
-namespace dmMemory
-{
-    Result RenderFrameTestAlignedMalloc(void** memory, unsigned int alignment, unsigned int size);
-}
+extern "C" void* RenderFrameTestAlignedAlloc(size_t alignment, size_t size);
 
 // Included only when compiling storage for test_render_frame. Read the real allocator
 // declarations first so replacement functions do not inherit system DLL-import attributes.
 #define malloc RenderFrameTestMalloc
 #define realloc RenderFrameTestRealloc
-#define AlignedMalloc RenderFrameTestAlignedMalloc
+#define AlignedAlloc RenderFrameTestAlignedAlloc
 
 #endif // DM_RENDER_FRAME_TEST_ALLOCATIONS_H

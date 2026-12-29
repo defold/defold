@@ -36,6 +36,8 @@ namespace dmGraphics
     typedef dmHashTable64<MetalPipeline> PipelineCache;
     typedef dmArray<MetalResourceToDestroy>   MetalResourcesToDestroyList;
 
+    void MetalFlushResourcesToDestroy(MetalContext* context, MetalResourcesToDestroyList* resource_list);
+
     const static uint8_t  MAX_FRAMES_IN_FLIGHT       = 2; // Keep two frames in flight for better CPU/GPU overlap
     const static uint16_t MAX_ENCODER_RESOURCE_CACHE = 256;
     const static uint8_t  MAX_VERTEX_BUFFER_SLOTS    = MAX_BINDINGS_PER_SET_COUNT + MAX_VERTEX_BUFFERS;
@@ -82,6 +84,7 @@ namespace dmGraphics
             MTL::Texture* m_Texture;
         };
         MetalResourceType m_ResourceType;
+        MemoryType        m_MemoryType;
     };
 
     struct MetalDeviceBuffer
@@ -89,6 +92,7 @@ namespace dmGraphics
         Buffer           m_Base;
         MTL::Buffer*     m_Buffer;
         MTL::StorageMode m_StorageMode;
+        MemoryType       m_MemoryType;
         uint8_t          m_Destroyed;
 
         const static MetalResourceType GetType()
@@ -174,6 +178,7 @@ namespace dmGraphics
         uint16_t           m_TextureSamplerIndex : 10;
         uint32_t           m_Destroyed           : 1;
         uint8_t            m_LayerCount;
+        MemoryType         m_MemoryType;
 
         const static MetalResourceType GetType()
         {
@@ -202,7 +207,7 @@ namespace dmGraphics
             memset(m_ColorBufferLoadOps, 0, sizeof(m_ColorBufferLoadOps));
             memset(m_ColorBufferStoreOps, 0, sizeof(m_ColorBufferStoreOps));
             memset(m_ColorAttachmentClearValue, 0, sizeof(m_ColorAttachmentClearValue));
-            memset(m_ColorTextureParams, 0, sizeof(m_ColorTextureParams));
+            memset(m_ColorAttachmentSlots, 0, sizeof(m_ColorAttachmentSlots));
             memset(&m_DepthStencilTextureParams, 0, sizeof(m_DepthStencilTextureParams));
             memset(m_TextureColor, 0, sizeof(m_TextureColor));
             m_TextureDepthStencil = 0;
@@ -216,7 +221,7 @@ namespace dmGraphics
         float                 m_ColorAttachmentClearValue[MAX_BUFFER_COLOR_ATTACHMENTS][4];
         float                 m_DepthClearValue;
         uint32_t              m_StencilClearValue;
-        TextureParams         m_ColorTextureParams[MAX_BUFFER_COLOR_ATTACHMENTS];
+        uint8_t               m_ColorAttachmentSlots[MAX_BUFFER_COLOR_ATTACHMENTS];
         TextureParams         m_DepthStencilTextureParams;
         MTL::ScissorRect      m_Scissor;
 
@@ -330,7 +335,8 @@ namespace dmGraphics
         HTexture                           m_TextureUnits[DM_MAX_TEXTURE_UNITS];
         VertexDeclaration                  m_MainVertexDeclaration[MAX_VERTEX_BUFFERS];
         MetalViewport                      m_MainViewport;
-        MTL::ScissorRect                   m_MainScissor;
+        MTL::Viewport                      m_EncoderViewport;
+        MTL::ScissorRect                   m_EncoderScissor;
         HRenderTarget                      m_MainRenderTarget;
         MTL::Texture*                      m_MainDepthStencilTexture;
         MetalClearData                     m_ClearData;

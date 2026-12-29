@@ -153,7 +153,8 @@ namespace dmGameSystem
 
         if (init_size)
         {
-            if (dmMemory::AlignedMalloc(&world->m_InitData, 16, init_size) != dmMemory::RESULT_OK)
+            world->m_InitData = AlignedAlloc(16, init_size);
+            if (!world->m_InitData)
             {
                 free(world);
                 return 0;
@@ -375,7 +376,7 @@ namespace dmGameSystem
             {
                 world->m_Callbacks.m_Destroy(world->m_RendererContext, world->m_State);
             }
-            dmMemory::AlignedFree(world->m_InitData);
+            AlignedFree(world->m_InitData);
             free(world);
             ChangeWorldCount(context, -1);
             world = next;

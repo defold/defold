@@ -311,6 +311,7 @@ set(_DEFOLD_ENGINE_LIBS
   gamesys
   tools
   record
+  screenshot
   profiler
   engine
   sdk)
@@ -386,6 +387,10 @@ link_libraries(defold_sdk)
 # Install into DEFOLD_SDK_ROOT
 set(CMAKE_INSTALL_PREFIX "${DEFOLD_SDK_ROOT}" CACHE PATH "Install prefix" FORCE)
 defold_log("Install prefix set to DEFOLD_SDK_ROOT: ${CMAKE_INSTALL_PREFIX}")
+
+install(CODE [[
+  file(REMOVE_RECURSE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/sdk/include/dmsdk/vectormath")
+]] COMPONENT defold_sdk_headers)
 
 # Install compatibility headers even when only a subset of libraries is built.
 set(DEFOLD_DMSDK_HEADER_NAMES)

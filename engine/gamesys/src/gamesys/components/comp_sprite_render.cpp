@@ -16,6 +16,7 @@
 
 #include <string.h>
 
+#include <dlib/memprofile.h>
 #include <dlib/profile.h>
 #include <dmsdk/gamesys/resources/res_material.h>
 #include <dmsdk/gamesys/resources/res_textureset.h>
@@ -1065,6 +1066,7 @@ namespace dmGameSystem
         // 2) We cannot keep the render object in a (small) fixed array and then reallocate it, since we pass the pointer to the render engine
         if (renderer->m_RenderObjectsInUse == renderer->m_RenderObjects.Capacity())
         {
+            DM_MEMORY_SCOPE("Render/SpriteObjects");
             renderer->m_RenderObjects.OffsetCapacity(1);
             dmRender::RenderObject* ro = new dmRender::RenderObject;
             renderer->m_RenderObjects.Push(ro);

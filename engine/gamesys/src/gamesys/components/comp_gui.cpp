@@ -20,6 +20,7 @@
 #include <dlib/buffer.h>
 #include <dlib/hash.h>
 #include <dlib/log.h>
+#include <dlib/memory.h>
 #include <dlib/math.h>
 #include <dlib/message.h>
 #include <dlib/profile.h>
@@ -209,11 +210,13 @@ namespace dmGameSystem
         const char* source = TextLayoutGetObjectSource(target.m_Layout);
         const uint32_t src_length = src ? src->m_ValueLength : 0;
         const uint32_t data_size = sizeof(Message) + src_length + 1;
-        dmArray<uint8_t> buffer;
-        buffer.SetCapacity(sizeof(dmMessage::Message) + data_size);
-        buffer.SetSize(sizeof(dmMessage::Message) + data_size);
+        void* storage = 0;
+        if (dmMemory::AlignedMalloc(&storage, alignof(dmMessage::Message), sizeof(dmMessage::Message) + data_size) != dmMemory::RESULT_OK)
+        {
+            return;
+        }
 
-        dmMessage::Message* message = (dmMessage::Message*)buffer.Begin();
+        dmMessage::Message* message = (dmMessage::Message*)storage;
         memset(message, 0, sizeof(dmMessage::Message));
         message->m_Id = Message::m_DDFDescriptor->m_NameHash;
         message->m_Descriptor = (uintptr_t)Message::m_DDFDescriptor;
@@ -231,6 +234,7 @@ namespace dmGameSystem
         message_data->m_Type = object->m_Tag;
         message_data->m_Src = (const char*)((uintptr_t)src_value - (uintptr_t)message->m_Data);
         dmGui::DispatchMessage(component->m_Scene, message);
+        dmMemory::AlignedFree(storage);
     }
 
     static void ClearGuiLayoutObjectInteraction(GuiComponent* component)

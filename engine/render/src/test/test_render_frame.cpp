@@ -35,7 +35,7 @@ enum FrameAllocationFailure
 };
 
 static FrameAllocationFailure g_FrameAllocationFailure = FRAME_ALLOCATION_FAILURE_NONE;
-static uint32_t g_LastPayloadAllocationSize = 0;
+static size_t g_LastPayloadAllocationSize = 0;
 
 // Only the test's separately compiled storage implementation uses these wrappers.
 extern "C" void* RenderFrameTestMalloc(size_t size)
@@ -59,18 +59,15 @@ extern "C" void* RenderFrameTestRealloc(void* ptr, size_t size)
     return realloc(ptr, size);
 }
 
-namespace dmMemory
+extern "C" void* RenderFrameTestAlignedAlloc(size_t alignment, size_t size)
 {
-    Result RenderFrameTestAlignedMalloc(void** memory, unsigned int alignment, unsigned int size)
+    g_LastPayloadAllocationSize = size;
+    if (g_FrameAllocationFailure == FRAME_ALLOCATION_FAILURE_PAYLOAD)
     {
-        g_LastPayloadAllocationSize = size;
-        if (g_FrameAllocationFailure == FRAME_ALLOCATION_FAILURE_PAYLOAD)
-        {
-            g_FrameAllocationFailure = FRAME_ALLOCATION_FAILURE_NONE;
-            return RESULT_NOMEM;
-        }
-        return AlignedMalloc(memory, alignment, size);
+        g_FrameAllocationFailure = FRAME_ALLOCATION_FAILURE_NONE;
+        return 0;
     }
+    return AlignedAlloc(alignment, size);
 }
 
 struct ReleaseLog

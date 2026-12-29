@@ -13,6 +13,7 @@
 // specific language governing permissions and limitations under the License.
 
 #include "dlib/array.h"
+#include "dlib/vmath.h"
 
 #include <stdint.h>
 #include <stdlib.h> // rand
@@ -21,6 +22,60 @@
 
 const uint32_t array_size = 32;
 const uint32_t array_size_test_offset = 7;
+
+// Matrix storage must stay aligned when an array grows or shrinks on an eight-byte heap.
+TEST(dmArray, MatrixAlignment)
+{
+    dmArray<dmVMath::Matrix4> arrays[16];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(arrays); ++i)
+    {
+        dmArray<dmVMath::Matrix4>& array = arrays[i];
+        array.SetCapacity(1);
+        ASSERT_EQ(0u, (uint32_t)((uintptr_t)array.Begin() % alignof(dmVMath::Matrix4)));
+        array.Push(dmVMath::Matrix4::identity());
+        array.SetCapacity(i + 2);
+        ASSERT_EQ(0u, (uint32_t)((uintptr_t)array.Begin() % alignof(dmVMath::Matrix4)));
+        array.SetCapacity(1);
+        ASSERT_EQ(0u, (uint32_t)((uintptr_t)array.Begin() % alignof(dmVMath::Matrix4)));
+        ASSERT_EQ(1.0f, array[0][3][3]);
+    }
+}
+
+// A failed resize must leave the size, capacity and existing elements intact.
+TEST(dmArray, CapacityOverflow)
+{
+    dmArray<dmVMath::Matrix4> array;
+    const uint32_t capacity = UINT32_MAX / sizeof(dmVMath::Matrix4) + 1;
+    array.SetCapacity(capacity);
+    ASSERT_EQ(0u, array.Capacity());
+    array.SetCapacity(1);
+    array.Push(dmVMath::Matrix4::identity());
+    array.EnsureSize(capacity);
+    ASSERT_EQ(1u, array.Capacity());
+    ASSERT_EQ(1u, array.Size());
+    ASSERT_EQ(1.0f, array[0][3][3]);
+}
+
+// Swapping and resizing must preserve ownership of borrowed and transferred buffers.
+TEST(dmArray, TransferredStorage)
+{
+    uint8_t bytes[] = { 7 };
+    dmArray<uint8_t> borrowed(bytes, 1, 1);
+    dmArray<uint8_t> owned;
+    uint8_t* data = (uint8_t*)AlignedAlloc(sizeof(void*), 2);
+    ASSERT_NE((uint8_t*)0, data);
+    data[0] = 42;
+    owned.Set(data, 1, 2, false);
+    owned.Swap(borrowed);
+    borrowed.SetCapacity(2);
+    ASSERT_EQ(data, borrowed.Begin());
+    borrowed.SetCapacity(3);
+    ASSERT_EQ(42, borrowed[0]);
+    ASSERT_EQ(7, owned[0]);
+    data = (uint8_t*)AlignedAlloc(sizeof(void*), 1);
+    ASSERT_NE((uint8_t*)0, data);
+    borrowed.Set(data, 0, 1, false);
+}
 
 // Empty appends and releasing all storage must not pass null pointers to memcpy.
 TEST(dmArray, EmptyStorageOperations)

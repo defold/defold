@@ -268,17 +268,6 @@ namespace dmHID
     bool IsAccelerometerConnected(HContext context);
 
     /**
-     * Obtain a keyboard packet reflecting the current input state of a HID context.
-     * @note If no keyboard is connected, the internal buffers will not be changed, out_packet will not be updated,
-     * and the function returns false.
-     *
-     * @param context context from which to retrieve the packet
-     * @param out_packet Keyboard packet out argument
-     * @return If the packet was successfully updated or not.
-     */
-    bool GetKeyboardPacket(HKeyboard keyboard, KeyboardPacket* out_packet);
-
-    /**
      * Get text-input package
      * @note The function clears the internal buffer and subsequent calls will return an empty package (size 0)
      * If no keyboard is connected, the internal buffers will not be changed, out_packet will not be updated,
@@ -310,15 +299,6 @@ namespace dmHID
     bool GetTouchDevicePacket(HTouchDevice device, TouchDevicePacket* out_packet);
 
     bool GetAccelerationPacket(HContext context, AccelerationPacket* out_packet);
-
-    /**
-     * Convenience function to retrieve the state of a key from a keyboard packet.
-     *
-     * @param packet Keyboard packet
-     * @param key The requested key
-     * @return If the key was pressed or not
-     */
-    bool GetKey(KeyboardPacket* packet, Key key);
 
     /**
      * Set current marked text

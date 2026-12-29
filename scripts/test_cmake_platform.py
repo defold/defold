@@ -5,9 +5,15 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'build_tools'))
+import sdk_merge
 
 
 @unittest.skipUnless(shutil.which('cmake') and shutil.which('ninja'), 'CMake and Ninja are required')
@@ -100,6 +106,8 @@ add_subdirectory("${DEFOLD_HOME}/engine/sdk/src/test" sdk)
                 installed = root / 'build/installed/sdk/include/dmsdk'
                 installed.mkdir(parents=True)
                 (installed / 'public.h').write_text('#pragma once\n' if partial else '#error stale_header\n')
+                (installed / 'vectormath').mkdir()
+                (installed / 'vectormath/package.h').write_text('#error retired_package\n')
                 target = self.configure_target(root, 'test_sdk_includes_cpp', TARGET_PLATFORM='x86_64-linux',
                                                PARTIAL_SDK='ON' if partial else 'OFF')
                 dependencies = {dep['id'].split('::')[0] for dep in target['dependencies']}
@@ -118,14 +126,13 @@ add_subdirectory("${DEFOLD_HOME}/engine/sdk/src/test" sdk)
                 root = Path(directory)
                 self.write_sdk_header_project(root)
                 header = root / 'public.h'
-                header.write_text('#include <dmsdk/retired.h>\n#include <dmsdk/vectormath/package.h>\n')
+                header.write_text('#include <dmsdk/retired.h>\n')
                 retired = root / 'retired.h'
                 retired.write_text('#pragma once\n')
                 # Keep a staged header older than the inputs that trigger staging.
                 os.utime(header, (1, 1))
                 installed = root / 'build/installed/sdk/include/dmsdk'
-                (installed / 'vectormath').mkdir(parents=True)
-                (installed / 'vectormath/package.h').write_text('#pragma once\n')
+                installed.mkdir(parents=True)
                 (installed / 'retired.h').write_text(retired.read_text())
                 result = self.configure_project(root, generator=generator, TARGET_PLATFORM='x86_64-linux',
                                                 CMAKE_BUILD_TYPE='Debug')
@@ -147,7 +154,7 @@ add_subdirectory("${DEFOLD_HOME}/engine/sdk/src/test" sdk)
                 self.assertNotEqual(0, result.returncode, result.stdout)
                 self.assertIn('retired.h', result.stdout)
                 (root / 'replacement.h').write_text('#pragma once\n')
-                header.write_text('#include <dmsdk/replacement.h>\n#include <dmsdk/vectormath/package.h>\n')
+                header.write_text('#include <dmsdk/replacement.h>\n')
                 subprocess.check_output(command)
 
     # Ninja must recompile a changed header even when both source edits fall in the same second.
@@ -228,6 +235,7 @@ set(DEFOLD_CMAKE_INCLUDED ON)
 set(DEFOLD_SDK_ROOT "${CMAKE_BINARY_DIR}/sdk")
 set(DEFOLD_RESOURCE_BINARY_DIR "${CMAKE_BINARY_DIR}/resource")
 file(WRITE "${DEFOLD_SDK_ROOT}/bin/ddfc_cxx" "")
+add_library(defold_sdk INTERFACE)
 list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
 include(functions)
 include(features)
@@ -350,6 +358,128 @@ add_subdirectory("${DEFOLD_HOME}/engine/render/src/test" render)
                 ['cmake', '--build', str(root / 'build'), '--target', 'test_gltf_render'],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             self.assertEqual(0, result.returncode, result.stdout)
+
+    def build_extender(self, root, platform, disabled, **options):
+        (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(extender_test LANGUAGES NONE)
+add_library(defold_sdk INTERFACE)
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
+include(features)
+add_subdirectory("${DEFOLD_HOME}/share/extender" extender)
+''')
+        result = self.configure_project(root, TARGET_PLATFORM=platform, DEFOLD_DISABLE_FEATURES=disabled, **options)
+        self.assertEqual(0, result.returncode, result.stdout)
+        subprocess.check_output(['cmake', '--build', str(root / 'build'), '--target', 'extender'])
+        return root / 'build/extender'
+
+    def check_debug_manifest(self, extender, target, exclude, memory_scopes):
+        import yaml
+
+        config = yaml.safe_load((extender / 'build.yml').read_text())
+        debug = yaml.safe_load((extender / 'variants/debug.appmanifest').read_text())['platforms']
+        platform = target.split('-')[-1]
+        linked = set(config['platforms'][platform]['context']['engineLibs'])
+        registered = set(config['context']['symbols'] + debug[platform]['context']['symbols'])
+        defines = set()
+        for key in ('common', platform, target):
+            context = debug.get(key, {}).get('context', {})
+            defines.update(context.get('defines', []))
+            linked.difference_update(context.get('excludeLibs', []))
+            registered.difference_update(context.get('excludeSymbols', []))
+        libraries = {'screenshot', 'screenshot_script', 'screenshot_service'}
+        symbols = {'Screenshot', 'ScriptScreenshot', 'ScreenshotService'}
+        self.assertEqual(set() if exclude else libraries, linked & libraries)
+        self.assertEqual(set() if exclude else symbols, registered & symbols)
+        self.assertIn('record', linked)
+        self.assertIn('ScriptRecord', registered)
+        self.assertEqual(memory_scopes, 'DM_MEMORY_SCOPES' in defines)
+
+    # LLD must find Windows extension registration symbols in the archive index even with LTO.
+    def test_extender_win32_lto_archive(self):
+        if not all(shutil.which(tool) for tool in ('clang++', 'llvm-ar', 'lld-link')):
+            self.skipTest('Clang, llvm-ar and lld-link are required')
+
+        import pystache
+        import yaml
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            extender = self.build_extender(root, 'x86_64-win32', '')
+            platforms = yaml.safe_load((extender / 'build.yml').read_text())['platforms']
+            flags = platforms['x86_64-win32']['context']['flags']
+            (root / 'extension.cpp').write_text('extern "C" void RegisterExtension() {}\n')
+            subprocess.check_call(['clang++', *flags, '-flto', '-c', 'extension.cpp', '-o', 'extension.o'], cwd=root)
+            command = pystache.render(platforms['win32']['libCmd'], tgt='extension.lib', objs=['extension.o'])
+            subprocess.check_call(command.split(), cwd=root)
+            subprocess.check_call(['lld-link', '/machine:x64', '/nodefaultlib', '/subsystem:console',
+                                   '/entry:RegisterExtension', 'extension.lib'], cwd=root)
+
+    # Reconfiguring an SDK must keep Extender's debug link inputs in sync with the screenshot feature.
+    def test_extender_screenshot_exclusions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for disabled, exclude in (('', False), ('font_gen,screenshot', True), ('font_gen', False)):
+                with self.subTest(disabled=disabled):
+                    extender = self.build_extender(Path(directory), 'x86_64-linux', disabled)
+                    self.check_debug_manifest(extender, 'x86_64-linux', exclude, True)
+
+    # An allocator sanitizer forces scopes off even with the user option enabled.
+    def test_extender_memory_scopes_with_asan(self):
+        with tempfile.TemporaryDirectory() as directory:
+            extender = self.build_extender(Path(directory), 'arm64-macos', '', WITH_ASAN='ON', WITH_MEMORY_SCOPES='ON')
+            self.check_debug_manifest(extender, 'arm64-osx', False, False)
+
+    # Every debug SDK, including wasm-web without pthreads, must match the engine's allocator hooks.
+    def test_extender_memory_scopes_across_platforms(self):
+        import yaml
+
+        with tempfile.TemporaryDirectory() as directory:
+            for target in ('wasm-web', 'wasm_pthread-web', 'arm64-ios', 'arm64_sim-ios', 'armv7-android',
+                           'arm64-android', 'x86_64-android', 'x86_64-win32', 'arm64-macos', 'x86_64-linux'):
+                with self.subTest(target=target):
+                    extender = self.build_extender(Path(directory), target, '')
+                    platform = target.replace('-macos', '-osx')
+                    variants = extender / 'variants'
+                    debug = yaml.safe_load((variants / 'debug.appmanifest').read_text())['platforms']
+                    context = debug[platform]['context']
+                    self.assertIn('DM_MEMORY_SCOPES', context['defines'])
+                    hooks = set()
+                    if target.endswith(('-web', '-android')):
+                        hooks.update(('calloc', 'realloc', 'memalign', 'posix_memalign'))
+                    if target.endswith('-android'):
+                        hooks.update(('malloc', 'free'))
+                    self.assertEqual({'-Wl,--wrap=' + name for name in hooks}, set(context.get('linkFlags', [])))
+                    for variant in ('release', 'headless'):
+                        contents = (variants / (variant + '.appmanifest')).read_text()
+                        self.assertNotIn('DM_MEMORY_SCOPES', contents)
+                        self.assertNotIn('--wrap=', contents)
+
+    # Each architecture must retain its screenshot and memory scope settings in either merge order.
+    def test_combined_sdk_debug_manifest(self):
+        targets = [('x86_64-linux', 'x86_64-linux', False, True),
+                   ('arm64-linux', 'arm64-linux', True, False),
+                   ('arm64-macos', 'arm64-osx', True, True),
+                   ('x86_64-macos', 'x86_64-osx', False, False),
+                   ('x86_64-win32', 'x86_64-win32', True, False)]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archives = []
+            for platform, _, exclude, memory_scopes in targets:
+                extender = self.build_extender(root, platform, 'screenshot' if exclude else '',
+                                               WITH_MEMORY_SCOPES='ON' if memory_scopes else 'OFF')
+                path = root / (platform + '.zip')
+                with zipfile.ZipFile(path, 'w') as archive:
+                    for name in ('build.yml', 'variants/debug.appmanifest'):
+                        archive.write(extender / name, 'defoldsdk/extender/' + name)
+                archives.append((platform, path))
+
+            for canonical in ('x86_64-linux', 'arm64-macos'):
+                merged = root / canonical
+                sdk_merge.merge_platform_sdk_zips_into_tree(archives, merged, canonical)
+                for _, target, exclude, memory_scopes in targets:
+                    with self.subTest(canonical=canonical, target=target):
+                        self.check_debug_manifest(merged / 'defoldsdk/extender', target, exclude, memory_scopes)
 
     # Apple consumers must omit mbedTLS by default, including dependencies propagated by dlib.
     def test_mbedtls_linking_matches_crypto_backend(self):
@@ -827,8 +957,8 @@ set(DEFOLD_EXT_LIB_DIR "${DEFOLD_SDK_ROOT}/ext/lib/${TARGET_PLATFORM}")
 set(BUILD_TESTS OFF)
 list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
 include(functions)
-include(features)
 add_library(defold_sdk INTERFACE)
+include(features)
 include(platform_linux)
 add_library(lz4 INTERFACE)
 add_subdirectory("${DEFOLD_HOME}/engine/dlib" dlib)
@@ -858,6 +988,7 @@ target_link_libraries(lz4_consumer PRIVATE dlib)
                     (root / 'CMakeLists.txt').write_text('''
 cmake_minimum_required(VERSION 4.0)
 project(linux_adapters LANGUAGES NONE)
+add_library(defold_sdk INTERFACE)
 list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
 include(functions)
 include(features)

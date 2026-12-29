@@ -297,23 +297,41 @@ namespace dmGraphics
         return RESOURCE_TYPE_RENDER_TARGET;
     }
 
-    uint32_t GetPhysicalDeviceCount(VkInstance vkInstance)
+    VkResult GetPhysicalDevices(VkInstance vkInstance, dmArray<PhysicalDevice>& device_list, void* pNextFeatures)
     {
         uint32_t vk_device_count = 0;
-        vkEnumeratePhysicalDevices(vkInstance, &vk_device_count, 0);
-        return vk_device_count;
-    }
+        VkResult res = vkEnumeratePhysicalDevices(vkInstance, &vk_device_count, 0);
+        if (res != VK_SUCCESS || vk_device_count == 0)
+        {
+            return res;
+        }
 
-    void GetPhysicalDevices(VkInstance vkInstance, PhysicalDevice** deviceListOut, uint32_t deviceListSize, void* pNextFeatures)
-    {
-        assert(deviceListOut);
-        PhysicalDevice* device_list = *deviceListOut;
-        uint32_t vk_device_count = deviceListSize;
-        VkPhysicalDevice* vk_device_list = new VkPhysicalDevice[vk_device_count];
-        vkEnumeratePhysicalDevices(vkInstance, &vk_device_count, vk_device_list);
-        assert(vk_device_count == deviceListSize);
+        dmArray<VkPhysicalDevice> vk_device_list;
+        vk_device_list.EnsureSize(vk_device_count);
+        memset(vk_device_list.Begin(), 0, sizeof(VkPhysicalDevice) * vk_device_count);
+        res = vkEnumeratePhysicalDevices(vkInstance, &vk_device_count, vk_device_list.Begin());
+        // Some switchable graphics layers leave handles unwritten on VK_INCOMPLETE.
+        if (res != VK_SUCCESS || vk_device_count == 0)
+        {
+            return res;
+        }
 
-        for (uint32_t i=0; i < vk_device_count; ++i)
+        if (vk_device_count > vk_device_list.Size())
+        {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+
+        for (uint32_t i = 0; i < vk_device_count; ++i)
+        {
+            if (vk_device_list[i] == VK_NULL_HANDLE)
+            {
+                return VK_ERROR_INITIALIZATION_FAILED;
+            }
+        }
+
+        device_list.EnsureSize(vk_device_count);
+        memset(device_list.Begin(), 0, sizeof(PhysicalDevice) * vk_device_count);
+        for (uint32_t i = 0; i < vk_device_count; ++i)
         {
             VkPhysicalDevice vk_device = vk_device_list[i];
             uint32_t vk_device_extension_count, vk_queue_family_count;
@@ -351,7 +369,7 @@ namespace dmGraphics
             device_list[i].m_DeviceExtensionCount = (uint16_t) vk_device_extension_count;
         }
 
-        delete[] vk_device_list;
+        return VK_SUCCESS;
     }
 
     bool GetMemoryTypeIndex(const VkPhysicalDeviceMemoryProperties& properties, uint32_t type_filter,
@@ -739,7 +757,7 @@ namespace dmGraphics
         return res;
     }
 
-    static VkResult WaitForSubmittedCommands(LogicalDevice* logical_device, VkFence fence)
+    VkResult WaitForSubmittedCommands(LogicalDevice* logical_device, VkFence fence)
     {
         VkDevice device = logical_device->m_Device;
         VkResult result = vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
@@ -838,7 +856,7 @@ namespace dmGraphics
                                           VkDeviceSize vk_size, VkMemoryPropertyFlags vk_memory_flags, VkBufferUsageFlags usage, DeviceBufferAllocation* bufferOut,
                                           VkMemoryPropertyFlags avoided_flags)
     {
-        assert(vk_size < 0x80000000); // Preserve the existing buffer size limit.
+        assert(vk_size <= MAX_DEVICE_BUFFER_SIZE);
 
         VkBufferCreateInfo vk_buffer_create_info;
         memset(&vk_buffer_create_info, 0, sizeof(vk_buffer_create_info));
@@ -1090,6 +1108,8 @@ bail:
         // Account for the complete allocation, including mips, layers, format expansion
         // and driver padding. Individual uploads must not replace this with their size.
         textureOut->m_Handle.m_MipMapCount = imageMips;
+        textureOut->m_LayerCount = (uint8_t)imageLayers;
+        textureOut->m_Base.m_PageCount = imageLayers;
         SetTextureResourceSizeExact(&textureOut->m_Base, sizeof(VulkanTexture), device_buffer.m_Base.m_Size);
         return VK_SUCCESS;
 

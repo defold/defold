@@ -856,7 +856,11 @@ def run_tests(jdk):
             log("Skipping reflection check.")
         else:
             invoke_lein(['with-profile', '+headless', 'check-and-exit'], jdk_path=jdk)
-        invoke_lein(['with-profile', '+headless', 'test'], jdk_path=jdk)
+        test_args = ['with-profile', '+headless', 'test']
+        if os.environ.get('DEFOLD_EDITOR_SKIP_ARCHIVED_ENGINE_TESTS') == '1':
+            log("Skipping tests that need an archived engine.")
+            test_args.append(':no-archived-engine')
+        invoke_lein(test_args, jdk_path=jdk)
         # test that docs can be successfully produced
         write_docs('target/docs', jdk_path=jdk)
         try:

@@ -199,7 +199,7 @@ class ProfilerBasicTest : public jc_test_base_class
     void SetUp()
     {
         ProfileInitialize();
-        ProfileRegisterProfiler(g_ProfilerName, &g_Listener);
+        ProfileRegisterProfiler(g_ProfilerName, &g_Listener, SetPropertyU32Batch);
         m_Samples.m_Count = 0;
         m_Samples.m_Valid = true;
         dmProfiler::SetSampleTreeCallback(&m_Samples, CaptureSample);
@@ -217,6 +217,36 @@ class ProfilerBasicTest : public jc_test_base_class
 
     CapturedSamples m_Samples;
 };
+
+// Runtime counters must be visible immediately and reset to their defaults after the frame.
+TEST_F(ProfilerBasicTest, PropertyBatch)
+{
+    const uint32_t count = PROFILER_MAX_NUM_PROPERTIES > 335 ? 335 : 200;
+    ProfilePropertyU32 properties[count];
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        properties[i].m_Idx = ProfileCreatePropertyU32("Counter", "Kb", 7, PROFILE_PROPERTY_FRAME_RESET, 0);
+        ASSERT_NE((ProfileIdx)PROFILE_PROPERTY_INVALID_IDX, properties[i].m_Idx);
+        properties[i].m_Value = i;
+    }
+
+    HProfile frame = ProfileFrameBegin();
+    ProfilePropertySetU32Batch(properties, count);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        PropertyData* data = GetPropertyDataFromIdx(properties[i].m_Idx);
+        ASSERT_TRUE(data->m_Used);
+        ASSERT_EQ(i, data->m_Value.m_U32);
+    }
+
+    ASSERT_EQ(PROFILE_RESULT_OK, ProfileFrameEnd(frame));
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        PropertyData* data = GetPropertyDataFromIdx(properties[i].m_Idx);
+        ASSERT_FALSE(data->m_Used);
+        ASSERT_EQ(7U, data->m_Value.m_U32);
+    }
+}
 
 // Verifies automatic thread names and completed sample delivery before each
 // worker's pool and name are reclaimed, guarding against the growth in #13704.
@@ -500,6 +530,33 @@ TEST_F(ProfilerBasicTest, DisablingCaptureLetsActiveTreeUnwind)
     ASSERT_EQ(PROFILE_RESULT_OK, ProfileScopeEnd("skipped_root", skipped_hash));
     ASSERT_EQ(&td->m_Root, td->m_CurrentSample);
 }
+
+#if defined(DM_MEMORY_SCOPES)
+// Growing the sample tree in an extension must leave its memory with the Basic profiler.
+TEST_F(ProfilerBasicMemoryTest, SamplePageOwner)
+{
+    dmMemProfile::Initialize();
+    const HMemoryScope owner = MemoryScopeRegister(MemoryScopeRegister(0, "Profiler"), "Basic");
+    const HMemoryScope caller = MemoryScopeRegister(0, "Caller");
+    {
+        DM_MEMORY_SCOPE("Caller");
+        uint64_t name_hash = 0;
+        EXPECT_EQ(PROFILE_RESULT_OK, ProfileScopeBegin("sample", &name_hash));
+        EXPECT_EQ(PROFILE_RESULT_OK, ProfileScopeEnd("sample", name_hash));
+        EXPECT_EQ(caller, MemoryScopeGetCurrent());
+    }
+
+    dmMemProfile::ScopeStats stats[dmMemProfile::MAX_SCOPES];
+    uint32_t count = dmMemProfile::GetScopeStats(stats);
+    EXPECT_GE(stats[owner].m_LiveBytes, g_SamplePageSize * sizeof(Sample));
+    for (uint32_t i = 1; i < count; ++i)
+    {
+        EXPECT_STRNE("Caller/Profiler", dmMemProfile::GetScopeName(i));
+    }
+
+    dmMemProfile::Finalize();
+}
+#endif
 
 // Verifies that small trees allocate and reuse one sample page, guarding against
 // reserving the full configured sample limit for every lightly used thread.

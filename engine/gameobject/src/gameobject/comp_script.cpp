@@ -17,6 +17,7 @@
 
 #include <dlib/dstrings.h>
 #include <dlib/profile.h>
+#include <dlib/memory.h>
 
 #include <script/script.h>
 
@@ -107,6 +108,7 @@ namespace dmGameObject
             return CREATE_RESULT_UNKNOWN_ERROR;
         }
 
+        script_instance->m_WorldIndex = script_world->m_Instances.Size();
         script_world->m_Instances.Push(script_instance);
         *params.m_UserData = (uintptr_t)script_instance;
         return CREATE_RESULT_OK;
@@ -176,13 +178,11 @@ namespace dmGameObject
     {
         CompScriptWorld* script_world = (CompScriptWorld*)params.m_World;
         HScriptInstance script_instance = (HScriptInstance)*params.m_UserData;
-        for (uint32_t i = 0; i < script_world->m_Instances.Size(); ++i)
+        uint32_t index = script_instance->m_WorldIndex;
+        HScriptInstance moved = script_world->m_Instances.EraseSwap(index);
+        if (index < script_world->m_Instances.Size())
         {
-            if (script_instance == script_world->m_Instances[i])
-            {
-                script_world->m_Instances.EraseSwap(i);
-                break;
-            }
+            moved->m_WorldIndex = index;
         }
         DeleteScriptInstance(script_instance);
         return CREATE_RESULT_OK;
@@ -262,7 +262,8 @@ namespace dmGameObject
         for (uint32_t i = 0; i < size; ++i)
         {
             HScriptInstance script_instance = script_world->m_Instances[i];
-            if (script_instance->m_Update)
+            // A scheduled script may only implement one phase. Reload can change which one.
+            if (script_instance->m_Update && script_instance->m_Script->m_FunctionReferences[function] != LUA_NOREF)
             {
                 ScriptResult ret = RunScript(L, script_instance->m_Script, function, script_instance, run_params);
                 if (ret == SCRIPT_RESULT_FAILED)
@@ -437,7 +438,14 @@ namespace dmGameObject
                 }
 
                 uint32_t new_message_size = sizeof(dmMessage::Message) + payload_message_size;
-                message = (dmMessage::Message*)malloc(new_message_size);
+                void* storage = 0;
+                if (dmMemory::AlignedMalloc(&storage, alignof(dmMessage::Message), new_message_size) != dmMemory::RESULT_OK)
+                {
+                    dmDDF::FreeMessage(payload_message);
+                    return UPDATE_RESULT_UNKNOWN_ERROR;
+                }
+
+                message = (dmMessage::Message*)storage;
 
                 message->m_Sender       = params.m_Message->m_Sender;
                 message->m_Receiver     = params.m_Message->m_Receiver;
@@ -494,7 +502,7 @@ namespace dmGameObject
         if (payload_message)
         {
             dmDDF::FreeMessage(payload_message);
-            free((void*)message);
+            dmMemory::AlignedFree(message);
         }
 
         return result;
