@@ -24,6 +24,7 @@
             [editor.graphics.types :as graphics.types]
             [editor.localization :as localization]
             [editor.pipeline.shader-gen :as shader-gen]
+            [editor.properties :as properties]
             [editor.protobuf :as protobuf]
             [editor.protobuf-forms :as protobuf-forms]
             [editor.protobuf-forms-util :as protobuf-forms-util]
@@ -110,6 +111,9 @@
 
 (defn- prop-resource-error [_node-id prop-kw prop-value prop-name resource-ext]
   (validation/prop-error :fatal _node-id prop-kw validation/prop-resource-ext? prop-value resource-ext prop-name))
+
+(defn material-error [_node-id material]
+  (prop-resource-error _node-id :material material (properties/label-message :material) "material"))
 
 (defn- build-target-samplers [samplers max-page-count]
   (mapv (fn [sampler]

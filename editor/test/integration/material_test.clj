@@ -17,6 +17,7 @@
             [clojure.test :refer :all]
             [dynamo.graph :as g]
             [editor.form :as form]
+            [editor.gl.shader :as shader]
             [editor.material]
             [editor.protobuf :as protobuf]
             [editor.resource :as resource]
@@ -215,3 +216,55 @@
               (is (string/includes? (test-util/localization (g/error-message error)) "shader.exclude_gles_sm100"))
               (is (string/includes? (test-util/localization (g/error-message error)) "OpenGL ES 2.0 / WebGL 1.0")))))
         (is (= exclude (test-util/get-setting settings ["shader" "exclude_gles_sm100"])))))))
+
+(defn- check-invalid-material-errors [workspace node-id]
+  (let [fragment-program (workspace/find-resource workspace "/builtins/fonts/font.fp")]
+    (is fragment-program)
+    (doseq [material [nil fragment-program]]
+      (testing (if material "wrong type" "unassigned")
+        (is (g/valid-node-value node-id :scene))
+        (is (g/valid-node-value node-id :build-targets))
+        (test-util/with-prop [node-id :material material]
+          (is (g/error-fatal? (test-util/prop-error node-id :material)))
+          (is (g/error-fatal? (g/node-value node-id :scene)))
+          (is (g/error-fatal? (g/node-value node-id :build-targets))))
+        (is (g/valid-node-value node-id :scene))
+        (is (g/valid-node-value node-id :build-targets))))))
+
+;; Verifies that components with an unassigned material, or with an existing file
+;; of another type as material, produce property, scene and build errors that
+;; clear once a valid material is assigned. Guards against a nil shader reaching
+;; the scene view renderers, and against building without a valid material.
+(deftest component-invalid-material-errors-test
+  (test-util/with-loaded-project
+    (doseq [proj-path ["/label/test.label"
+                       "/logic/session/ball.sprite"
+                       "/tilegrid/with_layers.tilemap"]]
+      (testing proj-path
+        (check-invalid-material-errors workspace (test-util/resource-node project proj-path)))))
+  (test-util/with-temp-project-content
+    {"/test.buffer" ["[{\"name\":\"position\",\"type\":\"float32\",\"count\":3,\"data\":[0,0,0,1,0,0,0,1,0]}]"]
+     "/test.mesh" {:material "/builtins/materials/model.material"
+                   :vertices "/test.buffer"
+                   :position-stream "position"}}
+    (testing "/test.mesh"
+      (let [node-id (test-util/resource-node project "/test.mesh")]
+        (check-invalid-material-errors workspace node-id)
+        (let [scene (g/valid-node-value node-id :scene)
+
+              {:keys [shader vertex-count]}
+              (get-in scene [:renderable :user-data])]
+          (is (= 3 vertex-count))
+          (is (shader/shader-lifecycle? shader)))))))
+
+;; Verifies that raster and vector fonts with an unassigned material, or with an
+;; existing file of another type as material, produce property, scene and build
+;; errors that clear once a valid material is assigned. Guards against a nil
+;; shader reaching the font preview renderer or the vector font sampler setup,
+;; where it throws.
+(deftest font-invalid-material-errors-test
+  (test-util/with-loaded-project
+    (doseq [proj-path ["/fonts/score.font"
+                       "/fonts/vector_implicit_dynamic.font"]]
+      (testing proj-path
+        (check-invalid-material-errors workspace (test-util/resource-node project proj-path))))))

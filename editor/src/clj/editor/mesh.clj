@@ -56,7 +56,6 @@
 (set! *warn-on-reflection* true)
 
 (def ^:private mesh-icon "icons/32/Icons_22-Model.png")
-(def ^:private material-message (properties/label-message :material))
 (def ^:private normal-stream-message (properties/label-message :mesh :normal-stream))
 (def ^:private position-stream-message (properties/label-message :mesh :position-stream))
 (def ^:private vertices-message (properties/label-message :mesh :vertices))
@@ -115,7 +114,7 @@
     (= stream-name "normal")))
 
 (g/defnk produce-build-targets [_node-id resource save-value dep-build-targets material vertices vertex-space position-stream normal-stream stream-ids]
-  (or (some->> [(prop-resource-error :fatal _node-id :material material material-message)
+  (or (some->> [(material/material-error _node-id material)
                 (prop-resource-error :fatal _node-id :vertices vertices vertices-message)
                 (validate-stream-id _node-id :position-stream position-stream-message position-stream stream-ids vertices vertex-space)
                 (validate-stream-id _node-id :normal-stream normal-stream-message normal-stream stream-ids vertices vertex-space)]
@@ -403,7 +402,7 @@
                                             [:shader :shader]
                                             [:vertex-space :vertex-space])))
             (dynamic error (g/fnk [_node-id material]
-                             (prop-resource-error :fatal _node-id :material material material-message)))
+                             (material/material-error _node-id material)))
             (dynamic edit-type (g/constantly {:type resource/Resource
                                               :ext "material"})))
 
@@ -471,6 +470,10 @@
   (output save-value g/Any :cached produce-save-value)
   (output build-targets g/Any :cached produce-build-targets)
   (output gpu-textures g/Any :cached produce-gpu-textures)
+  (output shader ShaderLifecycle
+          (g/fnk [_node-id material shader]
+            (or (material/material-error _node-id material)
+                shader)))
   (output scene g/Any :cached produce-scene)
   (output aabb AABB :cached produce-aabb)
   (output _properties g/Properties :cached (g/fnk [_node-id _declared-properties textures samplers]
