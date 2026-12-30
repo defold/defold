@@ -31,7 +31,7 @@
            [editor.types AABB Camera]
            [java.util List]
            [javafx.scene Parent]
-           [javax.vecmath Matrix3d Point3d Vector4d]))
+           [javax.vecmath Matrix3d Matrix4d Point3d Vector4d]))
 
 (set! *warn-on-reflection* true)
 (set! *unchecked-math* :warn-on-boxed)
@@ -42,37 +42,35 @@
 (def y-axis-color colors/scene-grid-y-axis)
 (def z-axis-color colors/scene-grid-z-axis)
 
-(def ^:private grid-shader shaders/infinity-grid-local-space)
+(def ^:private plane-shader shaders/infinity-grid-plane)
 
-(defn grid-axis-line-positions
-  [fixed-axis u-axis u-min u-max u-size v-axis v-min v-max]
-  (let [fixed-axis (long fixed-axis)
-        u-axis (long u-axis)
-        v-axis (long v-axis)]
-    (into []
-          (mapcat (fn [u]
-                    [(-> [0.0 0.0 0.0]
-                         (assoc fixed-axis 0.0)
-                         (assoc u-axis u)
-                         (assoc v-axis v-min))
-                     (-> [0.0 0.0 0.0]
-                         (assoc fixed-axis 0.0)
-                         (assoc u-axis u)
-                         (assoc v-axis v-max))]))
-          (range u-min u-max u-size))))
+(def ^:private axes-shader shaders/infinity-grid-world-space)
 
-(defn grid-line-positions
-  [^long fixed-axis u-size v-size aabb]
-  (let [min-values (geom/as-array (types/min-p aabb))
+(defn plane-transform
+  "Returns the transform from grid-local coordinates, where x and y span the
+  grid plane and z is its normal, to world coordinates."
+  ^Matrix4d [^long fixed-axis]
+  (let [u-axis (mod (inc fixed-axis) 3)
+        v-axis (mod (inc u-axis) 3)
+        transform (Matrix4d.)]
+    (.setElement transform u-axis 0 1.0)
+    (.setElement transform v-axis 1 1.0)
+    (.setElement transform fixed-axis 2 1.0)
+    (.setElement transform 3 3 1.0)
+    transform))
+
+(defn- plane-vertex-data
+  [^AABB aabb ^long fixed-axis]
+  (let [u-axis (mod (inc fixed-axis) 3)
+        v-axis (mod (inc u-axis) 3)
+        min-values (geom/as-array (types/min-p aabb))
         max-values (geom/as-array (types/max-p aabb))
-        u-axis (long (mod (inc fixed-axis) 3))
-        u-min (nth min-values u-axis)
-        u-max (nth max-values u-axis)
-        v-axis (long (mod (inc u-axis) 3))
-        v-min (nth min-values v-axis)
-        v-max (nth max-values v-axis)]
-    (into (grid-axis-line-positions fixed-axis u-axis u-min u-max u-size v-axis v-min v-max)
-          (grid-axis-line-positions fixed-axis v-axis v-min v-max v-size u-axis u-min u-max))))
+        u-min (aget min-values u-axis)
+        u-max (aget max-values u-axis)
+        v-min (aget min-values v-axis)
+        v-max (aget max-values v-axis)]
+    [[u-min v-min 0.0] [u-max v-min 0.0] [u-max v-max 0.0]
+     [u-min v-min 0.0] [u-max v-max 0.0] [u-min v-max 0.0]]))
 
 (defn- into-colored-vertices!
   [vertices positions color]
@@ -82,54 +80,31 @@
             vertices
             positions)))
 
-(defn- into-primary-axis-vertices!
-  [vertices ^AABB aabb options]
+(defn- primary-axis-vertex-data
+  [^AABB aabb options]
   (let [{:keys [axes-colors active-plane]} options
         min-p (types/min-p aabb)
-        max-p (types/max-p aabb)
-        vertices (cond-> vertices
-                   (not= active-plane :x)
-                   (into-colored-vertices! [[(.x min-p) 0.0 0.0]
-                                            [(.x max-p) 0.0 0.0]]
-                                           (or (:x axes-colors) x-axis-color))
+        max-p (types/max-p aabb)]
+    (persistent!
+      (cond-> (transient [])
+        (not= active-plane :x)
+        (into-colored-vertices! [[(.x min-p) 0.0 0.0]
+                                 [(.x max-p) 0.0 0.0]]
+                                (or (:x axes-colors) x-axis-color))
 
-                   (not= active-plane :y)
-                   (into-colored-vertices! [[0.0 (.y min-p) 0.0]
-                                            [0.0 (.y max-p) 0.0]]
-                                           (or (:y axes-colors) y-axis-color))
+        (not= active-plane :y)
+        (into-colored-vertices! [[0.0 (.y min-p) 0.0]
+                                 [0.0 (.y max-p) 0.0]]
+                                (or (:y axes-colors) y-axis-color))
 
-                   (not= active-plane :z)
-                   (into-colored-vertices! [[0.0 0.0 (.z min-p)]
-                                            [0.0 0.0 (.z max-p)]]
-                                           (or (:z axes-colors) z-axis-color)))]
-    vertices))
-
-(defn grid-vertex-data
-  [^doubles dir grids options is-2d]
-  (let [{:keys [^double opacity color auto-scale]} options
-        fixed-axis (long (:plane grids))
-        u-axis (long (mod (inc fixed-axis) 3))
-        v-axis (long (mod (inc u-axis) 3))
-        grid-vertices
-        (reduce
-          (fn [vertices grid-index]
-            (let [^double ratio (nth (:ratios grids) grid-index)
-                  ratio (Math/abs (* (aget dir fixed-axis) ratio))
-                  ratio (cond-> ratio (not is-2d) (max 0.5))
-                  alpha (cond-> opacity auto-scale (* ratio))
-                  size-map (nth (:sizes grids) grid-index)
-                  u-size (get size-map (nth axes u-axis))
-                  v-size (get size-map (nth axes v-axis))
-                  positions (grid-line-positions fixed-axis u-size v-size (nth (:aabbs grids) grid-index))]
-              (into-colored-vertices! vertices positions (colors/alpha color alpha))))
-          (transient [])
-          (range (if auto-scale 2 1)))
-        grid-aabb (apply geom/aabb-union (:aabbs grids))]
-    (persistent! (into-primary-axis-vertices! grid-vertices grid-aabb options))))
+        (not= active-plane :z)
+        (into-colored-vertices! [[0.0 0.0 (.z min-p)]
+                                 [0.0 0.0 (.z max-p)]]
+                                (or (:z axes-colors) z-axis-color))))))
 
 (defn- make-grid-vertex-buffer
-  [vertex-data]
-  (let [vertex-description (shaders/vertex-description grid-shader)
+  [shader vertex-data]
+  (let [vertex-description (shaders/vertex-description shader)
         vertex-buffer (vtx/make-vertex-buffer vertex-description :stream (count vertex-data))
         byte-buffer (vtx/buf vertex-buffer)
         float-buffer (.asFloatBuffer byte-buffer)]
@@ -146,26 +121,57 @@
       (array/of-floats fog-start (* 2.0 fog-start) 1.0 0.0))
     (array/of-floats 0.0 1.0 0.0 0.0)))
 
+(defn- grid-tier-alpha
+  ^double [^double view-alignment ^double ratio options is-2d]
+  (let [{:keys [^double opacity auto-scale]} options
+        ratio (Math/abs (* view-alignment ratio))
+        ratio (cond-> ratio (not is-2d) (max 0.5))]
+    (cond-> opacity auto-scale (* ratio))))
+
+(defn- grid-tier-uniform
+  "Returns the line spacing along both plane axes and the opacity of a grid
+  tier, or a fully transparent tier if size-map is nil."
+  ^floats [size-map ^long fixed-axis ^double alpha]
+  (if size-map
+    (let [u-axis (mod (inc fixed-axis) 3)
+          v-axis (mod (inc u-axis) 3)]
+      (array/of-floats (float (get size-map (nth axes u-axis)))
+                       (float (get size-map (nth axes v-axis)))
+                       alpha
+                       0.0))
+    (array/of-floats 1.0 1.0 0.0 0.0)))
+
 (defn render-scaled-grids
   [^GL3 gl render-args renderables _count]
   (let [renderable (first renderables)
         {:keys [camera grids options]} (:user-render-data renderable)
+        fixed-axis (long (:plane grids))
+        [small-size large-size] (:sizes grids)
+        [r g b] (:color options)
         view-matrix (c/camera-view-matrix camera)
         dir (double-array 4)
-        is-2d (c/mode-2d? camera)
         _ (.getRow view-matrix 2 dir)
-        vertex-buffer (make-grid-vertex-buffer (grid-vertex-data dir grids options is-2d))
-        vertex-binding (vtx/use-with ::grid vertex-buffer grid-shader)
+        is-2d (c/mode-2d? camera)
+        grid-aabb (apply geom/aabb-union (:aabbs grids))
         render-args (assoc render-args
+                      :grid-color (array/of-floats (float r) (float g) (float b) 1.0)
+                      :grid-small (grid-tier-uniform small-size fixed-axis (grid-tier-alpha (aget dir fixed-axis) (nth (:ratios grids) 0) options is-2d))
+                      :grid-large (grid-tier-uniform large-size fixed-axis (grid-tier-alpha (aget dir fixed-axis) (nth (:ratios grids) 1) options is-2d))
                       :fog-color (float-array colors/scene-background)
-                      :fog-parameters (grid-fog-parameters camera))]
-    (gl/with-gl-bindings gl render-args [grid-shader vertex-binding]
-      (gl/gl-draw-arrays gl GL3/GL_LINES 0 (count vertex-buffer)))))
+                      :fog-parameters (grid-fog-parameters camera))
+        plane-buffer (make-grid-vertex-buffer plane-shader (plane-vertex-data grid-aabb fixed-axis))
+        plane-binding (vtx/use-with ::grid-plane plane-buffer plane-shader)
+        axes-buffer (make-grid-vertex-buffer axes-shader (primary-axis-vertex-data grid-aabb options))
+        axes-binding (vtx/use-with ::grid-axes axes-buffer axes-shader)]
+    (gl/with-gl-bindings gl render-args [plane-shader plane-binding]
+      (gl/gl-draw-arrays gl GL3/GL_TRIANGLES 0 (count plane-buffer)))
+    (gl/with-gl-bindings gl render-args [axes-shader axes-binding]
+      (gl/gl-draw-arrays gl GL3/GL_LINES 0 (count axes-buffer)))))
 
 (g/defnk produce-renderable
   [camera grids merged-options]
   {pass/infinity-grid ; Grid lines stretching to infinity. Not depth-clipped to frustum.
-   [{:world-transform geom/Identity4d
+   [{:world-transform (plane-transform (:plane grids))
      :tags #{:grid}
      :render-fn render-scaled-grids
      :user-render-data {:camera camera
