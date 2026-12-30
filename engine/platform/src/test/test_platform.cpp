@@ -40,6 +40,74 @@ TEST(dmPlatform, WindowCreateParamsInitialize)
     ASSERT_TRUE(params.m_FocusOnShow);
 }
 
+// A click between HID updates must produce one press and one release, independently for each button (#14088).
+TEST(dmPlatform, MouseClickBetweenUpdates)
+{
+    dmPlatform::WindowMouseButtons buttons = {};
+    buttons.Set(0, true);
+    buttons.Set(0, true);
+    buttons.Set(0, false);
+    buttons.Set(0, false);
+    buttons.Set(1, true);
+    ASSERT_TRUE(buttons.Consume(0, false));
+    ASSERT_TRUE(buttons.Consume(1, true));
+    ASSERT_FALSE(buttons.Consume(0, false));
+    ASSERT_TRUE(buttons.Consume(1, true));
+    buttons.Set(1, false);
+    ASSERT_FALSE(buttons.Consume(1, false));
+    ASSERT_FALSE(buttons.Consume(0, false));
+}
+
+// A release followed by another press must interrupt a hold even if both arrive between updates (#5044).
+TEST(dmPlatform, MouseRepressBetweenUpdates)
+{
+    dmPlatform::WindowMouseButtons buttons = {};
+    buttons.Set(0, true);
+    ASSERT_TRUE(buttons.Consume(0, true));
+    buttons.Set(0, false);
+    buttons.Set(0, true);
+    ASSERT_FALSE(buttons.Consume(0, true));
+    ASSERT_TRUE(buttons.Consume(0, true));
+    buttons.Set(0, false);
+    ASSERT_FALSE(buttons.Consume(0, false));
+}
+
+// Touch emulation updates the polled button directly. Switching sources must discard stale mouse clicks.
+TEST(dmPlatform, MouseButtonChangeWithoutCallback)
+{
+    dmPlatform::WindowMouseButtons buttons = {};
+    buttons.Set(0, true);
+    buttons.Set(0, false);
+    ASSERT_TRUE(buttons.Consume(0, true));
+    ASSERT_TRUE(buttons.Consume(0, true));
+    ASSERT_FALSE(buttons.Consume(0, false));
+
+    buttons.Set(0, true);
+    buttons.Set(0, false);
+    ASSERT_TRUE(buttons.Consume(0, false));
+    ASSERT_FALSE(buttons.Consume(0, false));
+}
+
+// Keep a double click, but bound the delay of a larger burst without leaving the button stuck.
+TEST(dmPlatform, MouseClickBufferLimit)
+{
+    for (int count = 4; count <= 6; ++count)
+    {
+        dmPlatform::WindowMouseButtons buttons = {};
+        for (int i = 0; i < count; ++i)
+        {
+            buttons.Set(7, i % 2 == 0);
+        }
+
+        const bool down = count % 2 != 0;
+        ASSERT_TRUE(buttons.Consume(7, down));
+        ASSERT_FALSE(buttons.Consume(7, down));
+        ASSERT_TRUE(buttons.Consume(7, down));
+        ASSERT_EQ(down, buttons.Consume(7, down));
+        ASSERT_EQ(down, buttons.Consume(7, down));
+    }
+}
+
 class dmPlatformTest : public jc_test_base_class
 {
 protected:

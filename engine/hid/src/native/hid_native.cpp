@@ -284,7 +284,7 @@ namespace dmHID
                     mask <<= i % 32;
 
                     int button_value = GetMouseButtonValue((MouseButton) i);
-                    int state        = dmPlatform::GetMouseButton(context->m_Window, button_value);
+                    bool state       = dmPlatform::ConsumeMouseButton(context->m_Window, button_value);
 
                     if (state)
                         packet.m_Buttons[i / 32] |= mask;

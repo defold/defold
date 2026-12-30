@@ -43,6 +43,7 @@ struct dmWindow
     void*                          m_SetMarkedTextCallbackUserData;
     FWindowDeviceChangedCallback   m_DeviceChangedCallback;
     void*                          m_DeviceChangedCallbackUserData;
+    dmPlatform::WindowMouseButtons m_MouseButtons;
     double                         m_MouseScrollX;
     double                         m_MouseScrollY;
     float                          m_XScale;

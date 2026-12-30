@@ -152,6 +152,11 @@ namespace dmPlatform
     static void OnWindowFocus(GLFWwindow* glfw_window, int focus)
     {
         HWindow window = (HWindow) glfwGetWindowUserPointer(glfw_window);
+        if (!focus)
+        {
+            window->m_MouseButtons = {};
+        }
+
         if (window->m_FullscreenWindowed)
         {
             SetWindowedFullscreenFocusNative(window, focus != 0);
@@ -201,6 +206,12 @@ namespace dmPlatform
         int width, height;
         glfwGetWindowSize(glfw_window, &width, &height);
         OnWindowResize(glfw_window, width, height);
+    }
+
+    static void OnMouseButton(GLFWwindow* glfw_window, int button, int action, int mods)
+    {
+        HWindow window = (HWindow) glfwGetWindowUserPointer(glfw_window);
+        window->m_MouseButtons.Set(button, action == GLFW_PRESS);
     }
 
     static void OnMouseScroll(GLFWwindow* glfw_window, double xoffset, double yoffset)
@@ -508,6 +519,7 @@ namespace dmPlatform
             glfwSetWindowCloseCallback(window->m_Window, OnWindowClose);
             glfwSetWindowFocusCallback(window->m_Window, OnWindowFocus);
             glfwSetWindowIconifyCallback(window->m_Window, OnWindowIconify);
+            glfwSetMouseButtonCallback(window->m_Window, OnMouseButton);
             glfwSetScrollCallback(window->m_Window, OnMouseScroll);
             glfwSetCharCallback(window->m_Window, OnAddCharacterCallback);
             glfwSetMarkedTextCallback(window->m_Window, OnMarkedTextCallback);
@@ -582,6 +594,7 @@ namespace dmPlatform
         window->m_Window = 0;
         window->m_AuxWindow = 0;
         window->m_WindowOpened = 0;
+        window->m_MouseButtons = {};
     }
 
     void PollEvents(HWindow window)
@@ -888,6 +901,11 @@ namespace dmPlatform
     int32_t GetMouseButton(HWindow window, int32_t button)
     {
         return glfwGetMouseButton(window->m_Window, button);
+    }
+
+    bool ConsumeMouseButton(HWindow window, int32_t button)
+    {
+        return window->m_MouseButtons.Consume(button, GetMouseButton(window, button));
     }
 
     bool IsMouseLeftButtonFromTouch(HWindow window)

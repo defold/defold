@@ -388,10 +388,9 @@ static NSString* PlainText(id text)
 
 - (void)setButton:(NSEvent*)event down:(BOOL)down
 {
-    NSInteger button = event.buttonNumber;
-    if (handle && button >= 0 && button < sizeof(handle->m_Input.m_Buttons))
+    if (handle)
     {
-        handle->m_Input.m_Buttons[button] = down;
+        handle->m_Input.m_MouseButtons.Set((int32_t)event.buttonNumber, down);
     }
 }
 
@@ -553,7 +552,12 @@ namespace dmPlatform
     int32_t GetMouseButton(HWindow window, int32_t button)
     {
         const WindowPressedInput& input = ReportedWindowInput(window->m_Focus, window->m_Input);
-        return (unsigned)button < sizeof(input.m_Buttons) && input.m_Buttons[button];
+        return (unsigned)button < WindowMouseButtons::BUTTON_COUNT && input.m_MouseButtons.m_Down[button];
+    }
+
+    bool ConsumeMouseButton(HWindow window, int32_t button)
+    {
+        return window->m_Input.m_MouseButtons.Consume(button, GetMouseButton(window, button));
     }
 
     int32_t GetMouseWheel(HWindow window)

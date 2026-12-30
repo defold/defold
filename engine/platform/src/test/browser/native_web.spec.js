@@ -97,6 +97,51 @@ async function browserStateChange(page, eventName, action) {
     await page.evaluate(() => Module.browserStateChanged);
 }
 
+// A complete click between updates must survive extra window polls and raw button queries (#14088).
+test("quick clicks reach the correct mouse button on successive input updates", async ({ page }) => {
+    await openWindow(page);
+    const samples = await page.evaluate(() => {
+        const canvas = Module.canvas;
+        const rect = canvas.getBoundingClientRect();
+        const options = { bubbles: true, clientX: rect.left + 64, clientY: rect.top + 48 };
+        const sample = () => [0, 1, 2].map(button => Module._TestConsumeMouseButton(button));
+        return [[0, 1], [1, 4], [2, 2]].map(([button, buttons]) => {
+            canvas.dispatchEvent(new MouseEvent("mousedown", { ...options, button, buttons }));
+            canvas.dispatchEvent(new MouseEvent("mouseup", { ...options, button }));
+            Module._TestFrame();
+            Module._TestFrame();
+            Module._TestSnapshot();
+            return { raw: Module.testState.button, updates: [sample(), sample(), sample()] };
+        });
+    });
+    // The DOM numbers middle before right. Defold numbers right before middle.
+    const released = [0, 0, 0];
+    expect(samples).toEqual([
+        { raw: 0, updates: [[1, 0, 0], released, released] },
+        { raw: 0, updates: [[0, 0, 1], released, released] },
+        { raw: 0, updates: [[0, 1, 0], released, released] }
+    ]);
+});
+
+// A release outside the canvas must finish a click. Pending clicks must stay with their original window.
+test("clicks survive leaving the canvas and clear on blur or window recreation", async ({ page }) => {
+    await openWindow(page);
+    const box = await page.locator("#canvas").boundingBox();
+    await page.mouse.move(box.x + 64, box.y + 48);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width + 10, box.y + 48);
+    await page.mouse.up();
+    expect(await page.evaluate(() => [Module._TestConsumeMouseButton(0), Module._TestConsumeMouseButton(0)])).toEqual([1, 0]);
+
+    await page.mouse.click(box.x + 64, box.y + 48);
+    await page.locator("#outside").focus();
+    expect(await page.evaluate(() => Module._TestConsumeMouseButton(0))).toBe(0);
+
+    await page.mouse.click(box.x + 64, box.y + 48);
+    await openWindow(page);
+    expect(await page.evaluate(() => Module._TestConsumeMouseButton(0))).toBe(0);
+});
+
 // Verify recreation preserves input and rendering, while only a close request emits the engine's close callback.
 test("rendering, resize and input survive window recreation", async ({ page }) => {
     const canvas = page.locator("#canvas");

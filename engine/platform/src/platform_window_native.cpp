@@ -51,6 +51,9 @@ struct dmWindow
     void*                          m_DeviceChangedCallbackUserData;
     FWindowGamepadEventCallback    m_GamepadEventCallback;
     void*                          m_GamepadEventCallbackUserData;
+#if defined(__EMSCRIPTEN__)
+    dmPlatform::WindowMouseButtons m_MouseButtons;
+#endif
     dmArray<NativeTouch>           m_TouchData;
     dmArray<WindowReservedArea>    m_ReservedAreas;
     dmArray<WindowReservedArea>    m_PendingReservedAreas;
@@ -165,11 +168,26 @@ namespace dmPlatform
     static void OnWindowFocus(int focus)
     {
         assert(g_Window);
+#if defined(__EMSCRIPTEN__)
+        if (!focus)
+        {
+            g_Window->m_MouseButtons = {};
+        }
+
+#endif
         if (g_Window->m_FocusCallback != 0x0)
         {
             g_Window->m_FocusCallback(g_Window->m_FocusCallbackUserData, focus);
         }
     }
+
+#if defined(__EMSCRIPTEN__)
+    static void OnMouseButton(int button, int action)
+    {
+        g_Window->m_MouseButtons.Set(button, action == NATIVE_PRESS);
+    }
+
+#endif
 
     static void OnWindowIconify(int iconify)
     {
@@ -255,6 +273,9 @@ namespace dmPlatform
             dmNativeSetWindowCloseCallback(OnWindowClose);
             dmNativeSetWindowFocusCallback(OnWindowFocus);
             dmNativeSetWindowIconifyCallback(OnWindowIconify);
+#if defined(__EMSCRIPTEN__)
+            dmNativeSetMouseButtonCallback(OnMouseButton);
+#endif
             dmNativeSetGamepadCallback(OnGamepad);
             dmNativeSwapInterval(1);
             dmNativeGetWindowSize(&window->m_Width, &window->m_Height);
@@ -298,6 +319,9 @@ namespace dmPlatform
     void CloseWindow(HWindow window)
     {
         dmNativeCloseWindow();
+#if defined(__EMSCRIPTEN__)
+        window->m_MouseButtons = {};
+#endif
         window->m_WindowOpened = 0;
         window->m_ObserveReservedAreas = 0;
         window->m_ReservedAreas.SetSize(0);
@@ -528,6 +552,15 @@ namespace dmPlatform
     int32_t GetMouseButton(HWindow window, int32_t button)
     {
         return dmNativeGetMouseButton(button);
+    }
+
+    bool ConsumeMouseButton(HWindow window, int32_t button)
+    {
+#if defined(__EMSCRIPTEN__)
+        return window->m_MouseButtons.Consume(button, GetMouseButton(window, button));
+#else
+        return GetMouseButton(window, button);
+#endif
     }
 
     bool IsMouseLeftButtonFromTouch(HWindow window)

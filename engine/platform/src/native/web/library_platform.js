@@ -358,22 +358,11 @@ var LibraryDefoldPlatform = {
       DefoldPlatform.calculateMouseEvent(event);
       DefoldPlatform.mousePositionFromTouch = false;
 
-      if (DefoldPlatform.mouseButtonFunc == null || event.target != Module["canvas"]) {
-        return;
+      // Include releases outside the canvas without changing browser capture or default actions.
+      if (DefoldPlatform.mouseButtonFunc) {
+        var eventButton = DefoldPlatform.DOMtoNativeButton(event['button']);
+        {{{ makeDynCall('vii', 'DefoldPlatform.mouseButtonFunc') }}}(eventButton, status);
       }
-
-      if (status == 1) {// NATIVE_PRESS
-        try {
-          event.target.setCapture();
-        } catch (e) {}
-      }
-
-      event.preventDefault();
-
-      // DOM and dmNative have different button codes
-      var eventButton = DefoldPlatform.DOMtoNativeButton(event['button']);
-
-      {{{ makeDynCall('vii', 'DefoldPlatform.mouseButtonFunc') }}}(eventButton, status);
     },
 
     fillTouch: function(id, x, y, phase) {
@@ -863,7 +852,6 @@ var LibraryDefoldPlatform = {
     DefoldPlatform.params = new Array();
     DefoldPlatform.cursorVisible = true;
     DefoldPlatform.stickyKeys = false;
-    DefoldPlatform.stickyMouseButtons = true;
     DefoldPlatform.systemKeys = false;
     DefoldPlatform.keyRepeat = false;
     DefoldPlatform.autoPollEvents = true;
@@ -945,6 +933,10 @@ var LibraryDefoldPlatform = {
   dmNativeOpenWindowJS: function(width, height, alphabits, samples, fullscreen, highDPI, useWebGL, webglVersion, disableDepthStencil) {
     DefoldPlatform.disconnectCanvasObservers();
     DefoldPlatform.prepareCanvas(!!useWebGL, !!disableDepthStencil);
+    DefoldPlatform.buttons = 0;
+    DefoldPlatform.mouseTouchId = null;
+    DefoldPlatform.mouseLeftButtonFromTouch = false;
+    DefoldPlatform.mousePositionFromTouch = false;
     DefoldPlatform.mouseScaleX = 1;
     DefoldPlatform.mouseScaleY = 1;
     DefoldPlatform.getCanvasRect();
@@ -964,10 +956,8 @@ var LibraryDefoldPlatform = {
     if (!fullscreen) {
       DefoldPlatform.initWindowWidth = width;
       DefoldPlatform.initWindowHeight = height;
-      DefoldPlatform.stickyMouseButtons = true;
     } else {
       DefoldPlatform.requestFullScreen();
-      DefoldPlatform.stickyMouseButtons = false;
     }
 
     DefoldPlatform.params[19] = samples; // WINDOW_STATE_FSAA_SAMPLES
@@ -1022,6 +1012,7 @@ var LibraryDefoldPlatform = {
   dmNativeCloseWindow: function() {
     // Programmatic teardown, including graphics fallback, is not a user-close event.
     DefoldPlatform.disconnectCanvasObservers();
+    DefoldPlatform.mouseButtonFunc = null;
     delete Module.ctx;
   },
 
@@ -1129,6 +1120,10 @@ var LibraryDefoldPlatform = {
 
   dmNativeGetMouseButton: function(button) {
     return (DefoldPlatform.buttons & (1 << DefoldPlatform.DOMtoNativeButton(button))) > 0;
+  },
+
+  dmNativeSetMouseButtonCallback: function(cbfun) {
+    DefoldPlatform.mouseButtonFunc = cbfun;
   },
 
   dmNativeIsMouseLeftButtonFromTouch: function() {

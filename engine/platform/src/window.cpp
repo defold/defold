@@ -23,6 +23,50 @@
 
 namespace dmPlatform
 {
+    void WindowMouseButtons::Set(int32_t button, bool down)
+    {
+        if ((unsigned)button >= BUTTON_COUNT || down == m_Down[button])
+        {
+            return;
+        }
+
+        m_Down[button] = down;
+        // Changes alternate, so a count and the latest state preserve their order.
+        // Keep up to a double click. On overflow discard a pair to preserve the final state.
+        const uint8_t max_pending = 4;
+        uint8_t& pending = m_Pending[button];
+        if (pending == max_pending)
+        {
+            pending -= 2;
+        }
+
+        ++pending;
+    }
+
+    bool WindowMouseButtons::Consume(int32_t button, bool polled_down)
+    {
+        if ((unsigned)button >= BUTTON_COUNT)
+        {
+            return false;
+        }
+
+        uint8_t& pending = m_Pending[button];
+        if (polled_down != m_Down[button])
+        {
+            // Touch emulation can change the polled state without a mouse event.
+            m_Down[button] = polled_down;
+            pending = 0;
+        }
+
+        if (pending)
+        {
+            --pending;
+        }
+
+        // An odd number of remaining changes puts this sample opposite the latest state.
+        return (pending & 1) ? !polled_down : polled_down;
+    }
+
     void NotifyWindowResize(HWindow window, const WindowCreateParams& params, uint32_t& resize_count)
     {
         if (params.m_ResizeCallback)
@@ -137,6 +181,11 @@ namespace dmPlatform
     }
 
 #if defined(DM_PLATFORM_VENDOR)
+    bool ConsumeMouseButton(HWindow window, int32_t button)
+    {
+        return GetMouseButton(window, button);
+    }
+
     // Vendor backends can omit the query and use the reference display density.
     float GetDisplayDensity(HWindow window)
     {
