@@ -1170,16 +1170,17 @@ TEST_F(CocoaWindowTest, MouseClickBetweenUpdates)
                        modifierFlags:0 timestamp:0 windowNumber:native.windowNumber context:nil
                        eventNumber:2 clickCount:1 pressure:0];
         [native.contentView mouseDown:down];
+        [native.contentView mouseDown:down];
         [native.contentView mouseUp:up];
         ASSERT_EQ(0, dmPlatform::GetMouseButton(window, 0));
-        ASSERT_TRUE(dmPlatform::ConsumeMouseButton(window, 0));
-        ASSERT_FALSE(dmPlatform::ConsumeMouseButton(window, 0));
-        ASSERT_FALSE(dmPlatform::ConsumeMouseButton(window, 0));
+        ASSERT_TRUE(dmPlatform::ConsumeMouseButton(window, 0, false));
+        ASSERT_FALSE(dmPlatform::ConsumeMouseButton(window, 0, true));
+        ASSERT_FALSE(dmPlatform::ConsumeMouseButton(window, 0, false));
 
         [native.contentView mouseDown:down];
         [native.contentView mouseUp:up];
         dmWindowTest::SendFocusEvent(window, false);
-        ASSERT_FALSE(dmPlatform::ConsumeMouseButton(window, 0));
+        ASSERT_FALSE(dmPlatform::ConsumeMouseButton(window, 0, false));
     }
 }
 

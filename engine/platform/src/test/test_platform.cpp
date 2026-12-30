@@ -40,71 +40,55 @@ TEST(dmPlatform, WindowCreateParamsInitialize)
     ASSERT_TRUE(params.m_FocusOnShow);
 }
 
-// A click between HID updates must produce one press and one release, independently for each button (#14088).
+// A short click must reach HID even when the button is already up. Held buttons release immediately (#14088).
 TEST(dmPlatform, MouseClickBetweenUpdates)
 {
-    dmPlatform::WindowMouseButtons buttons = {};
-    buttons.Set(0, true);
-    buttons.Set(0, true);
-    buttons.Set(0, false);
-    buttons.Set(0, false);
-    buttons.Set(1, true);
-    ASSERT_TRUE(buttons.Consume(0, false));
-    ASSERT_TRUE(buttons.Consume(1, true));
-    ASSERT_FALSE(buttons.Consume(0, false));
-    ASSERT_TRUE(buttons.Consume(1, true));
-    buttons.Set(1, false);
-    ASSERT_FALSE(buttons.Consume(1, false));
-    ASSERT_FALSE(buttons.Consume(0, false));
+    dmPlatform::WindowPressedInput input = {};
+    dmPlatform::RecordMouseButton(input, 0, true);
+    dmPlatform::RecordMouseButton(input, 0, true);
+    dmPlatform::RecordMouseButton(input, 0, false);
+    dmPlatform::RecordMouseButton(input, 0, false);
+    dmPlatform::RecordMouseButton(input, 1, true);
+    ASSERT_TRUE(dmPlatform::SampleMouseButton(input, 0, false, input.m_Buttons[0]));
+    ASSERT_TRUE(dmPlatform::SampleMouseButton(input, 1, false, input.m_Buttons[1]));
+    ASSERT_FALSE(dmPlatform::SampleMouseButton(input, 0, true, input.m_Buttons[0]));
+    ASSERT_TRUE(dmPlatform::SampleMouseButton(input, 1, true, input.m_Buttons[1]));
+    dmPlatform::RecordMouseButton(input, 1, false);
+    ASSERT_FALSE(dmPlatform::SampleMouseButton(input, 1, true, input.m_Buttons[1]));
+    ASSERT_FALSE(dmPlatform::SampleMouseButton(input, 0, false, input.m_Buttons[0]));
 }
 
 // A release followed by another press must interrupt a hold even if both arrive between updates (#5044).
 TEST(dmPlatform, MouseRepressBetweenUpdates)
 {
-    dmPlatform::WindowMouseButtons buttons = {};
-    buttons.Set(0, true);
-    ASSERT_TRUE(buttons.Consume(0, true));
-    buttons.Set(0, false);
-    buttons.Set(0, true);
-    ASSERT_FALSE(buttons.Consume(0, true));
-    ASSERT_TRUE(buttons.Consume(0, true));
-    buttons.Set(0, false);
-    ASSERT_FALSE(buttons.Consume(0, false));
+    dmPlatform::WindowPressedInput input = {};
+    dmPlatform::RecordMouseButton(input, 0, true);
+    ASSERT_TRUE(dmPlatform::SampleMouseButton(input, 0, false, input.m_Buttons[0]));
+    dmPlatform::RecordMouseButton(input, 0, false);
+    dmPlatform::RecordMouseButton(input, 0, true);
+    ASSERT_FALSE(dmPlatform::SampleMouseButton(input, 0, true, input.m_Buttons[0]));
+    ASSERT_TRUE(dmPlatform::SampleMouseButton(input, 0, false, input.m_Buttons[0]));
+    dmPlatform::RecordMouseButton(input, 0, false);
+    ASSERT_FALSE(dmPlatform::SampleMouseButton(input, 0, true, input.m_Buttons[0]));
 }
 
-// Touch emulation updates the polled button directly. Switching sources must discard stale mouse clicks.
-TEST(dmPlatform, MouseButtonChangeWithoutCallback)
+// Multiple clicks before one update produce one press, then follow the actual button state.
+TEST(dmPlatform, MouseClicksBetweenUpdatesCoalesce)
 {
-    dmPlatform::WindowMouseButtons buttons = {};
-    buttons.Set(0, true);
-    buttons.Set(0, false);
-    ASSERT_TRUE(buttons.Consume(0, true));
-    ASSERT_TRUE(buttons.Consume(0, true));
-    ASSERT_FALSE(buttons.Consume(0, false));
-
-    buttons.Set(0, true);
-    buttons.Set(0, false);
-    ASSERT_TRUE(buttons.Consume(0, false));
-    ASSERT_FALSE(buttons.Consume(0, false));
-}
-
-// Keep a double click, but bound the delay of a larger burst without leaving the button stuck.
-TEST(dmPlatform, MouseClickBufferLimit)
-{
-    for (int count = 4; count <= 6; ++count)
+    for (int held = 0; held <= 1; ++held)
     {
-        dmPlatform::WindowMouseButtons buttons = {};
-        for (int i = 0; i < count; ++i)
+        dmPlatform::WindowPressedInput input = {};
+        dmPlatform::RecordMouseButton(input, 7, true);
+        dmPlatform::RecordMouseButton(input, 7, false);
+        dmPlatform::RecordMouseButton(input, 7, true);
+        if (!held)
         {
-            buttons.Set(7, i % 2 == 0);
+            dmPlatform::RecordMouseButton(input, 7, false);
         }
 
-        const bool down = count % 2 != 0;
-        ASSERT_TRUE(buttons.Consume(7, down));
-        ASSERT_FALSE(buttons.Consume(7, down));
-        ASSERT_TRUE(buttons.Consume(7, down));
-        ASSERT_EQ(down, buttons.Consume(7, down));
-        ASSERT_EQ(down, buttons.Consume(7, down));
+        ASSERT_TRUE(dmPlatform::SampleMouseButton(input, 7, false, input.m_Buttons[7]));
+        ASSERT_EQ(held != 0, dmPlatform::SampleMouseButton(input, 7, true, input.m_Buttons[7]));
+        ASSERT_EQ(held != 0, dmPlatform::SampleMouseButton(input, 7, held, input.m_Buttons[7]));
     }
 }
 

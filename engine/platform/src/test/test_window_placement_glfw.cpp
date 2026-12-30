@@ -280,11 +280,12 @@ TEST_F(WindowPlacementTest, MouseClickBetweenUpdates)
     ASSERT_TRUE(button != 0);
     glfwSetMouseButtonCallback(native, button);
     button(native, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+    button(native, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
     button(native, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
     ASSERT_EQ(0, dmPlatform::GetMouseButton(m_Window, GLFW_MOUSE_BUTTON_LEFT));
-    ASSERT_TRUE(dmPlatform::ConsumeMouseButton(m_Window, GLFW_MOUSE_BUTTON_LEFT));
-    ASSERT_FALSE(dmPlatform::ConsumeMouseButton(m_Window, GLFW_MOUSE_BUTTON_LEFT));
-    ASSERT_FALSE(dmPlatform::ConsumeMouseButton(m_Window, GLFW_MOUSE_BUTTON_LEFT));
+    ASSERT_TRUE(dmPlatform::ConsumeMouseButton(m_Window, GLFW_MOUSE_BUTTON_LEFT, false));
+    ASSERT_FALSE(dmPlatform::ConsumeMouseButton(m_Window, GLFW_MOUSE_BUTTON_LEFT, true));
+    ASSERT_FALSE(dmPlatform::ConsumeMouseButton(m_Window, GLFW_MOUSE_BUTTON_LEFT, false));
 
     button(native, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
     button(native, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
@@ -292,7 +293,7 @@ TEST_F(WindowPlacementTest, MouseClickBetweenUpdates)
     ASSERT_TRUE(focus != 0);
     glfwSetWindowFocusCallback(native, focus);
     focus(native, GLFW_FALSE);
-    ASSERT_FALSE(dmPlatform::ConsumeMouseButton(m_Window, GLFW_MOUSE_BUTTON_LEFT));
+    ASSERT_FALSE(dmPlatform::ConsumeMouseButton(m_Window, GLFW_MOUSE_BUTTON_LEFT, false));
 }
 
 static void SendGLFWGamepadEvent(int event)

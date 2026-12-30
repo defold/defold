@@ -209,7 +209,7 @@ namespace dmPlatform
     }
 
 #if !defined(DM_PLATFORM_VENDOR)
-    bool ConsumeMouseButton(HWindow window, int32_t button)
+    bool ConsumeMouseButton(HWindow window, int32_t button, bool was_down)
     {
         return false;
     }

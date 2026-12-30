@@ -104,8 +104,14 @@ test("quick clicks reach the correct mouse button on successive input updates", 
         const canvas = Module.canvas;
         const rect = canvas.getBoundingClientRect();
         const options = { bubbles: true, clientX: rect.left + 64, clientY: rect.top + 48 };
-        const sample = () => [0, 1, 2].map(button => Module._TestConsumeMouseButton(button));
+        let previous = [0, 0, 0];
+        function sample() {
+            previous = previous.map((down, button) => Module._TestConsumeMouseButton(button, down));
+            return previous;
+        }
         return [[0, 1], [1, 4], [2, 2]].map(([button, buttons]) => {
+            // A duplicate down while held must still produce only one click.
+            canvas.dispatchEvent(new MouseEvent("mousedown", { ...options, button, buttons }));
             canvas.dispatchEvent(new MouseEvent("mousedown", { ...options, button, buttons }));
             canvas.dispatchEvent(new MouseEvent("mouseup", { ...options, button }));
             Module._TestFrame();
@@ -123,6 +129,18 @@ test("quick clicks reach the correct mouse button on successive input updates", 
     ]);
 });
 
+// Two complete clicks before HID samples the button must not replay a second click on later updates.
+test("multiple clicks between input updates produce one press and release", async ({ page }) => {
+    await openWindow(page);
+    await page.locator("#canvas").dblclick();
+    const samples = await page.evaluate(() => {
+        const pressed = Module._TestConsumeMouseButton(0, 0);
+        const released = Module._TestConsumeMouseButton(0, pressed);
+        return [pressed, released, Module._TestConsumeMouseButton(0, released)];
+    });
+    expect(samples).toEqual([1, 0, 0]);
+});
+
 // A release outside the canvas must finish a click. Pending clicks must stay with their original window.
 test("clicks survive leaving the canvas and clear on blur or window recreation", async ({ page }) => {
     await openWindow(page);
@@ -131,15 +149,36 @@ test("clicks survive leaving the canvas and clear on blur or window recreation",
     await page.mouse.down();
     await page.mouse.move(box.x + box.width + 10, box.y + 48);
     await page.mouse.up();
-    expect(await page.evaluate(() => [Module._TestConsumeMouseButton(0), Module._TestConsumeMouseButton(0)])).toEqual([1, 0]);
+    expect(await page.evaluate(() => [Module._TestConsumeMouseButton(0, 0), Module._TestConsumeMouseButton(0, 1)])).toEqual([1, 0]);
 
     await page.mouse.click(box.x + 64, box.y + 48);
     await page.locator("#outside").focus();
-    expect(await page.evaluate(() => Module._TestConsumeMouseButton(0))).toBe(0);
+    expect(await page.evaluate(() => Module._TestConsumeMouseButton(0, 0))).toBe(0);
 
     await page.mouse.click(box.x + 64, box.y + 48);
     await openWindow(page);
-    expect(await page.evaluate(() => Module._TestConsumeMouseButton(0))).toBe(0);
+    expect(await page.evaluate(() => Module._TestConsumeMouseButton(0, 0))).toBe(0);
+});
+
+// Touch emulation updates the polled button directly. Switching sources must discard stale mouse clicks.
+test("touch takes over the left button without replaying a pending click", async ({ page }) => {
+    await openWindow(page);
+    const canvas = page.locator("#canvas");
+    await canvas.click();
+    expect(await page.evaluate(() => Module._TestConsumeMouseButton(0, 0))).toBe(1);
+    await canvas.click();
+    const samples = await canvas.evaluate(canvas => {
+        const point = new Touch({ identifier: 1, target: canvas, clientX: 64, clientY: 48 });
+        canvas.dispatchEvent(new TouchEvent("touchstart", { changedTouches: [point], touches: [point] }));
+        const first = Module._TestConsumeMouseButton(0, 1);
+        const held = Module._TestConsumeMouseButton(0, first);
+        canvas.dispatchEvent(new TouchEvent("touchend", { changedTouches: [point] }));
+        const released = Module._TestConsumeMouseButton(0, held);
+        return [first, held, released, Module._TestConsumeMouseButton(0, released)];
+    });
+    expect(samples).toEqual([1, 1, 0, 0]);
+    await canvas.click();
+    expect(await page.evaluate(() => [Module._TestConsumeMouseButton(0, 0), Module._TestConsumeMouseButton(0, 1)])).toEqual([1, 0]);
 });
 
 // Verify recreation preserves input and rendering, while only a close request emits the engine's close callback.

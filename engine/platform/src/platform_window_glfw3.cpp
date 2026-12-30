@@ -154,7 +154,7 @@ namespace dmPlatform
         HWindow window = (HWindow) glfwGetWindowUserPointer(glfw_window);
         if (!focus)
         {
-            window->m_MouseButtons = {};
+            window->m_Input = {};
         }
 
         if (window->m_FullscreenWindowed)
@@ -211,7 +211,7 @@ namespace dmPlatform
     static void OnMouseButton(GLFWwindow* glfw_window, int button, int action, int mods)
     {
         HWindow window = (HWindow) glfwGetWindowUserPointer(glfw_window);
-        window->m_MouseButtons.Set(button, action == GLFW_PRESS);
+        RecordMouseButton(window->m_Input, button, action == GLFW_PRESS);
     }
 
     static void OnMouseScroll(GLFWwindow* glfw_window, double xoffset, double yoffset)
@@ -594,7 +594,7 @@ namespace dmPlatform
         window->m_Window = 0;
         window->m_AuxWindow = 0;
         window->m_WindowOpened = 0;
-        window->m_MouseButtons = {};
+        window->m_Input = {};
     }
 
     void PollEvents(HWindow window)
@@ -903,9 +903,9 @@ namespace dmPlatform
         return glfwGetMouseButton(window->m_Window, button);
     }
 
-    bool ConsumeMouseButton(HWindow window, int32_t button)
+    bool ConsumeMouseButton(HWindow window, int32_t button, bool was_down)
     {
-        return window->m_MouseButtons.Consume(button, GetMouseButton(window, button));
+        return SampleMouseButton(window->m_Input, button, was_down, GetMouseButton(window, button));
     }
 
     bool IsMouseLeftButtonFromTouch(HWindow window)

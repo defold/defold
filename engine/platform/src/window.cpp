@@ -23,48 +23,37 @@
 
 namespace dmPlatform
 {
-    void WindowMouseButtons::Set(int32_t button, bool down)
+    void RecordMouseButton(WindowPressedInput& input, int32_t button, bool down)
     {
-        if ((unsigned)button >= BUTTON_COUNT || down == m_Down[button])
+        if ((unsigned)button >= DM_ARRAY_SIZE(input.m_Buttons))
         {
             return;
         }
 
-        m_Down[button] = down;
-        // Changes alternate, so a count and the latest state preserve their order.
-        // Keep up to a double click. On overflow discard a pair to preserve the final state.
-        const uint8_t max_pending = 4;
-        uint8_t& pending = m_Pending[button];
-        if (pending == max_pending)
+        // Keep one press per button until HID samples it, even if the button is released first.
+        if (down && !input.m_Buttons[button])
         {
-            pending -= 2;
+            input.m_ButtonPressPending[button] = true;
         }
 
-        ++pending;
+        input.m_Buttons[button] = down;
     }
 
-    bool WindowMouseButtons::Consume(int32_t button, bool polled_down)
+    bool SampleMouseButton(WindowPressedInput& input, int32_t button, bool was_down, bool down)
     {
-        if ((unsigned)button >= BUTTON_COUNT)
+        if ((unsigned)button >= DM_ARRAY_SIZE(input.m_ButtonPressPending) || !input.m_ButtonPressPending[button])
+        {
+            return down;
+        }
+
+        // Two presses must have a release between them. Leave the new press for the next update.
+        if (was_down)
         {
             return false;
         }
 
-        uint8_t& pending = m_Pending[button];
-        if (polled_down != m_Down[button])
-        {
-            // Touch emulation can change the polled state without a mouse event.
-            m_Down[button] = polled_down;
-            pending = 0;
-        }
-
-        if (pending)
-        {
-            --pending;
-        }
-
-        // An odd number of remaining changes puts this sample opposite the latest state.
-        return (pending & 1) ? !polled_down : polled_down;
+        input.m_ButtonPressPending[button] = false;
+        return true;
     }
 
     void NotifyWindowResize(HWindow window, const WindowCreateParams& params, uint32_t& resize_count)
@@ -181,7 +170,7 @@ namespace dmPlatform
     }
 
 #if defined(DM_PLATFORM_VENDOR)
-    bool ConsumeMouseButton(HWindow window, int32_t button)
+    bool ConsumeMouseButton(HWindow window, int32_t button, bool was_down)
     {
         return GetMouseButton(window, button);
     }

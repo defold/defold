@@ -52,7 +52,7 @@ struct dmWindow
     FWindowGamepadEventCallback    m_GamepadEventCallback;
     void*                          m_GamepadEventCallbackUserData;
 #if defined(__EMSCRIPTEN__)
-    dmPlatform::WindowMouseButtons m_MouseButtons;
+    dmPlatform::WindowPressedInput m_Input;
 #endif
     dmArray<NativeTouch>           m_TouchData;
     dmArray<WindowReservedArea>    m_ReservedAreas;
@@ -171,7 +171,7 @@ namespace dmPlatform
 #if defined(__EMSCRIPTEN__)
         if (!focus)
         {
-            g_Window->m_MouseButtons = {};
+            g_Window->m_Input = {};
         }
 
 #endif
@@ -184,7 +184,7 @@ namespace dmPlatform
 #if defined(__EMSCRIPTEN__)
     static void OnMouseButton(int button, int action)
     {
-        g_Window->m_MouseButtons.Set(button, action == NATIVE_PRESS);
+        RecordMouseButton(g_Window->m_Input, button, action == NATIVE_PRESS);
     }
 
 #endif
@@ -320,7 +320,7 @@ namespace dmPlatform
     {
         dmNativeCloseWindow();
 #if defined(__EMSCRIPTEN__)
-        window->m_MouseButtons = {};
+        window->m_Input = {};
 #endif
         window->m_WindowOpened = 0;
         window->m_ObserveReservedAreas = 0;
@@ -554,10 +554,15 @@ namespace dmPlatform
         return dmNativeGetMouseButton(button);
     }
 
-    bool ConsumeMouseButton(HWindow window, int32_t button)
+    bool ConsumeMouseButton(HWindow window, int32_t button, bool was_down)
     {
 #if defined(__EMSCRIPTEN__)
-        return window->m_MouseButtons.Consume(button, GetMouseButton(window, button));
+        if (button == NATIVE_MOUSE_BUTTON_LEFT && dmNativeIsMouseLeftButtonFromTouch())
+        {
+            window->m_Input.m_ButtonPressPending[button] = false;
+        }
+
+        return SampleMouseButton(window->m_Input, button, was_down, GetMouseButton(window, button));
 #else
         return GetMouseButton(window, button);
 #endif

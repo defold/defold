@@ -20,6 +20,7 @@
 #include <dlib/dstrings.h>
 #include <dlib/math.h>
 
+#include <platform/platform_window_constants.h>
 #include <platform/window.hpp>
 
 #include "hid.h"
@@ -252,17 +253,11 @@ namespace dmHID
                 Keyboard* keyboard = &context->m_Keyboards[k];
                 keyboard->m_Connected = 1; // TODO: Actually detect if the keyboard is present
 
-                for (uint32_t i = 0; i < MAX_KEY_COUNT; ++i)
+                for (int i = dmPlatform::PLATFORM_KEY_START; i < MAX_KEY_COUNT; ++i)
                 {
-                    Key key        = (Key) i;
-                    int key_value  = GetKeyValue(key);
-                    int state      = dmPlatform::GetKey(context->m_Window, key_value);
-                    uint32_t mask  = 1 << (i % 32);
-
-                    if (state)
-                        keyboard->m_Packet.m_Keys[i / 32] |= mask;
-                    else
-                        keyboard->m_Packet.m_Keys[i / 32] &= ~mask;
+                    Key key      = (Key) i;
+                    bool is_down = dmPlatform::GetKey(context->m_Window, GetKeyValue(key)) != 0;
+                    SetKey(keyboard, key, is_down);
                 }
             }
         }
@@ -280,16 +275,10 @@ namespace dmHID
                 MousePacket& packet = mouse->m_Packet;
                 for (uint32_t i = 0; i < MAX_MOUSE_BUTTON_COUNT; ++i)
                 {
-                    uint32_t mask = 1;
-                    mask <<= i % 32;
-
-                    int button_value = GetMouseButtonValue((MouseButton) i);
-                    bool state       = dmPlatform::ConsumeMouseButton(context->m_Window, button_value);
-
-                    if (state)
-                        packet.m_Buttons[i / 32] |= mask;
-                    else
-                        packet.m_Buttons[i / 32] &= ~mask;
+                    MouseButton button = (MouseButton) i;
+                    bool was_down      = GetMouseButton(&packet, button);
+                    bool is_down       = dmPlatform::ConsumeMouseButton(context->m_Window, GetMouseButtonValue(button), was_down);
+                    SetMouseButton(mouse, button, is_down);
                 }
                 packet.m_LeftButtonFromTouch = dmPlatform::IsMouseLeftButtonFromTouch(context->m_Window);
                 int32_t wheel = dmPlatform::GetMouseWheel(context->m_Window);
