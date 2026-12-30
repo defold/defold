@@ -99,9 +99,11 @@ Use `RetainComponentRenderResource(params, resource)` to
    effects and decorations use a separate draw snapshot that can be reused
    until it changes. Hit testing uses the game layout.
 2. **Capture the GUI scene.** The game walks the nodes in draw order and saves
-   transforms, opacity, clipping and animation data. Adjacent nodes that share
-   draw state form a batch. Custom node callbacks still need a live node, and
-   GUI particles need the simulation. The game saves their vertices in the frame.
+   transforms, opacity, clipping and animation data. It copies box pivots and
+   the atlas polygons used by the frame so a reload cannot change their shape.
+   Adjacent nodes that share draw state form a batch. Custom node callbacks
+   still need a live node, and GUI particles need the simulation. The game
+   saves their vertices in the frame.
 3. **Draw the frame.** `comp_label_render.cpp` and `comp_gui_render.cpp` submit
    text to the shared font renderer. Labels draw in world order. GUI text stays
    between the surrounding shapes, with the same clipping. The GUI renderer builds
@@ -111,7 +113,9 @@ Use `RetainComponentRenderResource(params, resource)` to
 The game requests missing glyphs during capture. If a glyph job finishes while
 the renderer is using the font atlas, the renderer applies the change after the
 last pass. A font reload that replaces a layout's font map between capture and
-drawing skips that text for this frame. The next capture uses the new font.
+drawing skips that text for this frame. If the text was a clipping mask, the
+renderer also skips its children and passes any pending stencil clear to the
+next clipping draw. The next capture uses the new font.
 
 In the inline engine, render-script text messages arrive before the renderer
 submits labels and GUI text. The renderer sets those messages aside until

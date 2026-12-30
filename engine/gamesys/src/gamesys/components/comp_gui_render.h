@@ -22,7 +22,6 @@ namespace dmGameSystem
 {
     struct ComponentRenderCallbacks;
     struct TextureResource;
-    struct TextureSetResource;
 
     // Other tables in the same capture hold vertices, strings and constants.
     enum GuiTableType
@@ -32,29 +31,40 @@ namespace dmGameSystem
         GUI_TABLE_SHAPES,
         GUI_TABLE_CUSTOM,
         GUI_TABLE_VERTICES,
+        GUI_TABLE_BOX_GEOMETRY,
+        GUI_TABLE_TEXT_MASK,
     };
 
-    // Values evaluated by GUI layout and animation. Atlas geometry stays
-    // with its retained resource, and the renderer expands the visible shape.
+    // Boxes using the same atlas image can share the captured polygon.
+    struct GuiBoxGeometry
+    {
+        const float*    m_Positions;
+        const float*    m_UVs;
+        const uint32_t* m_Indices;
+        uint32_t        m_PointCount;
+        uint32_t        m_IndexCount;
+    };
+
+    // Values evaluated by GUI layout and animation. The renderer expands the visible shape.
     struct GuiShape
     {
-        dmVMath::Matrix4    m_Transform;
-        dmVMath::Vector4    m_Color;
-        dmVMath::Vector4    m_Slice9;
-        float               m_TexCoords[8];
-        TextureSetResource* m_TextureSet;
-        float               m_Width;
-        float               m_Height;
-        float               m_InnerRadius;
-        float               m_FillAngle;
-        uint32_t            m_PerimeterVertices;
-        uint32_t            m_AnimationFrame;
-        uint32_t            m_PageIndex;
-        dmGui::PieBounds    m_OuterBounds;
-        uint8_t             m_AtlasGeneration;
-        uint8_t             m_HasUV : 1;
-        uint8_t             m_FlipU : 1;
-        uint8_t             m_FlipV : 1;
+        dmVMath::Matrix4      m_Transform;
+        dmVMath::Vector4      m_Color;
+        dmVMath::Vector4      m_Slice9;
+        const GuiBoxGeometry* m_Geometry;
+        float                 m_TexCoords[8];
+        float                 m_Width;
+        float                 m_Height;
+        float                 m_PivotX;
+        float                 m_PivotY;
+        float                 m_InnerRadius;
+        float                 m_FillAngle;
+        uint32_t              m_PerimeterVertices;
+        uint32_t              m_PageIndex;
+        dmGui::PieBounds      m_OuterBounds;
+        uint8_t               m_HasUV : 1;
+        uint8_t               m_FlipU : 1;
+        uint8_t               m_FlipV : 1;
     };
 
     struct GuiCustomNode
@@ -63,6 +73,14 @@ namespace dmGameSystem
         dmVMath::Vector4 m_Color;
         const BoxVertex* m_Vertices;
         uint32_t         m_Count;
+    };
+
+    // All text masks a batch depends on, including those above nested clippers.
+    struct GuiTextMask
+    {
+        const GuiTextMask* m_Next;
+        FontResource*      m_Font;
+        uint32_t           m_FontMapGeneration;
     };
 
     // A run of adjacent nodes with the same draw state, in GUI traversal order.
@@ -76,6 +94,7 @@ namespace dmGameSystem
         };
         MaterialResource*              m_Material;
         TextureResource*               m_Texture;
+        const GuiTextMask*             m_TextMask;
         dmRender::HNamedConstantBuffer m_Constants;
         dmRender::StencilTestParams    m_Stencil;
         dmGui::NodeType                m_Type;
@@ -90,6 +109,7 @@ namespace dmGameSystem
         dmRender::DrawTextParams      m_Params;
         FontResource*                 m_Font;
         MaterialResource*             m_Material;
+        const GuiTextMask*            m_TextMask;
         uint32_t                      m_FontMapGeneration;
         dmRender::HRenderListDispatch m_Dispatch;
     };

@@ -312,6 +312,7 @@ namespace dmGameSystem
         const ComponentRenderCaptureParams* m_Params;
         GuiWorld*                           m_GuiWorld;
         MaterialResource*                   m_Material;
+        const GuiTextMask*                  m_TextMask;
         dmRender::RenderFrameResult         m_Result;
         uint32_t                            m_NextSortOrder;
         uint32_t                            m_RenderedParticlesSize;
@@ -1957,6 +1958,7 @@ namespace dmGameSystem
             text_input->m_Font = font_resource;
             text_input->m_FontMapGeneration = ResFontGetMapGeneration(font_resource);
             text_input->m_Material = material;
+            text_input->m_TextMask = gui_context->m_TextMask;
             text_input->m_Dispatch = ReserveComponentTextDispatch(capture);
             result = dmRender::CaptureDrawTextParams(capture.m_Frame, font_map, params, &text_input->m_Params);
             if (result != dmRender::RENDER_FRAME_OK)
@@ -2132,6 +2134,44 @@ namespace dmGameSystem
         return dmRender::RENDER_FRAME_OK;
     }
 
+    // Reloading an atlas replaces its geometry even when the frame holds a resource
+    // reference. Keep the polygon and its arrays together in one frame allocation.
+    static dmRender::RenderFrameResult CaptureBoxGeometry(dmRender::HRenderFrameStorage frame, const dmGameSystemDDF::SpriteGeometry& source, const GuiBoxGeometry** out)
+    {
+        const uint64_t position_bytes = (uint64_t)source.m_Vertices.m_Count * sizeof(float);
+        const uint64_t uv_bytes = (uint64_t)source.m_Uvs.m_Count * sizeof(float);
+        const uint64_t index_bytes = (uint64_t)source.m_Indices.m_Count * sizeof(uint32_t);
+        const uint64_t bytes = sizeof(GuiBoxGeometry) + position_bytes + uv_bytes + index_bytes;
+        if (bytes > UINT32_MAX)
+        {
+            return dmRender::FailRenderFrame(frame, dmRender::RENDER_FRAME_CAPACITY_EXCEEDED);
+        }
+
+        uint32_t table;
+        void* data;
+        dmRender::RenderFrameResult result = dmRender::AllocateRenderFrameTable(frame, GUI_TABLE_BOX_GEOMETRY, 1, (uint32_t)bytes, alignof(GuiBoxGeometry), &table, &data);
+        if (result != dmRender::RENDER_FRAME_OK)
+        {
+            return result;
+        }
+
+        GuiBoxGeometry* geometry = (GuiBoxGeometry*)data;
+        float* positions = (float*)(geometry + 1);
+        float* uvs = positions + source.m_Vertices.m_Count;
+        uint32_t* indices = (uint32_t*)(uvs + source.m_Uvs.m_Count);
+        dmRender::CopyRenderFrameData(frame, positions, source.m_Vertices.m_Data, (uint32_t)position_bytes);
+        dmRender::CopyRenderFrameData(frame, uvs, source.m_Uvs.m_Data, (uint32_t)uv_bytes);
+        dmRender::CopyRenderFrameData(frame, indices, source.m_Indices.m_Data, (uint32_t)index_bytes);
+
+        geometry->m_Positions = positions;
+        geometry->m_UVs = uvs;
+        geometry->m_Indices = indices;
+        geometry->m_PointCount = source.m_Vertices.m_Count / 2;
+        geometry->m_IndexCount = source.m_Indices.m_Count;
+        *out = geometry;
+        return dmRender::RENDER_FRAME_OK;
+    }
+
     static dmRender::RenderFrameResult CaptureShapes(const ComponentRenderCaptureParams& params, dmGui::HScene scene,
                                                      const dmGui::RenderEntry* entries, const Matrix4* transforms, const float* opacities, GuiBatch* batch)
     {
@@ -2144,6 +2184,8 @@ namespace dmGameSystem
             return result;
         }
 
+        const dmGameSystemDDF::SpriteGeometry* last_source = 0;
+        const GuiBoxGeometry* last_geometry = 0;
         GuiShape* shapes = (GuiShape*)data;
         batch->m_Shapes = shapes;
         for (uint32_t i = 0; i < batch->m_Count; ++i)
@@ -2183,32 +2225,50 @@ namespace dmGameSystem
 
             dmGui::TextureSetAnimDesc* anim = dmGui::GetNodeTextureSet(scene, node);
             TextureSetResource* texture_set = anim ? (TextureSetResource*)anim->m_TextureSet : 0;
-            shape.m_TextureSet = 0;
-            shape.m_AnimationFrame = 0;
+            shape.m_Geometry = 0;
+            shape.m_PivotX = 0;
+            shape.m_PivotY = 0;
             shape.m_PageIndex = 0;
-            if (texture_set)
+            if (!texture_set)
             {
-                const dmGameSystemDDF::TextureSet* atlas = texture_set->m_TextureSet;
-                shape.m_AnimationFrame = atlas->m_FrameIndices[dmGui::GetNodeAnimationFrame(scene, node)];
-                // Single-page atlases created at runtime can omit the page table.
-                if (shape.m_AnimationFrame < atlas->m_PageIndices.m_Count)
-                {
-                    shape.m_PageIndex = atlas->m_PageIndices[shape.m_AnimationFrame];
-                }
-
-                // Only boxes use the atlas geometry and pivot during rendering.
-                if (batch->m_Type == dmGui::NODE_TYPE_BOX && shape.m_AnimationFrame < atlas->m_Geometries.m_Count)
-                {
-                    result = RetainComponentRenderResource(params, texture_set);
-                    if (result != dmRender::RENDER_FRAME_OK)
-                    {
-                        return result;
-                    }
-
-                    shape.m_TextureSet = texture_set;
-                    shape.m_AtlasGeneration = texture_set->m_TexturesGeneration;
-                }
+                continue;
             }
+
+            const dmGameSystemDDF::TextureSet* atlas = texture_set->m_TextureSet;
+            const uint32_t frame_index = atlas->m_FrameIndices[dmGui::GetNodeAnimationFrame(scene, node)];
+            // Single-page atlases created at runtime can omit the page table.
+            if (frame_index < atlas->m_PageIndices.m_Count)
+            {
+                shape.m_PageIndex = atlas->m_PageIndices[frame_index];
+            }
+
+            if (batch->m_Type != dmGui::NODE_TYPE_BOX || frame_index >= atlas->m_Geometries.m_Count)
+            {
+                continue;
+            }
+
+            const dmGameSystemDDF::SpriteGeometry* source = &atlas->m_Geometries[frame_index];
+            shape.m_PivotX = source->m_PivotX;
+            shape.m_PivotY = source->m_PivotY;
+
+            // Slice 9 builds its own grid and only needs the pivot.
+            if (!shape.m_HasUV || sum(shape.m_Slice9) != 0)
+            {
+                continue;
+            }
+
+            if (source != last_source)
+            {
+                result = CaptureBoxGeometry(params.m_Frame, *source, &last_geometry);
+                if (result != dmRender::RENDER_FRAME_OK)
+                {
+                    return result;
+                }
+
+                last_source = source;
+            }
+
+            shape.m_Geometry = last_geometry;
         }
 
         return dmRender::RENDER_FRAME_OK;
@@ -2282,6 +2342,47 @@ namespace dmGameSystem
                a.m_EmitterKey == b.m_EmitterKey && a.m_ConstantsHash == b.m_ConstantsHash;
     }
 
+    // A font reload can remove a text mask for this frame. Record its dependents
+    // by hierarchy, since layers can interleave draws from different clippers.
+    static dmRender::RenderFrameResult CaptureTextMasks(const ComponentRenderCaptureParams& params, dmGui::HScene scene, dmGui::HNode node, const GuiTextMask** masks)
+    {
+        for (dmGui::HNode parent = dmGui::GetNodeParent(scene, node); parent != dmGui::INVALID_HANDLE; parent = dmGui::GetNodeParent(scene, parent))
+        {
+            if (dmGui::GetNodeType(scene, parent) != dmGui::NODE_TYPE_TEXT || dmGui::GetNodeClippingMode(scene, parent) != dmGui::CLIPPING_MODE_STENCIL)
+            {
+                continue;
+            }
+
+            FontResource* font = (FontResource*)dmGui::GetNodeFont(scene, parent);
+            if (!font)
+            {
+                continue;
+            }
+
+            dmRender::RenderFrameResult result = RetainComponentRenderResource(params, font);
+            if (result != dmRender::RENDER_FRAME_OK)
+            {
+                return result;
+            }
+
+            uint32_t table;
+            void* data;
+            result = dmRender::AllocateRenderFrameTable(params.m_Frame, GUI_TABLE_TEXT_MASK, 1, sizeof(GuiTextMask), alignof(GuiTextMask), &table, &data);
+            if (result != dmRender::RENDER_FRAME_OK)
+            {
+                return result;
+            }
+
+            GuiTextMask* mask = (GuiTextMask*)data;
+            mask->m_Next = *masks;
+            mask->m_Font = font;
+            mask->m_FontMapGeneration = ResFontGetMapGeneration(font);
+            *masks = mask;
+        }
+
+        return dmRender::RENDER_FRAME_OK;
+    }
+
     static dmRender::RenderFrameResult CaptureBatch(GuiCaptureContext* context, dmGui::HScene scene, const GuiBatchKey& key,
                                                     const dmGui::RenderEntry* entries, const Matrix4* transforms, const float* opacities, const dmGui::StencilScope** stencils, uint32_t count)
     {
@@ -2314,6 +2415,7 @@ namespace dmGameSystem
         GuiBatch* batch = new (data) GuiBatch();
         batch->m_Material = key.m_Material;
         batch->m_Texture = key.m_Texture;
+        batch->m_TextMask = context->m_TextMask;
         batch->m_Type = key.m_Type;
         batch->m_Order = MakeFinalRenderOrder(context->m_GuiWorld->m_RenderOrder, dmGui::GetRenderOrder(scene), context->m_NextSortOrder++);
         batch->m_Count = count;
@@ -2376,6 +2478,20 @@ namespace dmGameSystem
                 if (!SameBatch(key, next))
                 {
                     break;
+                }
+            }
+
+            // Batches in the same clipping scope share their text masks.
+            if (first == 0 || key.m_Stencil != stencils[first - 1])
+            {
+                context->m_TextMask = 0;
+                if (key.m_Stencil && key.m_Stencil->m_TestMask)
+                {
+                    context->m_Result = CaptureTextMasks(*context->m_Params, scene, entries[first].m_Node, &context->m_TextMask);
+                    if (context->m_Result != dmRender::RENDER_FRAME_OK)
+                    {
+                        return;
+                    }
                 }
             }
 

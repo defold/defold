@@ -18,12 +18,10 @@
 #include "../resources/res_font.h"
 #include "../resources/res_material.h"
 #include "../resources/res_texture.h"
-#include "../resources/res_textureset.h"
 
 #include <dlib/profile.h>
 #include <dmsdk/dlib/trig_lookup.h>
 #include <graphics/graphics.h>
-#include <gamesys/atlas_ddf.h>
 #include <string.h>
 
 DM_PROPERTY_EXTERN(rmtp_Gui);
@@ -213,33 +211,11 @@ namespace dmGameSystem
 
             const bool flip_u = shape.m_FlipU;
             const bool flip_v = shape.m_FlipV;
-            // Inline scripts can replace atlas geometry after capture. In that case
-            // use the captured UVs and page, including for stencil masks.
-            bool has_atlas = shape.m_TextureSet && shape.m_AtlasGeneration == shape.m_TextureSet->m_TexturesGeneration;
-            const dmGameSystemDDF::TextureSet* texture_set_ddf = has_atlas ? shape.m_TextureSet->m_TextureSet : 0;
-            uint32_t frame_index = shape.m_AnimationFrame;
             uint32_t page_index = shape.m_PageIndex;
-            bool use_geometries = texture_set_ddf && frame_index < texture_set_ddf->m_Geometries.m_Count;
-            const dmGameSystemDDF::SpriteGeometry* geometry = 0;
-            float pivot_x = 0;
-            float pivot_y = 0;
-
-            if (use_geometries)
-            {
-                geometry = &texture_set_ddf->m_Geometries.m_Data[frame_index];
-                pivot_x = geometry->m_PivotX;
-                pivot_y = geometry->m_PivotY;
-            }
-
-            // render using geometries without 9-slicing
-            if (!use_slice_nine && use_geometries)
+            const GuiBoxGeometry* geometry = shape.m_Geometry;
+            if (geometry)
             {
                 const Matrix4& w = shape.m_Transform;
-
-                uint32_t num_points = geometry->m_Vertices.m_Count / 2;
-
-                const float* points = geometry->m_Vertices.m_Data;
-                const float* uvs = geometry->m_Uvs.m_Data;
 
                 // Flipping one axis reverses the winding of the triangles.
                 int reverse = (int)flip_u ^ (int)flip_v;
@@ -248,7 +224,7 @@ namespace dmGameSystem
                 float scaleY = flip_v ? -1 : 1;
 
                 // Since we don't use an index buffer, we duplicate the vertices manually
-                uint32_t index_count = geometry->m_Indices.m_Count;
+                uint32_t index_count = geometry->m_IndexCount;
                 if (!ReserveVertices(state, index_count))
                 {
                     return false;
@@ -256,14 +232,14 @@ namespace dmGameSystem
 
                 for (uint32_t index = 0; index < index_count; ++index)
                 {
-                    uint32_t i = geometry->m_Indices.m_Data[index];
-                    i = reverse ? (num_points - i - 1) : i;
+                    uint32_t i = geometry->m_Indices[index];
+                    i = reverse ? (geometry->m_PointCount - i - 1) : i;
 
-                    const float* point = &points[i * 2];
-                    const float* uv = &uvs[i * 2];
+                    const float* point = &geometry->m_Positions[i * 2];
+                    const float* uv = &geometry->m_UVs[i * 2];
                     // Convert from range [-0.5,+0.5] to [0.0, 1.0]
-                    float x = (point[0] - pivot_x) * scaleX + 0.5f;
-                    float y = (point[1] - pivot_y) * scaleY + 0.5f;
+                    float x = (point[0] - shape.m_PivotX) * scaleX + 0.5f;
+                    float y = (point[1] - shape.m_PivotY) * scaleY + 0.5f;
 
                     Vector4 p = w * Point3(x, y, 0.0f);
                     BoxVertex v(p, uv[0], uv[1], pm_color, page_index);
@@ -285,8 +261,8 @@ namespace dmGameSystem
             slice9_params.m_Slice9[1] = slice9.getY();
             slice9_params.m_Slice9[2] = slice9.getZ();
             slice9_params.m_Slice9[3] = slice9.getW();
-            slice9_params.m_PivotX = pivot_x;
-            slice9_params.m_PivotY = pivot_y;
+            slice9_params.m_PivotX = shape.m_PivotX;
+            slice9_params.m_PivotY = shape.m_PivotY;
             slice9_params.m_FlipHorizontal = flip_u;
             slice9_params.m_FlipVertical = flip_v;
             float positions[SLICE9_VERTEX_COUNT * 2];
@@ -520,7 +496,7 @@ namespace dmGameSystem
         return true;
     }
 
-    static bool BuildGuiBatch(dmRender::HRenderContext context, GuiRenderState* state, const GuiBatch& batch)
+    static bool BuildGuiBatch(dmRender::HRenderContext context, GuiRenderState* state, const GuiBatch& batch, bool clear_stencil)
     {
         const uint32_t index = state->m_GuiRenderObjects.Size();
         if (state->m_GuiRenderObjects.Full())
@@ -546,6 +522,7 @@ namespace dmGameSystem
         ro.m_ConstantBuffer = batch.m_Constants;
         ro.m_SetStencilTest = 1;
         ro.m_StencilTestParams = batch.m_Stencil;
+        ro.m_StencilTestParams.m_ClearBuffer = clear_stencil;
         ro.m_SourceBlendFactor = batch.m_SourceBlend;
         ro.m_DestinationBlendFactor = batch.m_DestinationBlend;
         ro.m_SetBlendFactors = 1;
@@ -626,6 +603,33 @@ namespace dmGameSystem
         return true;
     }
 
+    static bool HasInvalidTextMask(const GuiTextMask* mask)
+    {
+        for (; mask; mask = mask->m_Next)
+        {
+            if (mask->m_FontMapGeneration != ResFontGetMapGeneration(mask->m_Font))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // The first stencil draw in a scene normally clears the buffer. If that
+    // draw was skipped, pass the clear on to the next surviving stencil draw.
+    static bool TakeStencilClear(const dmRender::StencilTestParams& stencil, bool* pending)
+    {
+        if (stencil.m_Front.m_Func != dmGraphics::COMPARE_FUNC_EQUAL)
+        {
+            return false;
+        }
+
+        bool clear = *pending || stencil.m_ClearBuffer;
+        *pending = false;
+        return clear;
+    }
+
     static dmRender::RenderFrameResult ConsumeGui(void* render_context, void* renderer_state, const ComponentRenderFrame& frame)
     {
         DM_PROFILE("ConsumeGui");
@@ -643,6 +647,7 @@ namespace dmGameSystem
         uint32_t first = state->m_GuiRenderObjects.Size();
         dmRender::HRenderListDispatch text_dispatch = dmRender::RENDERLIST_INVALID_DISPATCH;
         bool has_text = false;
+        bool pending_clear = false;
         for (uint32_t i = 0; i < frame.m_TableCount; ++i)
         {
             const dmRender::RenderFrameTable& table = frame.m_Frame->m_Tables[frame.m_FirstTable + i];
@@ -652,21 +657,40 @@ namespace dmGameSystem
                 for (uint32_t j = 0; j < table.m_Count; ++j)
                 {
                     const GuiText& text = texts[j];
+                    const dmRender::StencilTestParams& stencil = text.m_Params.m_StencilTestParams;
                     // An inline font reload can replace the collection used by this layout.
-                    if (text.m_FontMapGeneration != ResFontGetMapGeneration(text.m_Font))
+                    if (text.m_FontMapGeneration != ResFontGetMapGeneration(text.m_Font) || HasInvalidTextMask(text.m_TextMask))
                     {
+                        pending_clear |= stencil.m_ClearBuffer;
                         continue;
                     }
 
                     dmRender::HFontMap font_map = ResFontGetHandle(text.m_Font);
                     dmRender::HMaterial material = text.m_Material ? text.m_Material->m_Material : dmRender::GetFontMapMaterial(font_map);
-                    dmRender::DrawText(context, font_map, material, 0, text.m_Params);
+                    if (TakeStencilClear(stencil, &pending_clear) && !stencil.m_ClearBuffer)
+                    {
+                        dmRender::DrawTextParams params = text.m_Params;
+                        params.m_StencilTestParams.m_ClearBuffer = 1;
+                        dmRender::DrawText(context, font_map, material, 0, params);
+                    }
+                    else
+                    {
+                        dmRender::DrawText(context, font_map, material, 0, text.m_Params);
+                    }
+
                     text_dispatch = text.m_Dispatch;
                     has_text = true;
                 }
             }
             else if (table.m_Type == GUI_TABLE_BATCH)
             {
+                const GuiBatch& batch = *(const GuiBatch*)table.m_Data;
+                if (HasInvalidTextMask(batch.m_TextMask))
+                {
+                    pending_clear |= batch.m_Stencil.m_ClearBuffer;
+                    continue;
+                }
+
                 if (!state->m_RenderDispatch)
                 {
                     dmRender::RenderFrameResult result = CreateBuffers(context, state);
@@ -676,7 +700,8 @@ namespace dmGameSystem
                     }
                 }
 
-                if (!BuildGuiBatch(context, state, *(const GuiBatch*)table.m_Data))
+                bool clear_stencil = TakeStencilClear(batch.m_Stencil, &pending_clear);
+                if (!BuildGuiBatch(context, state, batch, clear_stencil))
                 {
                     return dmRender::RENDER_FRAME_OUT_OF_MEMORY;
                 }

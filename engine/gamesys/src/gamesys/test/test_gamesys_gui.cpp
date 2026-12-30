@@ -2203,10 +2203,11 @@ TEST_F(GuiComponentTest, GuiTextSingleFlushAndOrder)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
-// Reloading the atlas in an inline render script must leave a usable stencil
-// mask for this frame, even though its original geometry has been replaced.
+// Reloading the atlas after capture must preserve the mask's shape, pivot and UVs.
 TEST_F(GuiTest, ReloadClipperAtlasAfterCapture)
 {
+    dmGui::SetDefaultResolution(m_GuiContext, 640, 480);
+    dmGui::SetPhysicalResolution(m_GuiContext, 640, 480);
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
     ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/gui/texture_setter_override.goc", dmHashString64("/go")));
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
@@ -2217,6 +2218,17 @@ TEST_F(GuiTest, ReloadClipperAtlasAfterCapture)
     dmGui::HNode child = dmGui::NewNode(scene, Point3(0, 0, 0), Vector3(30, 30, 0), dmGui::NODE_TYPE_BOX, 0);
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeParent(scene, child, box, false));
 
+    // Trim the 64-pixel box to one triangle. Reloading restores the original quad.
+    dmGui::TextureSetAnimDesc* animation = dmGui::GetNodeTextureSet(scene, box);
+    dmGameSystemDDF::TextureSet* atlas = ((dmGameSystem::TextureSetResource*)animation->m_TextureSet)->m_TextureSet;
+    const uint32_t frame = atlas->m_FrameIndices[dmGui::GetNodeAnimationFrame(scene, box)];
+    dmGameSystemDDF::SpriteGeometry& geometry = atlas->m_Geometries[frame];
+    geometry.m_Indices.m_Count = 3;
+    geometry.m_PivotX = 0.25f;
+    const uint32_t first = geometry.m_Indices.m_Data[0] * 2;
+    geometry.m_Vertices.m_Data[first] = -0.125f;
+    geometry.m_Uvs.m_Data[first] = 0.375f;
+
     CaptureInlineFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT);
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/gui/texture_setter_override_b.a.texturesetc", 0));
     ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, 0, m_UpdateContext.m_DT, 0));
@@ -2224,8 +2236,67 @@ TEST_F(GuiTest, ReloadClipperAtlasAfterCapture)
     ASSERT_NE((dmGameSystem::GuiRenderState*)0, state);
     ASSERT_EQ(2u, state->m_GuiRenderObjects.Size());
     const dmRender::RenderObject& mask = state->m_GuiRenderObjects[0].m_RenderObject;
-    ASSERT_GT(mask.m_VertexCount, 0u);
+    ASSERT_EQ(3u, mask.m_VertexCount);
     ASSERT_TRUE(mask.m_StencilTestParams.m_ClearBuffer);
+    const dmGameSystem::BoxVertex& vertex = state->m_ClientVertexBuffer[mask.m_VertexStart];
+    ASSERT_NEAR((-0.125f - 0.25f) * 64.0f, vertex.m_Position[0], EPSILON);
+    ASSERT_NEAR(0.375f, vertex.m_UV[0], EPSILON);
+    EndInlineCollection(m_GameSystem);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// A reloaded font invalidates its text mask and children. The next independent
+// mask must clear the stencil before drawing its own children.
+TEST_F(GuiTest, ReloadClipperFontAfterCapture)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/gui/gui_text_layout_cache.goc", dmHashString64("/go")));
+    dmGui::HScene scene = GetGuiComponent(m_Collection)->m_Scene;
+    dmGui::HNode text = dmGui::GetNodeById(scene, "text");
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeFont(scene, text, "secondary_font"));
+    dmGui::SetNodeText(scene, text, "AB");
+    dmGui::HNode box = dmGui::NewNode(scene, Point3(0, 0, 0), Vector3(60, 60, 0), dmGui::NODE_TYPE_BOX, 0);
+
+    dmGui::HNode masks[] = { text, box };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(masks); ++i)
+    {
+        dmGui::SetNodeClippingMode(scene, masks[i], dmGui::CLIPPING_MODE_STENCIL);
+        dmGui::SetNodeClippingVisible(scene, masks[i], false);
+        dmGui::HNode child = dmGui::NewNode(scene, Point3(0, 0, 0), Vector3(30, 30, 0), dmGui::NODE_TYPE_BOX, 0);
+        ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeParent(scene, child, masks[i], false));
+        if (masks[i] == text)
+        {
+            // This text uses a different font, but still depends on the outer mask.
+            dmGui::SetNodeClippingMode(scene, child, dmGui::CLIPPING_MODE_STENCIL);
+            dmGui::SetNodeClippingInverted(scene, child, true);
+            dmGui::SetNodeClippingVisible(scene, child, false);
+            dmGui::HNode nested = dmGui::NewNode(scene, Point3(0, 0, 0), Vector3(20, 20, 0), dmGui::NODE_TYPE_TEXT, 0);
+            ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeParent(scene, nested, child, false));
+            ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeFont(scene, nested, "dynamic_font"));
+            dmGui::SetNodeText(scene, nested, "CD");
+        }
+    }
+
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    BeginInlineCollection(m_GameSystem, m_Collection);
+    ASSERT_EQ(2u, dmRender::TestGetQueuedTextCount(m_RenderContext));
+    EndInlineCollection(m_GameSystem);
+
+    CaptureInlineFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/gui/font_valid_font.fontc", 0));
+    ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, 0, m_UpdateContext.m_DT, 0));
+
+    ASSERT_EQ(0u, dmRender::TestGetQueuedTextCount(m_RenderContext));
+    dmGameSystem::GuiRenderState* state = GetGuiRenderState(m_RenderContext);
+    ASSERT_NE((dmGameSystem::GuiRenderState*)0, state);
+    ASSERT_EQ(2u, state->m_GuiRenderObjects.Size());
+    const dmRender::StencilTestParams& mask = state->m_GuiRenderObjects[0].m_RenderObject.m_StencilTestParams;
+    const dmRender::StencilTestParams& child = state->m_GuiRenderObjects[1].m_RenderObject.m_StencilTestParams;
+    ASSERT_TRUE(mask.m_ClearBuffer);
+    ASSERT_GT(mask.m_BufferMask, 0u);
+    ASSERT_FALSE(child.m_ClearBuffer);
+    ASSERT_EQ(0u, child.m_BufferMask);
+    ASSERT_EQ(mask.m_Ref, child.m_Ref);
     EndInlineCollection(m_GameSystem);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
