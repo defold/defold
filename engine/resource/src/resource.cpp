@@ -33,6 +33,7 @@
 #include <dlib/hashtable.h>
 #include <dlib/jobsystem.h>
 #include <dlib/log.h>
+#include <dlib/memprofile.h>
 #include <dlib/math.h>
 #include <dlib/memory.h>
 #include <dlib/message.h>
@@ -305,6 +306,8 @@ HFactory NewFactory(NewFactoryParams* params, const char* uri)
         return 0;
     }
 
+    DM_MEMORY_SCOPE("Resource/Factory");
+
     dmMessage::HSocket socket = 0;
 
     dmMessage::Result mr = dmMessage::NewSocket(RESOURCE_SOCKET_NAME, &socket);
@@ -454,6 +457,7 @@ static void DestroyResourceDescriptor(HFactory factory, ResourceDescriptor* desc
     params.m_Type = type;
     params.m_Context = type->m_Context;
     params.m_Resource = descriptor;
+    DM_MEMORY_SCOPE("Resource/Destroy");
     DM_PROFILE("ResourceDestroy");
     DM_PROFILE_DYN(type->m_Extension, 0);
     type->m_DestroyFunction(&params);
@@ -810,7 +814,12 @@ Result LoadResourceToBufferWithOffset(HFactory factory, const char* path, const 
         }
 
         // Empty serialized resources still need a valid pointer for their decoder.
-        buffer->EnsureSize(dmMath::Max(bytes_to_read, 1u));
+        const uint32_t required_size = dmMath::Max(bytes_to_read, 1u);
+        buffer->EnsureSize(required_size);
+        if (buffer->Size() < required_size)
+        {
+            return RESULT_OUT_OF_MEMORY;
+        }
 
         // Only actually read the resource if we requested any bytes
         uint32_t nread = 0;
@@ -854,6 +863,7 @@ Result LoadResourceToBuffer(HFactory factory, const char* path, const char* orig
 static Result LoadResource(HFactory factory, const char* path, const char* original_name, uint32_t preload_size, void** buffer, uint32_t* buffer_size, uint32_t* resource_size)
 {
     if (factory->m_Buffer.Capacity() != DEFAULT_BUFFER_SIZE) {
+        DM_MEMORY_SCOPE("Resource/LoadBuffer");
         factory->m_Buffer.SetCapacity(DEFAULT_BUFFER_SIZE);
     }
     factory->m_Buffer.SetSize(0);
@@ -1105,6 +1115,7 @@ static Result DestroyPreviousResource(HFactory factory, ResourceDescriptor* rd)
     params.m_Resource = rd;
     Result result;
     {
+        DM_MEMORY_SCOPE("Resource/Destroy");
         DM_PROFILE("ResourceDestroy");
         DM_PROFILE_DYN(resource_type->m_Extension, 0);
         result = (Result)resource_type->m_DestroyFunction(&params);
@@ -1201,6 +1212,7 @@ static Result RecreateResource(HFactory factory, dmhash_t path_hash, const char*
         params.m_IsGraphicsRestore = graphics_restore;
         descriptor.m_PrevResource = 0;
         {
+            DM_MEMORY_SCOPE("Resource/Recreate");
             DM_PROFILE("ResourceRecreate");
             DM_PROFILE_DYN(filename ? filename : dmHashReverseSafe64(path_hash), 0);
             result = (Result)resource_type->m_RecreateFunction(&params);

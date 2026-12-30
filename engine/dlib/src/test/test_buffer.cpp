@@ -568,6 +568,7 @@ TEST_F(GetDataTest, ValidGetBytes)
     ASSERT_EQ(dmBuffer::RESULT_OK, r);
     ASSERT_NE((void*)0x0, data);
     ASSERT_EQ(out_stream, data);
+    ASSERT_EQ(0u, (uint32_t)((uintptr_t)data % 16));
     ASSERT_EQ(out_count*stride, datasize);
 
     // Verify the previously written data

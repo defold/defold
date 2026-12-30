@@ -921,15 +921,15 @@ TEST(AlignmentTests, AlignStruct)
 TEST(AlignmentTests, AlignField)
 {
     size_t struct_size = sizeof(DUMMY::TestDDF::TestFieldAlignment);
-    DUMMY::TestDDF::TestFieldAlignment *dummy = 0x0;
-    ASSERT_EQ(dmMemory::RESULT_OK, dmMemory::AlignedMalloc((void**)&dummy, 16, struct_size));
+    DUMMY::TestDDF::TestFieldAlignment* dummy = (DUMMY::TestDDF::TestFieldAlignment*)AlignedAlloc(16, struct_size);
+    ASSERT_TRUE(dummy != 0);
 
     ASSERT_EQ(16, offsetof(DUMMY::TestDDF::TestFieldAlignment, m_NeedsToBeAligned1));
     ASSERT_EQ(32, offsetof(DUMMY::TestDDF::TestFieldAlignment, m_NeedsToBeAligned2));
     ASSERT_EQ(0, ((unsigned long)(&(dummy->m_NeedsToBeAligned1))) % 16);
     ASSERT_EQ(0, ((unsigned long)(&(dummy->m_NeedsToBeAligned2))) % 16);
 
-    dmMemory::AlignedFree(dummy);
+    AlignedFree(dummy);
 }
 
 TEST(OneOfTests, LoadSimple)

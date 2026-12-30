@@ -21,7 +21,6 @@
 #include <dlib/jobsystem.h>
 #include <dlib/mutex.h>
 #include <dmsdk/dlib/atomic.h>
-#include <dmsdk/vectormath/cpp/vectormath_aos.h>
 #include <dlib/opaque_handle_container.h>
 #include <platform/window.h>
 

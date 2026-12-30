@@ -15,6 +15,7 @@
 #include <assert.h>
 #include <string.h>
 
+#include <dlib/memprofile.h>
 #include <dlib/log.h>
 #include <dlib/dstrings.h>
 #include <dlib/utf8.h>
@@ -27,18 +28,49 @@
 
 namespace dmHID
 {
+    static const HGamepadDriver DRIVER_HANDLE_VIRTUAL = 0xfe;
+
+    struct VirtualKeyboard : Keyboard
+    {
+        char m_Name[MAX_DEVICE_NAME_LENGTH];
+    };
+
+    struct VirtualMouse : Mouse
+    {
+        char m_Name[MAX_DEVICE_NAME_LENGTH];
+    };
+
+    struct VirtualGamepad : Gamepad
+    {
+        char m_Name[MAX_DEVICE_NAME_LENGTH];
+    };
+
     NewContextParams::NewContextParams()
     {
         memset(this, 0, sizeof(NewContextParams));
     }
 
-    Context::Context()
+    Context::~Context()
     {
-        memset(this, 0, sizeof(Context));
+        for (uint32_t i = 0; i < m_VirtualKeyboards.Size(); ++i)
+        {
+            delete m_VirtualKeyboards[i];
+        }
+
+        for (uint32_t i = 0; i < m_VirtualMice.Size(); ++i)
+        {
+            delete m_VirtualMice[i];
+        }
+
+        for (uint32_t i = 0; i < m_VirtualGamepads.Size(); ++i)
+        {
+            delete m_VirtualGamepads[i];
+        }
     }
 
     HContext NewContext(const NewContextParams& params)
     {
+        DM_MEMORY_SCOPE("Input/HID");
         HContext context = new Context();
         context->m_IgnoreMouse = params.m_IgnoreMouse;
         context->m_IgnoreKeyboard = params.m_IgnoreKeyboard;
@@ -89,6 +121,174 @@ namespace dmHID
             return INVALID_MOUSE_HANDLE;
     }
 
+    static void CopyVirtualDeviceName(char dst[MAX_DEVICE_NAME_LENGTH], const char* name, const char* fallback)
+    {
+        size_t size = dmStrlCpy(dst, name && name[0] ? name : fallback, MAX_DEVICE_NAME_LENGTH);
+        if (size >= MAX_DEVICE_NAME_LENGTH)
+        {
+            dst[dmUtf8::Validate(dst, MAX_DEVICE_NAME_LENGTH - 1)] = 0;
+        }
+    }
+
+    // Allocate virtual devices separately so array growth and removal keep other handles valid.
+    HKeyboard NewVirtualKeyboard(HContext context, const char* name)
+    {
+        if (context->m_VirtualKeyboards.Full())
+        {
+            context->m_VirtualKeyboards.OffsetCapacity(4);
+        }
+
+        VirtualKeyboard* keyboard = new VirtualKeyboard();
+        CopyVirtualDeviceName(keyboard->m_Name, name, "Virtual Keyboard");
+        keyboard->m_Connected = 1;
+        context->m_VirtualKeyboards.Push(keyboard);
+        ++context->m_VirtualDeviceGeneration;
+        return keyboard;
+    }
+
+    HMouse NewVirtualMouse(HContext context, const char* name)
+    {
+        if (context->m_VirtualMice.Full())
+        {
+            context->m_VirtualMice.OffsetCapacity(4);
+        }
+
+        VirtualMouse* mouse = new VirtualMouse();
+        CopyVirtualDeviceName(mouse->m_Name, name, "Virtual Mouse");
+        mouse->m_Connected = 1;
+        context->m_VirtualMice.Push(mouse);
+        ++context->m_VirtualDeviceGeneration;
+        return mouse;
+    }
+
+    HGamepad NewVirtualGamepad(HContext context, const char* name)
+    {
+        if (context->m_VirtualGamepads.Full())
+        {
+            context->m_VirtualGamepads.OffsetCapacity(4);
+        }
+
+        VirtualGamepad* gamepad = new VirtualGamepad();
+        CopyVirtualDeviceName(gamepad->m_Name, name, "Virtual Gamepad");
+        gamepad->m_Connected = 1;
+        gamepad->m_Driver = DRIVER_HANDLE_VIRTUAL;
+        gamepad->m_LayoutLegacy = 1;
+        gamepad->m_ButtonCount = MAX_GAMEPAD_BUTTON_COUNT;
+        gamepad->m_AxisCount = MAX_GAMEPAD_AXIS_COUNT;
+        gamepad->m_HatCount = MAX_GAMEPAD_HAT_COUNT;
+        gamepad->m_Packet.m_GamepadConnected = 1;
+        context->m_VirtualGamepads.Push(gamepad);
+        ++context->m_VirtualDeviceGeneration;
+        return gamepad;
+    }
+
+    bool IsVirtualGamepad(HGamepad gamepad)
+    {
+        return gamepad && gamepad->m_Driver == DRIVER_HANDLE_VIRTUAL;
+    }
+
+    const char* GetVirtualGamepadName(HGamepad gamepad, const char* fallback)
+    {
+        return IsVirtualGamepad(gamepad) ? static_cast<VirtualGamepad*>(gamepad)->m_Name : fallback;
+    }
+
+    HKeyboard GetVirtualKeyboard(HContext context, uint32_t index)
+    {
+        return index < context->m_VirtualKeyboards.Size() ? context->m_VirtualKeyboards[index] : INVALID_KEYBOARD_HANDLE;
+    }
+
+    HMouse GetVirtualMouse(HContext context, uint32_t index)
+    {
+        return index < context->m_VirtualMice.Size() ? context->m_VirtualMice[index] : INVALID_MOUSE_HANDLE;
+    }
+
+    HGamepad GetVirtualGamepad(HContext context, uint32_t index)
+    {
+        return index < context->m_VirtualGamepads.Size() ? context->m_VirtualGamepads[index] : INVALID_GAMEPAD_HANDLE;
+    }
+
+    static int32_t FindVirtualKeyboard(HContext context, HKeyboard keyboard)
+    {
+        for (uint32_t i = 0; i < context->m_VirtualKeyboards.Size(); ++i)
+        {
+            if (context->m_VirtualKeyboards[i] == keyboard)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    static int32_t FindVirtualMouse(HContext context, HMouse mouse)
+    {
+        for (uint32_t i = 0; i < context->m_VirtualMice.Size(); ++i)
+        {
+            if (context->m_VirtualMice[i] == mouse)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    void GetKeyboardDeviceName(HContext context, HKeyboard keyboard, char name[MAX_DEVICE_NAME_LENGTH])
+    {
+        int32_t index = FindVirtualKeyboard(context, keyboard);
+        dmStrlCpy(name, index >= 0 ? context->m_VirtualKeyboards[index]->m_Name : "", MAX_DEVICE_NAME_LENGTH);
+    }
+
+    void GetMouseDeviceName(HContext context, HMouse mouse, char name[MAX_DEVICE_NAME_LENGTH])
+    {
+        int32_t index = FindVirtualMouse(context, mouse);
+        dmStrlCpy(name, index >= 0 ? context->m_VirtualMice[index]->m_Name : "", MAX_DEVICE_NAME_LENGTH);
+    }
+
+    bool DeleteVirtualKeyboard(HContext context, HKeyboard keyboard)
+    {
+        int32_t index = FindVirtualKeyboard(context, keyboard);
+        if (index < 0)
+        {
+            return false;
+        }
+
+        VirtualKeyboard* device = context->m_VirtualKeyboards[index];
+        context->m_VirtualKeyboards.EraseSwap(index);
+        delete device;
+        return true;
+    }
+
+    bool DeleteVirtualMouse(HContext context, HMouse mouse)
+    {
+        int32_t index = FindVirtualMouse(context, mouse);
+        if (index < 0)
+        {
+            return false;
+        }
+
+        VirtualMouse* device = context->m_VirtualMice[index];
+        context->m_VirtualMice.EraseSwap(index);
+        delete device;
+        return true;
+    }
+
+    bool DeleteVirtualGamepad(HContext context, HGamepad gamepad)
+    {
+        for (uint32_t i = 0; i < context->m_VirtualGamepads.Size(); ++i)
+        {
+            VirtualGamepad* device = context->m_VirtualGamepads[i];
+            if (device == gamepad)
+            {
+                context->m_VirtualGamepads.EraseSwap(i);
+                delete device;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     HTouchDevice GetTouchDevice(HContext context, uint8_t index)
     {
         if (index < MAX_TOUCH_DEVICE_COUNT)
@@ -100,9 +300,9 @@ namespace dmHID
     bool GetGamepadUserId(HContext context, HGamepad gamepad, uint32_t* out)
     {
         #if defined(DM_PLATFORM_VENDOR)
-            return dmHID::GetPlatformGamepadUserId(context, gamepad, out);
+        return !IsVirtualGamepad(gamepad) && GetPlatformGamepadUserId(context, gamepad, out);
         #else
-            return false;
+        return false;
         #endif
     }
 
@@ -389,6 +589,14 @@ namespace dmHID
         }
     }
 
+    void SetGamepadHat(HGamepad gamepad, uint32_t hat, uint8_t value)
+    {
+        if (gamepad && hat < MAX_GAMEPAD_HAT_COUNT)
+        {
+            gamepad->m_Packet.m_Hat[hat] = value;
+        }
+    }
+
     void SetGamepadAxis(HGamepad gamepad, uint32_t axis, float value)
     {
         if (gamepad != 0x0)
@@ -599,6 +807,35 @@ namespace dmHID
         dmHashInit64(&state, false);
         dmHashUpdateBuffer64(&state, &context->m_Keyboards[0], MAX_KEYBOARD_COUNT * sizeof(Keyboard));
         dmHashUpdateBuffer64(&state, &context->m_Mice[0], MAX_MOUSE_COUNT * sizeof(Mouse));
+
+        // A replacement or a device created and deleted between polls can leave all packets unchanged.
+        if (context->m_VirtualDeviceGeneration != 0)
+        {
+            dmHashUpdateBuffer64(&state, &context->m_VirtualDeviceGeneration, sizeof(context->m_VirtualDeviceGeneration));
+        }
+
+        // Only hash input state. Device names are immutable.
+        for (uint32_t i = 0; i < context->m_VirtualKeyboards.Size(); ++i)
+        {
+            const Keyboard* keyboard = context->m_VirtualKeyboards[i];
+            dmHashUpdateBuffer64(&state, keyboard, sizeof(Keyboard));
+        }
+
+        for (uint32_t i = 0; i < context->m_VirtualMice.Size(); ++i)
+        {
+            const Mouse* mouse = context->m_VirtualMice[i];
+            dmHashUpdateBuffer64(&state, mouse, sizeof(Mouse));
+        }
+
+        for (uint32_t i = 0; i < context->m_VirtualGamepads.Size(); ++i)
+        {
+            // Reading the one-shot connection flag must not trigger another update.
+            const GamepadPacket& packet = context->m_VirtualGamepads[i]->m_Packet;
+            dmHashUpdateBuffer64(&state, packet.m_Axis, sizeof(packet.m_Axis));
+            dmHashUpdateBuffer64(&state, packet.m_Buttons, sizeof(packet.m_Buttons));
+            dmHashUpdateBuffer64(&state, packet.m_Hat, sizeof(packet.m_Hat));
+        }
+
         dmHashUpdateBuffer64(&state, &context->m_Gamepads[0], MAX_GAMEPAD_COUNT * sizeof(Gamepad));
         dmHashUpdateBuffer64(&state, &context->m_TouchDevices[0], MAX_TOUCH_DEVICE_COUNT * sizeof(TouchDevice));
         dmHashUpdateBuffer64(&state, &context->m_TextPacket, sizeof(TextPacket));

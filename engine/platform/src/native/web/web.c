@@ -15,6 +15,7 @@
 #include "native.h"
 #include "platform.h"
 
+#include <EGL/egl.h>
 #include <string.h>
 
 int dmNativeGetTouch(NativeTouch* touch, int count, int* out_count)
@@ -145,4 +146,10 @@ int dmNativeOpenWindow(const WindowCreateParams* params)
     int opengl = params->m_GraphicsApi == WINDOW_GRAPHICS_API_OPENGL || params->m_GraphicsApi == WINDOW_GRAPHICS_API_OPENGLES;
     return dmNativeOpenWindowJS(params->m_Width, params->m_Height, params->m_ContextAlphabits,
                                 params->m_Samples, params->m_Fullscreen, params->m_HighDPI, opengl, params->m_GraphicsApiVersionHint, params->m_DisableDepthStencil);
+}
+
+// Keep the resolver in C so only callers of this API pull in the GL procedure table.
+void* dmNativeGetProcAddress(const char* procname)
+{
+    return (void*)eglGetProcAddress(procname);
 }

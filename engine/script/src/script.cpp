@@ -19,6 +19,7 @@
 #include <dlib/dstrings.h>
 #include <dlib/log.h>
 #include <dlib/math.h>
+#include <dlib/memprofile.h>
 #include <dlib/pprint.h>
 #include <dlib/profile.h>
 
@@ -118,8 +119,40 @@ namespace dmScript
     int g_LuaReferenceCount = 0;
     const uint32_t INVALID_SCRIPT_ID = 0xFFFFFFFF;
 
+#if defined(DM_MEMORY_SCOPES)
+    static void* LuaHeapAlloc(void* data, void* ptr, size_t old_size, size_t new_size)
+    {
+        Context* context = (Context*)data;
+        // LuaJIT can delegate to libc. Only the VM knows the requested byte count.
+        dmMemProfile::IgnoreAllocations ignore;
+        void* result = context->m_LuaAllocator(context->m_LuaAllocatorData, ptr, old_size, new_size);
+        // Failed growth leaves the original allocation intact. Free returns null.
+        if (result || new_size == 0)
+        {
+            dmMemProfile::RecordHeapResize(&context->m_LuaHeap, old_size, new_size);
+        }
+
+        return result;
+    }
+
+    static void TrackLuaHeap(Context* context)
+    {
+        lua_State* L = context->m_LuaState;
+        context->m_LuaAllocator = lua_getallocf(L, &context->m_LuaAllocatorData);
+        // LuaJIT creates its own heap during lua_open. Its GC knows the
+        // initial byte count, but not how many blocks make up that state.
+        uint64_t bytes = (uint64_t)lua_gc(L, LUA_GCCOUNT, 0) * 1024 + lua_gc(L, LUA_GCCOUNTB, 0);
+        memset(&context->m_LuaHeap, 0, sizeof(context->m_LuaHeap));
+        context->m_LuaHeap.m_Scope = dmMemProfile::RegisterScopePath("Lua/Heap");
+        dmMemProfile::RecordHeapResize(&context->m_LuaHeap, 0, bytes);
+        lua_setallocf(L, LuaHeapAlloc, context);
+    }
+
+#endif
+
     HContext NewContext(const ContextParams& params)
     {
+        DM_MEMORY_SCOPE("Script/Context");
         Context* context = new Context();
         context->m_Modules.SetCapacity(127, 256);
         context->m_PathToModule.SetCapacity(127, 256);
@@ -128,7 +161,13 @@ namespace dmScript
         context->m_ConfigFile = params.m_ConfigFile;
         context->m_ResourceFactory = params.m_Factory;
         context->m_GraphicsContext = params.m_GraphicsContext;
-        context->m_LuaState = lua_open();
+        {
+#if defined(DM_MEMORY_SCOPES)
+            // TrackLuaHeap accounts for the complete initial state.
+            dmMemProfile::IgnoreAllocations ignore;
+#endif
+            context->m_LuaState = lua_open();
+        }
 #if defined(DM_SANITIZE_THREAD) && defined(__linux__) && !defined(ANDROID) && defined(__aarch64__)
         // Linux arm64 TSan reserves large shadow-memory ranges. This can make
         // LuaJIT's mmap probe fail to reserve a valid Lua state range, so retry
@@ -143,6 +182,14 @@ namespace dmScript
             dmLogFatal("Failed to create Lua state.");
             assert(context->m_LuaState != 0);
         }
+#if defined(DM_MEMORY_SCOPES)
+        context->m_LuaAllocator = 0;
+        if (context->m_LuaState && dmMemProfile::AreScopesEnabled())
+        {
+            TrackLuaHeap(context);
+        }
+
+#endif
         context->m_ContextTableRef = LUA_NOREF;
         context->m_ContextWeakTableRef = LUA_NOREF;
         return context;
@@ -152,6 +199,15 @@ namespace dmScript
     {
         ClearModules(context);
         FinalizeSys(context->m_LuaState);
+#if defined(DM_MEMORY_SCOPES)
+        if (context->m_LuaAllocator)
+        {
+            // LuaJIT only destroys the private heap when it recognizes its allocator.
+            lua_setallocf(context->m_LuaState, context->m_LuaAllocator, context->m_LuaAllocatorData);
+            dmMemProfile::ReleaseHeap(&context->m_LuaHeap);
+        }
+
+#endif
         lua_close(context->m_LuaState);
         delete context;
     }
@@ -159,16 +215,12 @@ namespace dmScript
     int LuaPrint(lua_State* L);
     int LuaPPrint(lua_State* L);
 
-#define RANDOM_SEED "__random_seed"
-
     static int Lua_Math_Random (lua_State *L)
     {
         // More or less from lmathlib.c
         DM_LUA_STACK_CHECK(L, 1);
 
-        lua_getglobal(L, RANDOM_SEED);
-        uint32_t* seed = (uint32_t*) lua_touserdata(L, -1);
-        lua_pop(L, 1);
+        uint32_t* seed = (uint32_t*)lua_touserdata(L, lua_upvalueindex(1));
 
         // NOTE: + 1 changed from original lua implementation
         // Otherwise upper + 1 when dmMath::Rand() returns DM_RAND_MAX
@@ -202,12 +254,10 @@ namespace dmScript
     {
         // More or less from lmathlib.c
         DM_LUA_STACK_CHECK(L, 0);
-        lua_getglobal(L, RANDOM_SEED);
-        uint32_t* seed = (uint32_t*) lua_touserdata(L, -1);
+        uint32_t* seed = (uint32_t*)lua_touserdata(L, lua_upvalueindex(1));
         *seed = luaL_checkint(L, 1);
         // discard first value to avoid repeated values
         dmMath::Rand(seed);
-        lua_pop(L, 1);
         return 0;
     }
 
@@ -245,20 +295,22 @@ namespace dmScript
         lua_register(L, "pprint", LuaPPrint);
 
         lua_getglobal(L, "math");
-        if (!lua_isnil(L, -1)) {
-            uint32_t *seed = (uint32_t*) malloc(sizeof(uint32_t));
-            *seed = 0;
-            lua_pushlightuserdata(L, seed);
-            lua_setglobal(L, RANDOM_SEED);
-            // discard first value to avoid repeated values
-            dmMath::Rand(seed);
+        if (!lua_isnil(L, -1))
+        {
+            // Both functions share the context's seed for the lifetime of the Lua state.
+            context->m_RandomSeed = 0;
+            dmMath::Rand(&context->m_RandomSeed); // Discard the first value as in randomseed.
 
-            lua_pushcfunction(L, Lua_Math_Random);
+            lua_pushlightuserdata(L, &context->m_RandomSeed);
+            lua_pushcclosure(L, Lua_Math_Random, 1);
             lua_setfield(L, -2, "random");
 
-            lua_pushcfunction(L, Lua_Math_Randomseed);
+            lua_pushlightuserdata(L, &context->m_RandomSeed);
+            lua_pushcclosure(L, Lua_Math_Randomseed, 1);
             lua_setfield(L, -2, "randomseed");
-        } else {
+        }
+        else
+        {
             dmLogWarning("math library not loaded")
         }
 
@@ -336,11 +388,6 @@ namespace dmScript
                 (*l)->Finalize(context);
             }
         }
-
-        lua_getglobal(L, RANDOM_SEED);
-        uint32_t* seed = (uint32_t*) lua_touserdata(L, -1);
-        free(seed);
-        lua_pop(L, 1);
 
         Unref(L, LUA_REGISTRYINDEX, context->m_ContextTableRef);
         Unref(L, LUA_REGISTRYINDEX, context->m_ContextWeakTableRef);

@@ -90,6 +90,7 @@ namespace dmGameObject
         uint8_t     m_Update : 1;
         uint8_t     m_Initialized : 1;
         uint8_t     m_Padding : 6;
+        uint32_t    m_WorldIndex; // Index in CompScriptWorld::m_Instances
     };
 
     struct CompScriptWorld

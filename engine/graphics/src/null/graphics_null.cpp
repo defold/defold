@@ -20,6 +20,7 @@
 #include <dlib/dstrings.h>
 #include <dlib/log.h>
 #include <dlib/math.h>
+#include <dlib/memory.h>
 #include <dlib/thread.h>
 #include <dlib/hash.h>
 
@@ -555,8 +556,15 @@ namespace dmGraphics
         {
             return 0;
         }
+
+        char* buffer;
+        if (dmMemory::AlignedMalloc((void**)&buffer, alignof(Vector4), size ? size : 1) != dmMemory::RESULT_OK)
+        {
+            return 0;
+        }
+
         VertexBuffer* vb = new VertexBuffer();
-        vb->m_Buffer = new char[size];
+        vb->m_Buffer = buffer;
         vb->m_Copy = 0x0;
         vb->m_Base.m_Size = size;
         vb->m_GpuGeneration = g_NullContext->m_GpuGeneration;
@@ -575,7 +583,7 @@ namespace dmGraphics
             return;
         VertexBuffer* vb = (VertexBuffer*)buffer;
         assert(vb->m_Copy == 0x0);
-        delete [] vb->m_Buffer;
+        dmMemory::AlignedFree(vb->m_Buffer);
         delete vb;
     }
 
@@ -583,14 +591,23 @@ namespace dmGraphics
     {
         VertexBuffer* vb = (VertexBuffer*)buffer;
         assert(vb->m_Copy == 0x0);
+        char* new_buffer;
+        if (dmMemory::AlignedMalloc((void**)&new_buffer, alignof(Vector4), size ? size : 1) != dmMemory::RESULT_OK)
+        {
+            return;
+        }
+
+        if (data)
+        {
+            memcpy(new_buffer, data, size);
+        }
+
         ++vb->m_DataSetCount;
         vb->m_DataSetBytes += size;
-        delete [] vb->m_Buffer;
-        vb->m_Buffer = new char[size];
+        dmMemory::AlignedFree(vb->m_Buffer);
+        vb->m_Buffer = new_buffer;
         vb->m_Base.m_Size = size;
         vb->m_GpuGeneration = g_NullContext->m_GpuGeneration; // re-uploading data revalidates the GPU object
-        if (data != 0x0)
-            memcpy(vb->m_Buffer, data, size);
     }
 
     static void NullSetVertexBufferSubData(HVertexBuffer buffer, uint32_t offset, uint32_t size, const void* data)
@@ -656,7 +673,7 @@ namespace dmGraphics
 
     static bool NullIsIndexBufferFormatSupported(HContext context, IndexBufferFormat format)
     {
-        return true;
+        return format != INDEXBUFFER_FORMAT_32 || !((NullContext*)context)->m_Disable32BitIndices;
     }
 
     static uint32_t NullGetMaxElementsIndices(HContext context)
@@ -1250,7 +1267,7 @@ namespace dmGraphics
     }
 
     // Tests Only
-    const Vector4& GetConstantV4Ptr(HContext _context, HUniformLocation base_location)
+    Vector4 GetConstantV4(HContext _context, HUniformLocation base_location)
     {
         assert(_context);
         NullContext* context = (NullContext*) _context;
@@ -1265,8 +1282,9 @@ namespace dmGraphics
         ProgramResourceBinding& pgm_res = program->m_BaseProgram.m_ResourceBindings[set][binding];
         uint32_t offset                 = pgm_res.m_UniformBufferOffset + buffer_offset;
 
-        Vector4* ptr = (Vector4*) (program->m_UniformData + offset);
-        return *ptr;
+        Vector4 value;
+        memcpy(&value, program->m_UniformData + offset, sizeof(value));
+        return value;
     }
 
     static inline void WriteConstantData(NullProgram* program, uint32_t offset, uint8_t* data_ptr, uint32_t data_size)
@@ -2221,8 +2239,13 @@ namespace dmGraphics
     void* MapVertexBuffer(HContext context, HVertexBuffer buffer, BufferAccess access)
     {
         VertexBuffer* vb = (VertexBuffer*)buffer;
-        vb->m_Copy = new char[vb->m_Base.m_Size];
-        memcpy(vb->m_Copy, vb->m_Buffer, vb->m_Base.m_Size);
+        uint32_t size = vb->m_Base.m_Size;
+        if (dmMemory::AlignedMalloc((void**)&vb->m_Copy, alignof(Vector4), size ? size : 1) != dmMemory::RESULT_OK)
+        {
+            return 0;
+        }
+
+        memcpy(vb->m_Copy, vb->m_Buffer, size);
         return vb->m_Copy;
     }
 
@@ -2230,7 +2253,7 @@ namespace dmGraphics
     {
         VertexBuffer* vb = (VertexBuffer*)buffer;
         memcpy(vb->m_Buffer, vb->m_Copy, vb->m_Base.m_Size);
-        delete [] vb->m_Copy;
+        dmMemory::AlignedFree(vb->m_Copy);
         vb->m_Copy = 0x0;
         return true;
     }

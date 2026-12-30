@@ -16,7 +16,7 @@
 #define DM_TEXC_PIXEL_H
 
 #include <dlib/math.h>
-#include <dlib/simd/simd_128.h>
+#include <dmsdk/dlib/simd_128.h>
 
 namespace dmTexc
 {

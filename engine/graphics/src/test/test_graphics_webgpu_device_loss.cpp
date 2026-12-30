@@ -739,6 +739,79 @@ TEST_F(WebGPUDeviceLossTest, BuffersAreRecreatedOnWrite)
 // Uniform buffers recreated on the new device keep the content written before the loss: one is
 // never written again (as material buffers), the other gets only a partial write (as the light
 // buffer). Guards against restored draws reading zeros from uniform buffers.
+// Buffers and textures of a lost device are released when they are recreated on the new one. Verifies that the
+// tracked graphics memory is the same after the recreation as before the loss, and that deleting the objects, also
+// stale ones that were never recreated, returns it to the starting value. Guards against memory counters that
+// grow with every device loss.
+TEST_F(WebGPUDeviceLossTest, GraphicsMemoryIsKeptAcrossLoss)
+{
+    if (!m_HasDevice)
+    {
+        SKIP();
+    }
+
+    dmGraphics::MemoryTracker& memory = m_Context->m_BaseContext.m_Memory;
+    memory.m_Enabled = true;
+    // The default textures are created again on the restored device, now with tracking
+    LoseAndRestoreDevice();
+    WebGPURecreateGraphicsHandles(m_GraphicsContext);
+    PushValidationScope();
+    dmGraphics::MemoryStats start;
+    memory.Snapshot(&start, 0, 0);
+
+    const uint8_t rgba[4] = { 255, 0, 0, 255 };
+    const uint32_t data[3] = { 1, 2, 3 };
+    dmGraphics::HVertexBuffer vertex_buffer = WebGPUNewVertexBuffer(m_GraphicsContext, 10, data, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+    dmGraphics::HIndexBuffer index_buffer = WebGPUNewIndexBuffer(m_GraphicsContext, 6, data, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+    dmGraphics::HUniformBuffer uniform_buffer = WebGPUNewUniformBuffer(m_GraphicsContext, 0, 16);
+    dmGraphics::HStorageBuffer storage_buffer = WebGPUNewStorageBuffer(m_GraphicsContext, sizeof(data), data, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+    dmGraphics::HStorageBuffer unused_storage_buffer = WebGPUNewStorageBuffer(m_GraphicsContext, sizeof(data), data, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+    dmGraphics::TextureCreationParams creation_params;
+    dmGraphics::HTexture texture = WebGPUNewTexture(m_GraphicsContext, creation_params);
+    UploadTexture(texture, rgba);
+    dmGraphics::HTexture unused_texture = WebGPUNewTexture(m_GraphicsContext, creation_params);
+    UploadTexture(unused_texture, rgba);
+    dmGraphics::HRenderTarget rt = NewRenderTarget();
+    dmGraphics::MemoryStats created;
+    memory.Snapshot(&created, 0, 0);
+    ASSERT_GT(created.GetTotalBytes(), start.GetTotalBytes());
+    AssertNoValidationErrors();
+
+    for (uint32_t loss = 0; loss < 2; ++loss)
+    {
+        LoseAndRestoreDevice();
+        PushValidationScope();
+        WebGPURecreateGraphicsHandles(m_GraphicsContext);
+        WebGPUSetVertexBufferData(vertex_buffer, 10, data, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+        WebGPUSetIndexBufferData(index_buffer, 6, data, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+        WebGPUSetUniformBuffer(m_GraphicsContext, uniform_buffer, 0, sizeof(rgba), rgba);
+        WebGPUSetStorageBufferSubData(m_GraphicsContext, storage_buffer, 0, sizeof(data), data);
+        UploadTexture(texture, rgba);
+        dmGraphics::MemoryStats restored;
+        memory.Snapshot(&restored, 0, 0);
+        for (uint32_t i = 0; i < dmGraphics::MEMORY_TYPE_COUNT; ++i)
+        {
+            ASSERT_EQ(created.m_Bytes[i], restored.m_Bytes[i]);
+        }
+        AssertNoValidationErrors();
+    }
+
+    DeleteRenderTarget(rt);
+    WebGPUDeleteTexture(m_GraphicsContext, unused_texture);
+    WebGPUDeleteTexture(m_GraphicsContext, texture);
+    WebGPUDeleteStorageBuffer(m_GraphicsContext, unused_storage_buffer);
+    WebGPUDeleteStorageBuffer(m_GraphicsContext, storage_buffer);
+    WebGPUDeleteUniformBuffer(m_GraphicsContext, uniform_buffer);
+    WebGPUDeleteIndexBuffer(index_buffer);
+    WebGPUDeleteVertexBuffer(vertex_buffer);
+    dmGraphics::MemoryStats deleted;
+    memory.Snapshot(&deleted, 0, 0);
+    for (uint32_t i = 0; i < dmGraphics::MEMORY_TYPE_COUNT; ++i)
+    {
+        ASSERT_EQ(start.m_Bytes[i], deleted.m_Bytes[i]);
+    }
+}
+
 TEST_F(WebGPUDeviceLossTest, UniformBuffersKeepContent)
 {
     if (!m_HasDevice)

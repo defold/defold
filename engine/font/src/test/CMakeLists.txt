@@ -34,7 +34,7 @@ endif()
 # Font tests and image generation share fixtures and report outputs, but no devices or ports.
 defold_test_run_settings(_font_test_runner _font_test_run_options font)
 
-function(font_configure_test target font_target)
+function(font_configure_test target)
   if(target MATCHES "^test_font_bitmap_gen|^test_font_effects$")
     defold_target_link_libraries(${target} "${TARGET_PLATFORM}" graphics_test)
   endif()
@@ -56,7 +56,7 @@ function(font_configure_test target font_target)
     testmain
     dlib
     profile_null
-    ${font_target}
+    ${ARGN}
     ${_rich_library}
     font_render)
   defold_target_link_socket(${target} "${TARGET_PLATFORM}" PRIVATE)
@@ -83,7 +83,7 @@ defold_add_executable(test_font
   "${FONT_TEST_ROOT}/test_font_glyphbank.cpp"
   "${FONT_SRC_DIR}/render/glyph_vertex.cpp"
   "${FONT_SRC_DIR}/render/layout_vertex.cpp")
-font_configure_test(test_font font)
+font_configure_test(test_font font_gen font)
 
 defold_add_executable(test_font_skribidi
   "${FONT_TEST_ROOT}/test_font.cpp"
@@ -92,7 +92,7 @@ defold_add_executable(test_font_skribidi
   "${FONT_SRC_DIR}/render/glyph_vertex.cpp"
   "${FONT_SRC_DIR}/render/layout_vertex.cpp")
 target_compile_definitions(test_font_skribidi PRIVATE FONT_USE_HARFBUZZ FONT_USE_SKRIBIDI)
-font_configure_test(test_font_skribidi font_skribidi)
+font_configure_test(test_font_skribidi font_gen font_skribidi)
 
 # All image configurations compile the same tests. No engine or project target.
 if(FONT_RENDERER_IS_DESKTOP AND NOT CMAKE_CROSSCOMPILING)
@@ -114,9 +114,9 @@ if(FONT_RENDERER_IS_DESKTOP AND NOT CMAKE_CROSSCOMPILING)
     endif()
     if(target MATCHES "_skribidi")
       target_compile_definitions(${target} PRIVATE FONT_USE_HARFBUZZ FONT_USE_SKRIBIDI)
-      font_configure_test(${target} font_skribidi)
+      font_configure_test(${target} font_gen font_skribidi)
     else()
-      font_configure_test(${target} font)
+      font_configure_test(${target} font_gen font)
     endif()
   endforeach()
   set(_font_python_command "${CMAKE_COMMAND}" -E env
@@ -188,6 +188,7 @@ defold_target_link_libraries(test_markup_null "${TARGET_PLATFORM}"
   testmain
   dlib
   profile_null
+  font_gen
   font
   font_richtext_null)
 defold_target_link_socket(test_markup_null "${TARGET_PLATFORM}" PRIVATE)
@@ -238,6 +239,7 @@ target_compile_definitions(benchmark_text_layout PRIVATE
 defold_target_link_libraries(benchmark_text_layout "${TARGET_PLATFORM}"
   dlib
   profile_null
+  font_gen
   font_skribidi
   font_richtext)
 defold_target_link_socket(benchmark_text_layout "${TARGET_PLATFORM}" PRIVATE)
@@ -259,6 +261,7 @@ target_compile_definitions(benchmark_text_layout_null PRIVATE
 defold_target_link_libraries(benchmark_text_layout_null "${TARGET_PLATFORM}"
   dlib
   profile_null
+  font_gen
   font_skribidi
   font_richtext_null)
 defold_target_link_socket(benchmark_text_layout_null "${TARGET_PLATFORM}" PRIVATE)
@@ -372,6 +375,7 @@ if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos|x86_64-linux|x86_64-win32
     ddf
     dlib
     profile_null
+    font_gen
     font_skribidi
     font_richtext
     font_render
@@ -417,7 +421,10 @@ defold_target_link_libraries(test_font_gen "${TARGET_PLATFORM}"
   font_gen
   font)
 defold_target_link_socket(test_font_gen "${TARGET_PLATFORM}" PRIVATE)
-defold_register_test_target(test_font_gen ON "${FONT_ROOT}")
+defold_register_test_target(test_font_gen ON "${FONT_ROOT}"
+  RUN_GROUP font
+  STAGE_FILES
+    "src/test/data/color-test.ttf" "src/test/data/color-test.ttf")
 
 defold_add_executable(test_font_gen_null "${FONT_TEST_ROOT}/test_font_gen_null.cpp")
 target_include_directories(test_font_gen_null PRIVATE "${FONT_SRC_DIR}" "${FONT_ROOT}")
@@ -428,13 +435,31 @@ defold_target_link_libraries(test_font_gen_null "${TARGET_PLATFORM}"
   font_gen_null
   font)
 defold_target_link_socket(test_font_gen_null "${TARGET_PLATFORM}" PRIVATE)
-defold_register_test_target(test_font_gen_null ON "${FONT_ROOT}")
+defold_register_test_target(test_font_gen_null ON "${FONT_ROOT}"
+  RUN_GROUP font
+  STAGE_FILES
+    "src/test/data/color-test.ttf" "src/test/data/color-test.ttf")
+
+# Glyph bank clients must link with either layout library and no generator.
+foreach(backend IN ITEMS font font_skribidi)
+  set(target test_${backend}_glyphbank_link)
+  defold_add_executable(${target} "${FONT_TEST_ROOT}/test_font_glyphbank_link.cpp")
+  defold_target_link_libraries(${target} "${TARGET_PLATFORM}" testmain dlib profile_null ${backend})
+  defold_target_link_socket(${target} "${TARGET_PLATFORM}" PRIVATE)
+  if(TARGET_PLATFORM MATCHES "web$")
+    # Keep unused functions in font.cpp so a misplaced SDK loader fails the link.
+    target_link_options(${target} PRIVATE "-Wl,--no-gc-sections")
+  endif()
+  defold_register_test_target(${target} ON "${FONT_ROOT}" RUN_GROUP font)
+endforeach()
 
 defold_add_executable(test_font_vector "${FONT_TEST_ROOT}/test_font_vector.cpp")
-font_configure_test(test_font_vector font)
+target_compile_definitions(test_font_vector PRIVATE FONT_EXPECTED_LAYOUT=TEXT_LAYOUT_TYPE_LEGACY)
+font_configure_test(test_font_vector font_gen font)
 
 defold_add_executable(test_font_vector_skribidi "${FONT_TEST_ROOT}/test_font_vector.cpp")
-font_configure_test(test_font_vector_skribidi font_skribidi)
+target_compile_definitions(test_font_vector_skribidi PRIVATE FONT_EXPECTED_LAYOUT=TEXT_LAYOUT_TYPE_FULL)
+font_configure_test(test_font_vector_skribidi font_gen font_skribidi)
 
 if(FONT_RENDERER_IS_DESKTOP AND NOT CMAKE_CROSSCOMPILING)
   file(MAKE_DIRECTORY "${_font_image_generated}")
@@ -512,7 +537,7 @@ endif()
 
 if(TARGET test_font_bitmap_gen)
   defold_add_executable(test_font_effects "${FONT_TEST_ROOT}/test_font_effects.cpp")
-  font_configure_test(test_font_effects font)
+  font_configure_test(test_font_effects font_gen font)
   foreach(target IN ITEMS test_font_effects ${_font_image_generators})
     add_dependencies(${target} font_image_cases)
     target_link_libraries(${target} PRIVATE ${_font_graphics})

@@ -47,7 +47,12 @@ var LibraryScript = {
       }
 
       if (send_data_length > 0) {
-          xhr.send(HEAPU8.subarray(send_data, send_data + send_data_length));
+          // XMLHttpRequest.send() rejects views backed by SharedArrayBuffer.
+          var heap = HEAPU8;
+          // Wasm pointers above 2 GiB arrive as signed integers.
+          send_data >>>= 0;
+          var end = send_data + send_data_length;
+          xhr.send(heap.buffer instanceof ArrayBuffer ? heap.subarray(send_data, end) : heap.slice(send_data, end));
       } else {
           xhr.send();
       }

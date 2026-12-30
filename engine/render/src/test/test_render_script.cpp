@@ -2256,7 +2256,7 @@ TEST_F(dmRenderScriptTest, ExternalFramesRetainScriptResourceOwner)
 
     for (uint32_t i = 0; i < 2; ++i)
     {
-        frames[i] = dmRender::NewRenderFrame(limits);
+        frames[i] = dmRender::NewRenderFrame(limits, false);
         ASSERT_NE((dmRender::HRenderFrameStorage)0, frames[i]);
         dmRender::BeginRenderFrame(frames[i], i + 1);
         ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderScriptInstance(instance, 0.0f, frames[i]));
@@ -2302,7 +2302,7 @@ TEST_F(dmRenderScriptTest, ResourceCaptureFailurePrecedesLuaUpdate)
     probe.m_Result = dmRender::RENDER_FRAME_INVALID_ARGUMENT;
 
     const dmRender::RenderFrameLimits limits = { 0, 0, 1 };
-    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits);
+    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits, false);
     dmRender::BeginRenderFrame(frame, 1);
     ASSERT_EQ(dmRender::RENDER_FRAME_INVALID_ARGUMENT, dmRender::RecordRenderScriptInstance(instance, 0.0f, frame));
     ASSERT_EQ(dmRender::RENDER_FRAME_INVALID_ARGUMENT, dmRender::SealRenderFrame(frame));
@@ -2340,7 +2340,7 @@ TEST_F(dmRenderScriptTest, ResourceCaptureRollsBackRejectedReference)
     SetScriptResourceCaptureProbe(m_Context, instance, &probe, &owner);
 
     const dmRender::RenderFrameLimits limits = {};
-    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits);
+    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits, false);
     dmRender::BeginRenderFrame(frame, 1);
     ASSERT_EQ(dmRender::RENDER_FRAME_CAPACITY_EXCEEDED, dmRender::RecordRenderScriptInstance(instance, 0.0f, frame));
     ASSERT_EQ(dmRender::RENDER_FRAME_CAPACITY_EXCEEDED, dmRender::SealRenderFrame(frame));
@@ -2369,7 +2369,7 @@ TEST_F(dmRenderScriptTest, LuaFailureReleasesCapturedOwnerOnReset)
     SetScriptResourceCaptureProbe(m_Context, instance, &probe, &owner);
 
     const dmRender::RenderFrameLimits limits = { 0, 0, 1 };
-    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits);
+    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits, false);
     dmRender::BeginRenderFrame(frame, 1);
     ASSERT_EQ(dmRender::RENDER_FRAME_INVALID_ARGUMENT, dmRender::RecordRenderScriptInstance(instance, 0.0f, frame));
     ASSERT_EQ(1u, owner.m_References);
@@ -2489,7 +2489,7 @@ TEST_F(dmRenderScriptTest, DerivedLimitsRecordFullCommandCapacity)
         const dmRender::RenderFrameLimits component_limits = { sizeof(component_data), 1, 0 };
         dmRender::RenderFrameLimits limits;
         ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::CalculateRenderFrameLimits(m_Context, component_limits, &limits));
-        dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits);
+        dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits, false);
         ASSERT_NE((dmRender::HRenderFrameStorage)0, frame);
         dmRender::BeginRenderFrame(frame, capacity_index + 1);
         uint32_t component_table;
@@ -2538,7 +2538,7 @@ TEST_F(dmRenderScriptTest, ConfiguredCommandCapacityBoundary)
 
         dmRender::RenderFrameLimits limits;
         ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::CalculateRenderFrameLimits(m_Context, dmRender::RenderFrameLimits(), &limits));
-        dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits);
+        dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits, false);
         ASSERT_NE((dmRender::HRenderFrameStorage)0, frame);
         dmRender::BeginRenderFrame(frame, count_index + 1);
         ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderFrameInfo(frame, dmRender::GetRenderFrameInfo(m_Context)));
@@ -2602,7 +2602,7 @@ TEST_F(dmRenderScriptTest, DerivedLimitsRecordFullOperandCapacity)
     const dmRender::RenderFrameLimits component_limits = { sizeof(component_data), 1, 0 };
     dmRender::RenderFrameLimits limits;
     ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::CalculateRenderFrameLimits(m_Context, component_limits, &limits));
-    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits);
+    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits, false);
     ASSERT_NE((dmRender::HRenderFrameStorage)0, frame);
     dmRender::BeginRenderFrame(frame, 1);
     uint32_t component_table;
@@ -2673,7 +2673,7 @@ TEST_F(dmRenderScriptTest, CaughtTableOverflowCancelsAndReusesFrame)
     dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_Context, render_script);
     // Metadata, view, predicate, constants and commands fit; a second draw exceeds the table limit.
     const dmRender::RenderFrameLimits limits = { 4096 + instance->m_CommandCapacity * (uint32_t)sizeof(dmRender::Command), 5, 1 };
-    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits);
+    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits, false);
     dmRender::BeginRenderFrame(frame, 1);
     uint32_t released = 0;
     ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::AddRenderFrameReference(frame, &released, ReleaseRecordedScriptReference, 0));
@@ -2732,7 +2732,7 @@ TEST_F(dmRenderScriptTest, RecordedInputsSurviveMutationAndGC)
     dmRender::HRenderScript render_script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(script));
     dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_Context, render_script);
     const dmRender::RenderFrameLimits limits = { 8192 + instance->m_CommandCapacity * (uint32_t)sizeof(dmRender::Command), 64, 8 };
-    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits);
+    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits, false);
     dmRender::BeginRenderFrame(frame, 1);
 
     ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderScriptInstance(instance, 0.0f, frame));
@@ -2790,7 +2790,7 @@ TEST_F(dmRenderScriptTest, RecordedFramesSurviveSubsequentUpdates)
     dmRender::HRenderFrameStorage frames[2];
     for (uint32_t i = 0; i < 2; ++i)
     {
-        frames[i] = dmRender::NewRenderFrame(limits);
+        frames[i] = dmRender::NewRenderFrame(limits, false);
         dmRender::BeginRenderFrame(frames[i], i + 1);
         ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderScriptInstance(instance, 0.0f, frames[i]));
         ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::SealRenderFrame(frames[i]));
@@ -2852,7 +2852,7 @@ TEST_F(dmRenderScriptTest, RecordedCameraSelectionPersistsWithOwnedValues)
         Quat rotation = Quat::identity();
         dmRender::UpdateRenderCamera(m_Context, camera, &position, &rotation);
 
-        frames[i] = dmRender::NewRenderFrame(limits);
+        frames[i] = dmRender::NewRenderFrame(limits, false);
         dmRender::BeginRenderFrame(frames[i], i + 1);
         ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderScriptInstance(instance, 0.0f, frames[i]));
         ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::SealRenderFrame(frames[i]));
@@ -2901,7 +2901,7 @@ TEST_F(dmRenderScriptTest, RecordedDrawSnapshotsCameraAfterLuaEdits)
     dmRender::HRenderFrameStorage frames[2];
     for (uint32_t i = 0; i < 2; ++i)
     {
-        frames[i] = dmRender::NewRenderFrame(limits);
+        frames[i] = dmRender::NewRenderFrame(limits, false);
         dmRender::BeginRenderFrame(frames[i], i + 1);
         ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderScriptInstance(instance, 0.0f, frames[i]));
         ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::SealRenderFrame(frames[i]));
@@ -3026,7 +3026,7 @@ TEST_F(dmRenderScriptTest, CameraSelectionCommitsOnlySuccessfulRecording)
     ASSERT_EQ((dmRender::HRenderCamera)0, instance->m_SelectedRenderCamera);
 
     const dmRender::RenderFrameLimits limits = { 8192 + instance->m_CommandCapacity * (uint32_t)sizeof(dmRender::Command), 64, 8 };
-    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits);
+    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits, false);
     for (uint32_t attempt = 1; attempt <= 5; ++attempt)
     {
         dmRender::BeginRenderFrame(frame, attempt);
@@ -3075,7 +3075,7 @@ TEST_F(dmRenderScriptTest, RecordingFailureCancelsPartialFrame)
     dmRender::HRenderScript render_script = dmRender::NewRenderScript(m_Context, LuaSourceFromString(script));
     dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_Context, render_script);
     const dmRender::RenderFrameLimits limits = { 4096 + instance->m_CommandCapacity * (uint32_t)sizeof(dmRender::Command), 16, 1 };
-    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits);
+    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits, false);
     dmRender::BeginRenderFrame(frame, 1);
     uint32_t released = 0;
     ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::AddRenderFrameReference(frame, &released, ReleaseRecordedScriptReference, 0));
@@ -3109,7 +3109,7 @@ TEST_F(dmRenderScriptTest, CaughtRecordingOverflowStillRejectsFrame)
     dmRender::HRenderScriptInstance instance = dmRender::NewRenderScriptInstance(m_Context, render_script);
     instance->m_CommandCapacity = 1;
     const dmRender::RenderFrameLimits limits = { 4096 + instance->m_CommandCapacity * (uint32_t)sizeof(dmRender::Command), 16, 0 };
-    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits);
+    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits, false);
     dmRender::BeginRenderFrame(frame, 1);
 
     ASSERT_EQ(dmRender::RENDER_FRAME_CAPACITY_EXCEEDED, dmRender::RecordRenderScriptInstance(instance, 0.0f, frame));

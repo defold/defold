@@ -650,6 +650,71 @@ TEST_F(VulkanInitializationTest, SupportProbeUsesSurfaceExtensions)
     EXPECT_EQ(1u, g_DestroyedInstances);
 }
 
+template <VkResult CountResult, VkResult ListResult>
+static VkResult VKAPI_CALL FailPhysicalDeviceEnumeration(VkInstance, uint32_t* count, VkPhysicalDevice* devices)
+{
+    if (!devices)
+    {
+        *count = 1;
+        return CountResult;
+    }
+
+    EXPECT_EQ(VK_SUCCESS, CountResult);
+    EXPECT_EQ(1u, *count);
+    // The loader may wrap an unwritten handle and leave the count unchanged.
+    devices[0] = (VkPhysicalDevice) (uintptr_t) 63;
+    return ListResult;
+}
+
+static void VKAPI_CALL UnexpectedDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties*)
+{
+    EXPECT_TRUE(false);
+}
+
+static void VKAPI_CALL NoDeviceFeatures(VkPhysicalDevice, VkPhysicalDeviceFeatures*)
+{
+}
+
+static void VKAPI_CALL NoQueueFamilies(VkPhysicalDevice, uint32_t* count, VkQueueFamilyProperties*)
+{
+    *count = 0;
+}
+
+static VkResult VKAPI_CALL NoDeviceExtensions(VkPhysicalDevice, const char*, uint32_t* count, VkExtensionProperties*)
+{
+    *count = 0;
+    return VK_SUCCESS;
+}
+
+// Both vkEnumeratePhysicalDevices calls must return VK_SUCCESS before the support probe queries any device.
+// On VK_INCOMPLETE, the loader can return an unchanged count and a non-null but invalid handle.
+// Querying its properties can crash startup on Windows before Defold falls back to OpenGL (#14171).
+TEST_F(VulkanInitializationTest, RejectFailedPhysicalDeviceEnumeration)
+{
+#ifdef DM_VULKAN_VALIDATION
+    g_ExpectPortabilityEnumeration = true;
+#endif
+    // Keep an unexpected query observable without dereferencing a fake loader handle.
+    vkGetPhysicalDeviceProperties = UnexpectedDeviceProperties;
+    vkGetPhysicalDeviceFeatures = NoDeviceFeatures;
+    vkGetPhysicalDeviceMemoryProperties = GetMemoryProperties;
+    vkGetPhysicalDeviceQueueFamilyProperties = NoQueueFamilies;
+    vkEnumerateDeviceExtensionProperties = NoDeviceExtensions;
+
+    vkEnumeratePhysicalDevices = FailPhysicalDeviceEnumeration<VK_ERROR_INITIALIZATION_FAILED, VK_SUCCESS>;
+    EXPECT_FALSE(dmGraphics::VulkanIsSupported());
+    EXPECT_EQ(1u, g_DestroyedInstances);
+
+    vkEnumeratePhysicalDevices = FailPhysicalDeviceEnumeration<VK_SUCCESS, VK_INCOMPLETE>;
+    EXPECT_FALSE(dmGraphics::VulkanIsSupported());
+    EXPECT_EQ(2u, g_DestroyedInstances);
+
+    vkEnumeratePhysicalDevices = FailPhysicalDeviceEnumeration<VK_SUCCESS, VK_ERROR_OUT_OF_HOST_MEMORY>;
+    EXPECT_FALSE(dmGraphics::VulkanIsSupported());
+    EXPECT_EQ(3u, g_DestroyedInstances);
+    EXPECT_EQ(0u, g_DestroyedDevices);
+}
+
 // Repeated zero-extent frames must release the Android render lock, and an active frame must never acquire it twice.
 TEST_F(VulkanInitializationTest, NativeFrameLifetime)
 {

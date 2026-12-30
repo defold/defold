@@ -228,7 +228,7 @@ TEST_P(ArchiveProviderZip, ReadFile)
         ASSERT_ARRAY_EQ_LEN(expected_file, buffer, file_size);
 
         delete[] buffer;
-        dmMemory::AlignedFree((void*)expected_file);
+        AlignedFree((void*)expected_file);
     }
 
     if (GetParam().m_ExtraFiles)
@@ -249,7 +249,7 @@ TEST_P(ArchiveProviderZip, ReadFile)
             ASSERT_EQ(dmResourceProvider::RESULT_OK, result);
             ASSERT_EQ(expected_file_size, file_size);
 
-            dmMemory::AlignedFree((void*)expected_file);
+            AlignedFree((void*)expected_file);
         }
     }
 }
@@ -309,7 +309,7 @@ static void CheckPartialReads(dmResourceProvider::HArchive archive, const char* 
     }
 
     delete[] buffer;
-    dmMemory::AlignedFree((void*)expected_file);
+    AlignedFree((void*)expected_file);
 }
 
 // Verifies #10320: partial reads return resource bytes without the Live Update header, including at EOF.

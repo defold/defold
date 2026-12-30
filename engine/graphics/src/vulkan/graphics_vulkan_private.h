@@ -730,8 +730,7 @@ namespace dmGraphics
     void DestroyRenderTarget(VkDevice vk_device, VulkanRenderTarget::VulkanHandle* handle);
 
     // Get functions
-    uint32_t              GetPhysicalDeviceCount(VkInstance vkInstance);
-    void                  GetPhysicalDevices(VkInstance vkInstance, PhysicalDevice** deviceListOut, uint32_t deviceListSize, void* pNextFeature);
+    VkResult              GetPhysicalDevices(VkInstance vkInstance, dmArray<PhysicalDevice>& device_list, void* pNextFeatures);
     // Use the first compatible type without avoided properties. On unified memory devices
     // all compatible types may share those properties, so keep the first one as a fallback.
     bool                  GetMemoryTypeIndex(const VkPhysicalDeviceMemoryProperties& properties, uint32_t type_filter, VkMemoryPropertyFlags required_flags, uint32_t* memory_index_out, VkMemoryPropertyFlags avoided_flags = 0);

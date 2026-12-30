@@ -689,7 +689,7 @@ struct ResourcePreloadParams
     HResourceType            m_Type;
     // Out
     void**                   m_PreloadData;
-    bool*                    m_IsBufferOwnershipTransferred; // If set, the resource type has taken ownership of the data
+    bool*                    m_IsBufferOwnershipTransferred; // If set, the resource type owns the buffer and must release it with dmMemory::AlignedFree
 };
 
 /*#

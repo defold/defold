@@ -21,6 +21,7 @@
 #include <dlib/array.h>
 #include <dlib/hash.h>
 #include <dlib/log.h>
+#include <dlib/memprofile.h>
 #include <dlib/message.h>
 #include <dlib/profile.h>
 #include <dlib/dstrings.h>
@@ -159,11 +160,9 @@ namespace dmGameSystem
         // This means that we have both a buffer for the matrices in dmRig as well as here.
         // A potential improvement here would be to just allocate this buffer in comp_model and pass
         // a pointer to dmRig instead.
-        uint8_t*                         m_BindPoseCacheBuffer;
+        dmArray<dmVMath::Vector4>        m_BindPoseCacheBuffer;
         uint16_t                         m_BindPoseCacheTextureMaxWidth;
         uint16_t                         m_BindPoseCacheTextureMaxHeight;
-        uint16_t                         m_BindPoseCacheTextureCurrentWidth;
-        uint16_t                         m_BindPoseCacheTextureCurrentHeight;
     };
 
     struct ModelWorld
@@ -241,8 +240,6 @@ namespace dmGameSystem
         uint32_t max_texture_size = dmGraphics::GetMaxTextureSize(graphics_context);
         world->m_SkinnedAnimationData.m_BindPoseCacheTextureMaxWidth = dmMath::Min(max_texture_size, (uint32_t) context->m_MaxBoneMatrixTextureWidth);
         world->m_SkinnedAnimationData.m_BindPoseCacheTextureMaxHeight = dmMath::Min(max_texture_size, (uint32_t) context->m_MaxBoneMatrixTextureHeight);
-        world->m_SkinnedAnimationData.m_BindPoseCacheTextureCurrentWidth = 0;
-        world->m_SkinnedAnimationData.m_BindPoseCacheTextureCurrentHeight = 0;
 
         world->m_Components.SetCapacity(comp_count);
         world->m_RenderObjects.SetCapacity(comp_count);
@@ -373,8 +370,6 @@ namespace dmGameSystem
 
         dmRig::DeleteContext(world->m_RigContext);
 
-        if (world->m_SkinnedAnimationData.m_BindPoseCacheBuffer)
-            free(world->m_SkinnedAnimationData.m_BindPoseCacheBuffer);
         if (world->m_SkinnedAnimationData.m_BindPoseCacheTexture)
             dmGraphics::DeleteTexture(graphics_context, world->m_SkinnedAnimationData.m_BindPoseCacheTexture);
 
@@ -1607,17 +1602,6 @@ namespace dmGameSystem
         dmRender::SetNamedConstant(ro->m_ConstantBuffer, dmRender::CONSTANT_MORPH_TARGETS_WEIGHTS, scratch.Begin(), shader_vec4_slots);
     }
 
-    static inline void EnsureBindPoseCacheBufferSize(ModelWorld* world, uint32_t max_width, uint32_t max_height)
-    {
-        if (world->m_SkinnedAnimationData.m_BindPoseCacheTextureCurrentWidth < max_width ||
-            world->m_SkinnedAnimationData.m_BindPoseCacheTextureCurrentHeight < max_height)
-        {
-            world->m_SkinnedAnimationData.m_BindPoseCacheBuffer = (uint8_t*) realloc(world->m_SkinnedAnimationData.m_BindPoseCacheBuffer, max_width * max_height * sizeof(dmVMath::Vector4) );
-            world->m_SkinnedAnimationData.m_BindPoseCacheTextureCurrentWidth = max_width;
-            world->m_SkinnedAnimationData.m_BindPoseCacheTextureCurrentHeight = max_height;
-        }
-    }
-
     static inline dmGraphics::HVertexDeclaration GetBaseVertexDeclaration(ModelWorld* world, dmRender::HMaterial material, bool has_skin_data)
     {
         return has_skin_data ? world->m_VertexDeclarationSkinned : world->m_VertexDeclaration;
@@ -1746,6 +1730,7 @@ namespace dmGameSystem
 
         if (!gpu_driven && world->m_InstanceBufferDataLocalSpace.Remaining() < required_instance_buffer_memory)
         {
+            DM_MEMORY_SCOPE("Render/ModelInstances");
             world->m_InstanceBufferDataLocalSpace.OffsetCapacity(required_instance_buffer_memory - world->m_InstanceBufferDataLocalSpace.Remaining());
         }
 
@@ -2537,8 +2522,8 @@ namespace dmGameSystem
             pose_matrix_count = (max_width * max_height) / 3;
         }
 
-        EnsureBindPoseCacheBufferSize(world, max_width, max_height);
-        dmVMath::Vector4* animation_data_write_ptr = (dmVMath::Vector4*) anim_data.m_BindPoseCacheBuffer;
+        anim_data.m_BindPoseCacheBuffer.EnsureSize(max_width * max_height);
+        dmVMath::Vector4* animation_data_write_ptr = anim_data.m_BindPoseCacheBuffer.Begin();
 
         // Store the first 3 columns and the translation from the 4th column
         for (uint32_t i = 0; i < pose_matrix_count; ++i)

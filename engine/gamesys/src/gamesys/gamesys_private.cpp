@@ -14,6 +14,7 @@
 
 #include <stdarg.h>
 #include <dlib/log.h>
+#include <dlib/memprofile.h>
 #include <dlib/dstrings.h>
 #include "gamesys_private.h"
 #include "components/comp_private.h"
@@ -31,6 +32,7 @@ namespace dmGameSystem
     {
         if (g_VertexAttributeInfoStreams.Size() < stream_count)
         {
+            DM_MEMORY_SCOPE("Render/VertexAttributes");
             g_VertexAttributeInfoStreams.SetCapacity(stream_count);
             g_VertexAttributeInfoStreams.SetSize(stream_count);
         }
@@ -327,6 +329,18 @@ namespace dmGameSystem
         dmGraphics::VertexAttributeInfos* component_infos,
         dmGraphics::CoordinateSpace default_coordinate_space)
     {
+        const DynamicAttributeInfo* attributes = dynamic_attribute_pool && component_dynamic_attribute_index != INVALID_DYNAMIC_ATTRIBUTE_INDEX
+            ? &dynamic_attribute_pool->Get(component_dynamic_attribute_index) : 0;
+        FillAttributeInfos(attributes, component_attributes, num_component_attributes, material_infos, component_infos, default_coordinate_space);
+    }
+
+    void FillAttributeInfos(const DynamicAttributeInfo* dynamic_attributes,
+                            const dmGraphics::VertexAttribute* component_attributes,
+                            uint32_t num_component_attributes,
+                            dmGraphics::VertexAttributeInfos* material_infos,
+                            dmGraphics::VertexAttributeInfos* component_infos,
+                            dmGraphics::CoordinateSpace default_coordinate_space)
+    {
         component_infos->m_NumInfos     = material_infos->m_NumInfos;
         component_infos->m_VertexStride = material_infos->m_VertexStride;
         component_infos->m_SemanticFlags[dmGraphics::VERTEX_STEP_FUNCTION_VERTEX] = material_infos->m_SemanticFlags[dmGraphics::VERTEX_STEP_FUNCTION_VERTEX];
@@ -346,9 +360,9 @@ namespace dmGameSystem
             }
 
             // 1. Fill from dynamic attributes first
-            if (dynamic_attribute_pool != 0x0 && component_dynamic_attribute_index != INVALID_DYNAMIC_ATTRIBUTE_INDEX)
+            if (dynamic_attributes)
             {
-                const DynamicAttributeInfo& dynamic_info = dynamic_attribute_pool->Get(component_dynamic_attribute_index);
+                const DynamicAttributeInfo& dynamic_info = *dynamic_attributes;
                 int32_t dynamic_attribute_index = FindMaterialAttributeIndex(dynamic_info, name_hash);
                 if (dynamic_attribute_index >= 0)
                 {
