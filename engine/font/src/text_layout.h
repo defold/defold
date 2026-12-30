@@ -267,7 +267,8 @@ struct TextLayout
     uint16_t                           m_NumValidGlyphs; // TODO: Remove non renderable glyphs
     bool                               m_UseRichText;
     bool                               m_HasAnimatedEffects;
-    uint8_t                            m_IsDrawLayout : 1;
+    // Game updates cannot change styles or animation time while a frame reads this layout.
+    uint8_t                            m_IsFrozen : 1;
 
     // Used for creating a cell in the glyph image cache texture
     float m_MaxGlyphWidth;
@@ -350,10 +351,23 @@ void TextLayoutInitializeObjectStyles(HTextLayout layout);
 // Reapplies named object styles after overrides or font style definitions change.
 bool TextLayoutRefreshObjectStyles(HTextLayout layout);
 
+// Call once before caching a new component layout. Only layouts that the game
+// and renderer can both read without further changes are frozen.
+void TextLayoutFreezeIfStatic(HTextLayout layout);
+
+// Returns true if a frozen layout uses an older version of the font's styles.
+// Check the font resource version first. A reload may have replaced the collection.
+bool TextLayoutNeedsStyleRebuild(HTextLayout layout);
+
+// Keep the clock on the game side while a static layout is shared with the
+// renderer. A later style change can introduce animation without restarting it.
+void TextLayoutUpdateCached(HTextLayout layout, float dt, double* frozen_time);
+
 /**
- * Capture the resolved text for drawing. The renderer can keep using it while
- * the game updates the original layout. Release the result with TextLayoutRelease.
- * The caller keeps the font collection alive.
+ * Retain a read-only layout for drawing. Static text shares the original layout.
+ * Text with mutable styles or effects gets a separate snapshot. Replace the
+ * original layout when changing text and keep its font collection alive.
+ * Release the returned reference with TextLayoutRelease.
  */
 HTextLayout TextLayoutAcquireDrawLayout(HTextLayout layout);
 

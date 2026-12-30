@@ -1172,8 +1172,8 @@ static void InvalidateDrawLayout(HTextLayout layout)
 
 bool TextLayoutRefreshObjectStyles(HTextLayout layout)
 {
-    // Draw layouts already contain the styles selected at capture time.
-    if (layout->m_IsDrawLayout)
+    // Frozen layouts must never read live styles or rewrite captured glyphs.
+    if (layout->m_IsFrozen)
     {
         return false;
     }
@@ -1204,8 +1204,29 @@ static bool CopyDrawArray(dmArray<T>& dst, const dmArray<T>& src)
     return true;
 }
 
+void TextLayoutFreezeIfStatic(HTextLayout layout)
+{
+    // Objects can change styles. Effects and decorations can need per-draw
+    // scratch space for gradients and curved text.
+    layout->m_IsFrozen = layout->m_Objects.Empty() && layout->m_Effects.Empty() && layout->m_Decorations.Empty();
+}
+
+bool TextLayoutNeedsStyleRebuild(HTextLayout layout)
+{
+    // Mutable layouts refresh their styles in place. Replace frozen ones so
+    // an earlier frame keeps drawing the style it captured.
+    return layout->m_IsFrozen && layout->m_BaseStyleName &&
+           layout->m_NamedStyleRevision != FontCollectionGetNamedStyleRevision(layout->m_FontCollection);
+}
+
 HTextLayout TextLayoutAcquireDrawLayout(HTextLayout layout)
 {
+    if (layout->m_IsFrozen)
+    {
+        TextLayoutAcquire(layout);
+        return layout;
+    }
+
     TextLayoutRefreshObjectStyles(layout);
     if (!layout->m_DrawLayout)
     {
@@ -1214,7 +1235,7 @@ HTextLayout TextLayoutAcquireDrawLayout(HTextLayout layout)
         // stay on the original layout.
         HTextLayout draw = new TextLayout();
         draw->m_Destroy = DestroyDrawLayout;
-        draw->m_IsDrawLayout = 1;
+        draw->m_IsFrozen = 1;
         draw->m_RefCount = 1;
         draw->m_FontCollection = layout->m_FontCollection;
         draw->m_UseRichText = layout->m_UseRichText;
@@ -1727,9 +1748,26 @@ void TextLayoutRelease(HTextLayout layout)
     }
 }
 
+void TextLayoutUpdateCached(HTextLayout layout, float dt, double* frozen_time)
+{
+    if (!layout->m_IsFrozen)
+    {
+        TextLayoutUpdate(layout, dt);
+    }
+    else if (dt > 0.0f && isfinite(dt))
+    {
+        *frozen_time += dt;
+    }
+}
+
 void TextLayoutUpdate(HTextLayout layout, float delta_time)
 {
     assert(layout);
+    if (layout->m_IsFrozen)
+    {
+        return;
+    }
+
     TextLayoutRefreshObjectStyles(layout);
 
     if (delta_time > 0.0f && isfinite(delta_time))

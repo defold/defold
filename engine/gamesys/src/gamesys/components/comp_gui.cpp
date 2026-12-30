@@ -1578,22 +1578,34 @@ namespace dmGameSystem
         }
     }
 
-    static uint64_t MakeTextLayoutCacheKey(FontResource* font_resource, uint32_t font_version, uint64_t text_hash, float width, bool line_break, float leading, float tracking, float font_size)
+    static uint64_t MakeTextLayoutCacheKey(FontResource* font_resource, dmhash_t style, const char* text, float width, bool line_break, float leading, float tracking, float font_size)
     {
-        HashState64 key_state;
-        dmHashInit64(&key_state, false);
+        // Update and capture both check this key. Hash the settings together
+        // and use fixed-width fields to avoid padding on 32-bit targets.
+        struct TextLayoutKey
+        {
+            uint64_t m_Font;
+            uint64_t m_TextHash;
+            dmhash_t m_Style;
+            uint32_t m_FontVersion;
+            float    m_Width;
+            float    m_Leading;
+            float    m_Tracking;
+            float    m_FontSize;
+            uint32_t m_LineBreak;
+        };
 
-        uint8_t line_break_flag = line_break ? 1 : 0;
-
-        dmHashUpdateBuffer64(&key_state, &font_resource, sizeof(font_resource));
-        dmHashUpdateBuffer64(&key_state, &font_version, sizeof(font_version));
-        dmHashUpdateBuffer64(&key_state, &text_hash, sizeof(text_hash));
-        dmHashUpdateBuffer64(&key_state, &width, sizeof(width));
-        dmHashUpdateBuffer64(&key_state, &leading, sizeof(leading));
-        dmHashUpdateBuffer64(&key_state, &tracking, sizeof(tracking));
-        dmHashUpdateBuffer64(&key_state, &font_size, sizeof(font_size));
-        dmHashUpdateBuffer64(&key_state, &line_break_flag, sizeof(line_break_flag));
-        return dmHashFinal64(&key_state);
+        TextLayoutKey key;
+        key.m_Font = (uintptr_t)font_resource;
+        key.m_TextHash = dmHashBufferNoReverse64(text, (uint32_t)strlen(text));
+        key.m_Style = style;
+        key.m_FontVersion = ResFontGetVersion(font_resource);
+        key.m_Width = width;
+        key.m_Leading = leading;
+        key.m_Tracking = tracking;
+        key.m_FontSize = font_size;
+        key.m_LineBreak = line_break;
+        return dmHashBufferNoReverse64(&key, sizeof(key));
     }
 
     // Reserves the proposed one-em or explicit sprite dimensions until resource loading is implemented.
@@ -1660,15 +1672,20 @@ namespace dmGameSystem
             return 0;
         }
 
-        const uint32_t font_version = ResFontGetVersion(font_resource);
-        const uint64_t text_hash = dmHashBufferNoReverse64(safe_text, (uint32_t)strlen(safe_text));
-        const uint64_t cache_key = MakeTextLayoutCacheKey(font_resource, font_version, text_hash, width, line_break, leading, tracking, font_size) ^ dmGui::GetNodeTextStyle(scene, node);
+        const uint64_t cache_key = MakeTextLayoutCacheKey(font_resource, dmGui::GetNodeTextStyle(scene, node), safe_text,
+                                                          width, line_break, leading, tracking, font_size);
 
         dmGui::TextLayout text_layout = {};
         dmGui::GetNodeTextLayout(scene, node, &text_layout);
+        double elapsed = 0.0;
         if (text_layout.m_Handle && text_layout.m_Key == cache_key)
         {
-            return text_layout.m_Handle;
+            if (!TextLayoutNeedsStyleRebuild(text_layout.m_Handle))
+            {
+                return text_layout.m_Handle;
+            }
+
+            elapsed = text_layout.m_FrozenTime;
         }
 
         TextLayoutSettings settings = {};
@@ -1719,7 +1736,10 @@ namespace dmGameSystem
             return 0;
         }
 
+        TextLayoutFreezeIfStatic(layout);
+        layout->m_ElapsedTime = elapsed;
         dmGui::TextLayout new_text_layout = {};
+        new_text_layout.m_FrozenTime = elapsed;
         new_text_layout.m_Handle = layout;
         new_text_layout.m_Key = cache_key;
         // SetNodeTextLayout() acquires a node-owned reference, so we release the

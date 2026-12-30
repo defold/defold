@@ -98,7 +98,9 @@ namespace dmRender
         /// Stencil parameters
         StencilTestParams m_StencilTestParams;
         /// Stencil parameters set or not
-        uint8_t m_StencilTestParamsSet : 1;
+        uint8_t                 m_StencilTestParamsSet : 1;
+        /// The frame holds the font map alive and has requested any missing glyphs.
+        uint8_t                 m_Captured : 1;
     };
 
     /**

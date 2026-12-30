@@ -2365,14 +2365,15 @@ namespace dmGui
             else if (node->m_Index != INVALID_INDEX)
             {
                 ++total_nodes;
-                if (node->m_Node.m_TextLayout.m_Handle)
+                TextLayout& layout = node->m_Node.m_TextLayout;
+                if (layout.m_Handle)
                 {
-                    // A font reload can replace the collection borrowed by the
-                    // previous layout before the next scene capture.
+                    // A font reload can replace the collection, and a text
+                    // change can introduce animation even on a hidden node.
                     PrepareNodeTextLayout(scene, GetNodeHandle(node));
-                    if (node->m_Node.m_TextLayout.m_Handle)
+                    if (layout.m_Handle)
                     {
-                        TextLayoutUpdate(node->m_Node.m_TextLayout.m_Handle, dt);
+                        TextLayoutUpdateCached(layout.m_Handle, dt, &layout.m_FrozenTime);
                     }
                 }
                 if (node->m_Node.m_CustomType != 0)

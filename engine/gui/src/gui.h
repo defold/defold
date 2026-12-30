@@ -290,6 +290,7 @@ namespace dmGui
     {
         HTextLayout m_Handle;
         uint64_t    m_Key;
+        double      m_FrozenTime;
     };
     /** callback for retrieving text metrics
      * The function is expected to fill out the supplied metrics struct with metrics of the supplied font and text.

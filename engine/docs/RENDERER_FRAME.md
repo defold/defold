@@ -93,9 +93,11 @@ Use `RetainComponentRenderResource(params, resource)` to
 ## Labels and GUI
 
 1. **Capture text.** The game resolves text layout and styles for labels and
-   GUI text nodes. The frame keeps a copy of the layout for drawing, along with
-   the transform, colors, constants, font and material. Hit testing still uses
-   the game layout. Unchanged text can reuse its draw layout across frames.
+   GUI text nodes. The frame retains the original layout for static text.
+   Changing the text creates a new layout, so earlier frames can finish drawing.
+   A change to a named style also replaces a shared layout. Layout objects,
+   effects and decorations use a separate draw snapshot that can be reused
+   until it changes. Hit testing uses the game layout.
 2. **Capture the GUI scene.** The game walks the nodes in draw order and saves
    transforms, opacity, clipping and animation data. Adjacent nodes that share
    draw state form a batch. Custom node callbacks still need a live node, and

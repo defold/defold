@@ -206,6 +206,7 @@ namespace dmRender
         uint32_t                m_Align : 2;
         uint32_t                m_VAlign : 2;
         uint32_t                m_StencilTestParamsSet : 1;
+        uint32_t                m_UsePreparedGlyphs : 1;
 
         uint8_t                 m_NumRenderConstants;
         bool                    m_LineBreak;

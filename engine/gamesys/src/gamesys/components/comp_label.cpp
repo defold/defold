@@ -88,6 +88,7 @@ namespace dmGameSystem
         HFontTextCurve            m_Curve;
         const char*               m_Text;
         HTextLayout               m_TextLayout;
+        double                    m_FrozenTime;
 
         float                     m_Leading;
         float                     m_Tracking;
@@ -249,10 +250,16 @@ namespace dmGameSystem
         FontResource* font_resource = GetFontResource(component, component->m_Resource);
         uint32_t      font_version = font_resource ? ResFontGetVersion(font_resource) : 0;
 
+        double elapsed = 0.0;
         if (!component->m_TextLayoutDirty && component->m_TextLayout && font_resource &&
             component->m_TextLayoutFontVersion == font_version)
         {
-            return component->m_TextLayout;
+            if (!TextLayoutNeedsStyleRebuild(component->m_TextLayout))
+            {
+                return component->m_TextLayout;
+            }
+
+            elapsed = component->m_FrozenTime;
         }
 
         InvalidateTextLayout(component);
@@ -305,6 +312,9 @@ namespace dmGameSystem
             return 0;
         }
 
+        TextLayoutFreezeIfStatic(layout);
+        layout->m_ElapsedTime = elapsed;
+        component->m_FrozenTime = elapsed;
         component->m_TextLayout = layout;
         component->m_TextLayoutFontVersion = font_version;
         component->m_TextLayoutDirty = 0;
@@ -556,7 +566,7 @@ namespace dmGameSystem
                 continue;
             }
 
-            TextLayoutUpdate(component->m_TextLayout, params.m_UpdateContext->m_DT);
+            TextLayoutUpdateCached(component->m_TextLayout, params.m_UpdateContext->m_DT, &component->m_FrozenTime);
         }
 
         return dmGameObject::UPDATE_RESULT_OK;

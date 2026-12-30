@@ -293,11 +293,14 @@ set(TEST_GS_SOURCES
 )
 set_source_files_properties(${TEST_GS_SOURCES} PROPERTIES OBJECT_DEPENDS "${_EMBED_HEADERS}")
 
-set(_TEST1_SYMBOLS ${_COMMON_EXPORTED};ScriptModelExt;TestGuiTriangle)
-set(_TEST1_EXPORTED_CPP "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_test_gamesys.cpp")
+set(_TEST1_SYMBOLS ${_COMMON_EXPORTED};ScriptModelExt)
+set(_TEST1_EXPORTED_CPP "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_gamesys_common.cpp")
 defold_create_exported_symbols_file("${_TEST1_EXPORTED_CPP}" "${_TEST1_SYMBOLS}")
 
-defold_add_executable(test_gamesys ${TEST_GS_SOURCES} ${_TEST1_EXPORTED_CPP} ${_EMBED_HEADERS} ${_EMBED_CPP})
+# Only test_gamesys links the custom node defined in test_gamesys_gui.cpp.
+set(_TEST_GAMESYS_EXPORTED_CPP "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_test_gamesys.cpp")
+defold_create_exported_symbols_file("${_TEST_GAMESYS_EXPORTED_CPP}" "${_TEST1_SYMBOLS};TestGuiTriangle")
+defold_add_executable(test_gamesys ${TEST_GS_SOURCES} ${_TEST_GAMESYS_EXPORTED_CPP} ${_EMBED_HEADERS} ${_EMBED_CPP})
 gamesys_configure_common_test(test_gamesys)
 
 # Pure geometry tests do not require graphics or compiled game content.

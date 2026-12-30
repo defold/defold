@@ -66,14 +66,12 @@ static HTextLayout GetGuiTextLayout(dmGui::HScene scene, dmGui::HNode node)
     return layout.m_Handle;
 }
 
-// Picking and event handling use the live layout. A draw must use its
-// cached snapshot so later game updates cannot change the queued text.
+// Picking and rendering can share static text. Mutable layouts need a snapshot.
 static void CheckDrawLayout(HTextLayout layout, HTextLayout queued)
 {
     ASSERT_NE((HTextLayout)0, layout);
     ASSERT_NE((HTextLayout)0, queued);
-    ASSERT_NE(layout, queued);
-    ASSERT_EQ(layout->m_DrawLayout, queued);
+    ASSERT_EQ(layout->m_IsFrozen ? layout : layout->m_DrawLayout, queued);
 }
 
 static void PostLabelSetText(dmGameObject::HCollection collection, dmhash_t go_id, dmhash_t component_id, const char* text, uintptr_t user_data)
@@ -3258,6 +3256,60 @@ TEST_F(GuiTest, ReloadFontAfterCapture)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+// A hidden node can switch to animated text between draws. Its first animation
+// tick must run during update even when the previous layout was static.
+TEST_F(GuiTest, AnimateTextBeforeNextCapture)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/gui/gui_text_layout_cache.goc", dmHashString64("/go")));
+    dmGui::HScene scene = GetGuiComponent(m_Collection)->m_Scene;
+    dmGui::HNode node = dmGui::GetNodeById(scene, "text");
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeFont(scene, node, "secondary_font"));
+    dmGui::PrepareNodeTextLayout(scene, node);
+    HTextLayout initial = GetGuiTextLayout(scene, node);
+    ASSERT_NE((HTextLayout)0, initial);
+    ASSERT_TRUE(initial->m_IsFrozen);
+
+    dmGui::SetNodeVisible(scene, node, false);
+    dmGui::SetNodeText(scene, node, "<wave amplitude=2 hz=1>AB</wave>");
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    HTextLayout animated = GetGuiTextLayout(scene, node);
+    ASSERT_NE((HTextLayout)0, animated);
+    ASSERT_TRUE(animated->m_HasAnimatedEffects);
+    ASSERT_NEAR(m_UpdateContext.m_DT, animated->m_ElapsedTime, 0.000001);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// A style change must replace the node's cached layout without modifying the
+// text already captured for the current frame.
+TEST_F(GuiTest, ReplaceSharedTextStyleAfterCapture)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/gui/gui_text_layout_cache.goc", dmHashString64("/go")));
+    dmGui::HScene scene = GetGuiComponent(m_Collection)->m_Scene;
+    dmGui::HNode node = dmGui::GetNodeById(scene, "text");
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeFont(scene, node, "secondary_font"));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    CaptureInlineFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT);
+
+    HTextLayout captured = GetGuiTextLayout(scene, node);
+    ASSERT_NE((HTextLayout)0, captured);
+    ASSERT_TRUE(captured->m_IsFrozen);
+    const char style[] = "<ul>";
+    ASSERT_TRUE(FontCollectionSetNamedStyleMarkup(captured->m_FontCollection, dmHashString64("default"), style, sizeof(style) - 1, 0));
+    dmGui::PrepareNodeTextLayout(scene, node);
+
+    HTextLayout replacement = GetGuiTextLayout(scene, node);
+    ASSERT_NE((HTextLayout)0, replacement);
+    ASSERT_NE(captured, replacement);
+    ASSERT_GT(TextLayoutGetDecorationCount(replacement), 0u);
+    ASSERT_FALSE(TextLayoutRefreshObjectStyles(captured));
+    ASSERT_EQ(0u, TextLayoutGetDecorationCount(captured));
+    DrawTextFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT, captured);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 TEST_F(GuiTest, GuiPreparedTextLayoutDestroyedBeforeDraw)
 {
     // Clearing the node's layout after capture must leave the draw layout alive.
@@ -3279,13 +3331,12 @@ TEST_F(GuiTest, GuiPreparedTextLayoutDestroyedBeforeDraw)
 
     HTextLayout layout = GetGuiTextLayout(scene, node);
     ASSERT_NE((HTextLayout)0, layout);
-    HTextLayout captured = layout->m_DrawLayout;
-    ASSERT_NE((HTextLayout)0, captured);
+    ASSERT_TRUE(layout->m_IsFrozen);
 
     dmGui::TextLayout cleared_layout = {};
     dmGui::SetNodeTextLayout(scene, node, cleared_layout);
 
-    DrawTextFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT, captured);
+    DrawTextFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT, layout);
 
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
@@ -4057,6 +4108,35 @@ TEST_F(LabelComponentTest, LegacyRichTextLinkWrappedSpriteInteraction)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+// A style can introduce animation after a label has shared its static layout.
+// The old frame must still draw the original glyphs without the effect.
+TEST_F(LabelComponentTest, ReplaceSharedTextStyleAfterCapture)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/label/valid_label.goc", dmHashString64("/go"));
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+    dmGameSystem::LabelComponent* label = GetLabelComponent(go, dmHashString64("label"));
+    HTextLayout captured = dmGameSystem::CompLabelGetTextLayout(label);
+    ASSERT_NE((HTextLayout)0, captured);
+    ASSERT_TRUE(captured->m_IsFrozen);
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    CaptureInlineFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT);
+
+    const char style[] = "<wave amplitude=2 hz=1>";
+    ASSERT_TRUE(FontCollectionSetNamedStyleMarkup(captured->m_FontCollection, dmHashString64("default"), style, sizeof(style) - 1, 0));
+
+    HTextLayout replacement = dmGameSystem::CompLabelGetTextLayout(label);
+    ASSERT_NE((HTextLayout)0, replacement);
+    ASSERT_NE(captured, replacement);
+    ASSERT_TRUE(replacement->m_HasAnimatedEffects);
+    ASSERT_FALSE(replacement->m_IsFrozen);
+    ASSERT_NEAR(m_UpdateContext.m_DT, replacement->m_ElapsedTime, 0.000001);
+    ASSERT_FALSE(TextLayoutRefreshObjectStyles(captured));
+    ASSERT_TRUE(captured->m_Effects.Empty());
+    DrawTextFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT, captured);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 TEST_F(LabelComponentTest, LabelPreparedTextLayoutDestroyedBeforeDraw)
 {
     const dmhash_t go_id = dmHashString64("/go");
@@ -4075,14 +4155,13 @@ TEST_F(LabelComponentTest, LabelPreparedTextLayoutDestroyedBeforeDraw)
     CaptureInlineFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT);
     HTextLayout layout = dmGameSystem::CompLabelGetTextLayout(GetLabelComponent(go, label_id));
     ASSERT_NE((HTextLayout)0, layout);
-    HTextLayout captured = layout->m_DrawLayout;
-    ASSERT_NE((HTextLayout)0, captured);
+    ASSERT_TRUE(layout->m_IsFrozen);
 
     dmGameObject::PropertyOptions options = {};
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK,
               dmGameObject::SetProperty(go, label_id, dmHashString64("tracking"), options, dmGameObject::PropertyVar(1.0f)));
 
-    DrawTextFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT, captured);
+    DrawTextFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT, layout);
 
     DeleteInstance(m_Collection, go);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));

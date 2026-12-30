@@ -267,6 +267,7 @@ namespace dmRender
     , m_Align(TEXT_ALIGN_LEFT)
     , m_VAlign(TEXT_VALIGN_TOP)
     , m_StencilTestParamsSet(0)
+    , m_Captured(0)
     {
         m_StencilTestParams.Init();
     }
@@ -421,7 +422,7 @@ namespace dmRender
                 layout = CreatePlainTextLayout(font_map, source.m_Text, source.m_Width, source.m_Leading, source.m_Tracking, source.m_LineBreak);
                 if (layout)
                 {
-                    layout->m_IsDrawLayout = 1;
+                    layout->m_IsFrozen = 1;
                 }
             }
 
@@ -439,6 +440,7 @@ namespace dmRender
 
             out->m_TextLayout = layout;
             out->m_Text = 0;
+            out->m_Captured = 1;
             if (request_glyphs)
             {
                 RequestTextGlyphs(font_map, layout);
@@ -554,7 +556,7 @@ namespace dmRender
             TextLayoutAcquire(text_layout);
             // Only captured text keeps the font map alive until the frame ends.
             // Debug text and direct DrawText calls do not own their maps.
-            if (text_layout->m_IsDrawLayout && font_map->m_OnGlyphCacheMiss)
+            if (params.m_Captured && font_map->m_OnGlyphCacheMiss)
             {
                 DM_MUTEX_SCOPED_LOCK(font_map->m_Mutex);
                 if (!font_map->m_DeferGlyphs)
@@ -576,6 +578,7 @@ namespace dmRender
         te.m_FontMap = font_map;
         te.m_Material = material;
         te.m_TextLayout = text_layout;
+        te.m_UsePreparedGlyphs = params.m_Captured && UsesGlyphJobs(font_map);
         te.m_Curve = params.m_Curve;
         FontTextCurveRetain(te.m_Curve);
         te.m_BatchKey = batch_key;
@@ -603,24 +606,23 @@ namespace dmRender
         te.m_SourceBlendFactor = params.m_SourceBlendFactor;
         te.m_DestinationBlendFactor = params.m_DestinationBlendFactor;
 
-        TextLayoutSettings settings = {};
-        settings.m_Width = params.m_Width;
-        settings.m_LineBreak = params.m_LineBreak;
-        settings.m_Leading = params.m_Leading;
-        settings.m_Tracking = params.m_Tracking;
-        settings.m_Size = te.m_FontSize;
-        // legacy options for glyph bank fonts
-        settings.m_Monospace = dmRender::GetFontMapMonospaced(font_map);
-        settings.m_Padding = dmRender::GetFontMapPadding(font_map);
+        // Culling only needs the bounds already computed when shaping the text.
         TextMetrics metrics = {};
-
         if (text_layout)
         {
             assert(text_layout->m_FontCollection == GetFontCollection(font_map));
-            GetTextMetrics(font_map, text_layout, &metrics);
+            TextLayoutGetBounds(text_layout, &metrics.m_Width, &metrics.m_Height);
         }
         else
         {
+            TextLayoutSettings settings = {};
+            settings.m_Width = params.m_Width;
+            settings.m_LineBreak = params.m_LineBreak;
+            settings.m_Leading = params.m_Leading;
+            settings.m_Tracking = params.m_Tracking;
+            settings.m_Size = te.m_FontSize;
+            settings.m_Monospace = GetFontMapMonospaced(font_map);
+            settings.m_Padding = GetFontMapPadding(font_map);
             GetTextMetrics(font_map, text, &settings, &metrics);
         }
 
@@ -645,9 +647,10 @@ namespace dmRender
             te.m_FrustumCullingCenter = Point3((te.m_Transform * Point3(center)).getXYZ());
             te.m_FrustumCullingRadiusSq = radius * radius * (LengthSqr(te.m_Transform.getCol0()) + LengthSqr(te.m_Transform.getCol1()) + LengthSqr(te.m_Transform.getCol2()));
         }
-        else if (text_layout && FontPrepareTextArc(text_layout, te.m_Width, te.m_Height, te.m_Align, te.m_VAlign,
-                                                   settings.m_Monospace ? settings.m_Padding : 0.0f,
-                                                   te.m_ArcRadius, te.m_ArcAngle, &arc))
+        else if (text_layout && te.m_ArcAngle != 0.0f &&
+                 FontPrepareTextArc(text_layout, te.m_Width, te.m_Height, te.m_Align, te.m_VAlign,
+                                    GetFontMapMonospaced(font_map) ? GetFontMapPadding(font_map) : 0.0f,
+                                    te.m_ArcRadius, te.m_ArcAngle, &arc))
         {
             // Include the circle, baseline offsets and glyph extents so curved
             // text cannot disappear at the straight-text bounds.
@@ -746,7 +749,7 @@ namespace dmRender
         LayoutGlyphContext glyph_context;
         glyph_context.m_FontMap = font_map;
         glyph_context.m_Frame = frame;
-        glyph_context.m_UsePreparedGlyphs = layout->m_IsDrawLayout && UsesGlyphJobs(font_map);
+        glyph_context.m_UsePreparedGlyphs = te.m_UsePreparedGlyphs;
         CacheGlyph* decoration_cache = GetDecorationQuadCount(layout) > 0 ? GetDecorationCacheGlyph(font_map, frame) : 0;
 
         FontLayoutVertexConfig config = {};
@@ -1033,9 +1036,16 @@ namespace dmRender
             {
                 // Vector glyphs are generated synchronously while making vertices.
                 // Apply pending growth and overflow resets before any batch captures texture handles.
+                HFontMap previous = 0;
                 for (uint32_t i = 0; i < text_context.m_TextEntries.Size(); ++i)
                 {
                     HFontMap font_map = text_context.m_TextEntries[i].m_FontMap;
+                    if (font_map == previous)
+                    {
+                        continue;
+                    }
+
+                    previous = font_map;
                     if (GetFontMapIsVector(font_map))
                     {
                         PrepareVectorCache(font_map, text_context.m_Frame);

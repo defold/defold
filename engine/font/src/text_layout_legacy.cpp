@@ -381,7 +381,7 @@ static TextResult TextLayoutLegacyCreateInternal(HFontCollection collection,
     TextLayout* layout = new TextLayout;
     layout->m_Destroy = TextLayoutLegacyFree;
     layout->m_DrawLayout = 0;
-    layout->m_IsDrawLayout = 0;
+    layout->m_IsFrozen = 0;
     layout->m_RefCount = 1;
 
     layout->m_Glyphs.SetCapacity(num_codepoints);
