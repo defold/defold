@@ -226,10 +226,14 @@ namespace dmRender
         dmArray<HFontMap>                       m_ActiveFontMaps;
         HBufferedRenderBuffer                   m_VertexBuffer;
         dmGraphics::HVertexDeclaration          m_VertexDecl;
+        dmGraphics::HVertexDeclaration          m_GlyphVertexDecl;
         uint32_t                                m_RenderObjectIndex;
         uint32_t                                m_VertexIndex;
         uint32_t                                m_MaxVertexCount;
         uint32_t                                m_VerticesFlushed;
+        // A pass can contain both compact glyphs and full vector font vertices.
+        uint32_t                                m_VertexBytes;
+        uint32_t                                m_VertexBytesFlushed;
         uint32_t                                m_TextEntriesFlushed;
         uint32_t                                m_DeferredTextCount;
         uint32_t                                m_Frame;

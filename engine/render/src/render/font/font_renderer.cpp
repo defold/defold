@@ -55,6 +55,8 @@ namespace dmRender
     static const dmhash_t BAND_TEXTURE_HASH = dmHashString64("band_texture");
     static const dmhash_t PAINT_TEXTURE_HASH = dmHashString64("paint_texture");
     static const dmhash_t EFFECT_BITMAP_HASH = dmHashString64("effect_bitmap");
+    static const dmhash_t VECTOR_TEXCOORD_HASH = dmHashString64("texcoord");
+    static const dmhash_t VECTOR_EFFECT_PARAMS_HASH = dmHashString64("effect_params");
 
     static CacheGlyph* GetDecorationCacheGlyph(HFontMap font_map, uint32_t frame)
     {
@@ -165,6 +167,8 @@ namespace dmRender
         const uint32_t buffer_size = vertex_size * text_context.m_MaxVertexCount;
         text_context.m_VertexIndex = 0;
         text_context.m_VerticesFlushed = 0;
+        text_context.m_VertexBytes = 0;
+        text_context.m_VertexBytesFlushed = 0;
         text_context.m_Frame = 0;
         text_context.m_PreviousFrame = ~0;
         text_context.m_TextEntriesFlushed = 0;
@@ -180,6 +184,7 @@ namespace dmRender
         }
 
         text_context.m_VertexDecl = CreateFontVertexDeclaration(render_context->m_GraphicsContext);
+        text_context.m_GlyphVertexDecl = FontCreateGlyphVertexDeclaration(render_context->m_GraphicsContext);
         text_context.m_VertexBuffer = NewBufferedRenderBuffer(render_context, RENDER_BUFFER_TYPE_VERTEX_BUFFER);
 
         text_context.m_ConstantBuffers.SetCapacity(max_batches); // 1:1 index mapping with render object
@@ -220,6 +225,7 @@ namespace dmRender
         AlignedFree(text_context.m_ClientBuffer);
         DeleteBufferedRenderBuffer(render_context, text_context.m_VertexBuffer);
         dmGraphics::DeleteVertexDeclaration(text_context.m_VertexDecl);
+        dmGraphics::DeleteVertexDeclaration(text_context.m_GlyphVertexDecl);
     }
 
     void ClearTextEntries(HRenderContext render_context)
@@ -848,6 +854,28 @@ namespace dmRender
         return vertex_count;
     }
 
+    static bool CanUseGlyphVertices(HMaterial material)
+    {
+        // The compact declaration omits three streams used by vector font shaders.
+        // Custom shaders can read them even when drawing a bitmap font.
+        const dmGraphics::VertexAttributeInfo* attributes;
+        uint32_t count;
+        GetMaterialProgramAttributes(material, &attributes, &count);
+        bool has_position = false;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            dmhash_t name = attributes[i].m_NameHash;
+            if (name == VECTOR_TEXCOORD_HASH || name == VECTOR_EFFECT_PARAMS_HASH || name == VERTEX_STREAM_COLOR)
+            {
+                return false;
+            }
+
+            has_position |= name == VERTEX_STREAM_POSITION;
+        }
+
+        return has_position;
+    }
+
     static void CreateFontRenderBatch(HRenderContext render_context, dmRender::RenderListEntry* buf, uint32_t* begin, uint32_t* end)
     {
         DM_PROFILE("FontRenderBatch");
@@ -890,8 +918,10 @@ namespace dmRender
             cache_cell_height_ratio = ((float) font_map->m_CacheCellHeight) / cache_height;
         }
 
-        const uint32_t vertex_stride = sizeof(FontDefaultVertex);
-        uint8_t* vertices = (uint8_t*)text_context.m_ClientBuffer;
+        HMaterial override_material = GetContextMaterial(render_context);
+        const bool compact = !font_map->m_IsVector && CanUseGlyphVertices(override_material ? override_material : material);
+        const uint32_t vertex_stride = compact ? sizeof(FontGlyphVertex) : sizeof(FontDefaultVertex);
+        const uint32_t first_vertex = text_context.m_VertexIndex;
 
         if (text_context.m_RenderObjectIndex >= text_context.m_RenderObjects.Size())
         {
@@ -901,7 +931,6 @@ namespace dmRender
 
         dmRender::HNamedConstantBuffer constants_buffer = text_context.m_ConstantBuffers[text_context.m_RenderObjectIndex];
         RenderObject* ro = &text_context.m_RenderObjects[text_context.m_RenderObjectIndex];
-        text_context.m_RenderObjectIndex++;
 
         ro->m_SourceBlendFactor = first_te.m_SourceBlendFactor;
         ro->m_DestinationBlendFactor = first_te.m_DestinationBlendFactor;
@@ -934,9 +963,7 @@ namespace dmRender
             }
             ro->m_Textures[effect_unit] = FontGetEffectTexture(font_map->m_EffectCache);
         }
-        ro->m_VertexDeclaration = text_context.m_VertexDecl;
-        ro->m_VertexBufferOffsets[0] = 0;
-        ro->m_VertexStart = text_context.m_VertexIndex;
+        ro->m_VertexDeclaration = compact ? text_context.m_GlyphVertexDecl : text_context.m_VertexDecl;
         ro->m_StencilTestParams = first_te.m_StencilTestParams;
         ro->m_SetStencilTest = first_te.m_StencilTestParamsSet;
 
@@ -990,7 +1017,8 @@ namespace dmRender
             }
         }
 
-        for (uint32_t *i = begin;i != end; ++i)
+        uint8_t* dst = (uint8_t*)text_context.m_ClientBuffer + text_context.m_VertexBytes;
+        for (uint32_t* i = begin; i != end; ++i)
         {
             const TextEntry& te = text_context.m_TextEntries[buf[*i].m_UserData];
             const char* text = te.m_TextLayout ? "" : &text_context.m_TextBuffer[te.m_StringOffset];
@@ -1000,28 +1028,44 @@ namespace dmRender
             {
                 sdf_scale = CalcSdfScale(sdf_view_proj, sdf_half_w, sdf_half_h, te.m_Transform);
             }
-            uint32_t num_vertices = CreateFontVertexData(font_map, text_context.m_Frame, text, te, sdf_scale, im_recip, ih_recip, vertices + text_context.m_VertexIndex * vertex_stride, text_context.m_MaxVertexCount - text_context.m_VertexIndex);
+            const uint32_t remaining = text_context.m_MaxVertexCount - text_context.m_VertexIndex;
+            uint32_t num_vertices = compact
+                ? CreateFontVertexData(font_map, text_context.m_Frame, text, te, sdf_scale, im_recip, ih_recip, (FontGlyphVertex*)dst, remaining)
+                : CreateFontVertexData(font_map, text_context.m_Frame, text, te, sdf_scale, im_recip, ih_recip, dst, remaining);
             text_context.m_VertexIndex += num_vertices;
+            dst += num_vertices * vertex_stride;
         }
 
         if (effect_unit != INVALID_SAMPLER_UNIT)
         {
             FontUploadEffects(font_map->m_EffectCache);
         }
-        ro->m_VertexCount = text_context.m_VertexIndex - ro->m_VertexStart;
+        ro->m_VertexCount = text_context.m_VertexIndex - first_vertex;
         if (ro->m_VertexCount > 0)
         {
-            // Advance only for the first nonempty batch of a later pass. All batches
-            // in this pass share a buffer, with starts relative to its uploaded slice.
-            if (ro->m_VertexStart == text_context.m_VerticesFlushed && text_context.m_VerticesFlushed != 0)
+            // Start a new byte range when the stride changes. Consecutive batches
+            // of the same format share a binding and draw at different vertex indices.
+            ro->m_VertexBufferOffsets[0] = text_context.m_VertexBytes - text_context.m_VertexBytesFlushed;
+            ro->m_VertexStart = 0;
+            if (first_vertex != text_context.m_VerticesFlushed)
+            {
+                const RenderObject& previous = text_context.m_RenderObjects[text_context.m_RenderObjectIndex - 1];
+                if (previous.m_VertexDeclaration == ro->m_VertexDeclaration)
+                {
+                    ro->m_VertexBufferOffsets[0] = previous.m_VertexBufferOffsets[0];
+                    ro->m_VertexStart = previous.m_VertexStart + previous.m_VertexCount;
+                }
+            }
+            else if (first_vertex != 0)
+            {
+                // Only advance the buffer for the first nonempty batch of a later pass.
                 AddRenderBuffer(render_context, text_context.m_VertexBuffer);
+            }
+
+            text_context.m_VertexBytes += ro->m_VertexCount * vertex_stride;
+            ++text_context.m_RenderObjectIndex;
             ro->m_VertexBuffer = (dmGraphics::HVertexBuffer)GetBuffer(render_context, text_context.m_VertexBuffer);
-            ro->m_VertexStart -= text_context.m_VerticesFlushed;
             dmRender::AddToRender(render_context, ro);
-        }
-        else
-        {
-            text_context.m_RenderObjectIndex--;
         }
     }
 
@@ -1059,15 +1103,15 @@ namespace dmRender
                 // A selected text batch can produce no glyph vertices.
                 if (text_context.m_VerticesFlushed != text_context.m_VertexIndex)
                 {
-                    const uint32_t vertex_size = sizeof(FontDefaultVertex);
                     const uint32_t num_vertices = text_context.m_VertexIndex - text_context.m_VerticesFlushed;
-                    const uint32_t byte_count = num_vertices * vertex_size;
-                    uint8_t* vertices = (uint8_t*)text_context.m_ClientBuffer + text_context.m_VerticesFlushed * vertex_size;
+                    const uint32_t byte_count = text_context.m_VertexBytes - text_context.m_VertexBytesFlushed;
+                    uint8_t* vertices = (uint8_t*)text_context.m_ClientBuffer + text_context.m_VertexBytesFlushed;
                     SetBufferData(render_context, text_context.m_VertexBuffer, byte_count, vertices, dmGraphics::BUFFER_USAGE_STREAM_DRAW);
                     text_context.m_VerticesFlushed = text_context.m_VertexIndex;
+                    text_context.m_VertexBytesFlushed = text_context.m_VertexBytes;
 
                     DM_PROPERTY_ADD_U32(rmtp_FontCharacterCount, num_vertices / 6);
-                    DM_PROPERTY_ADD_U32(rmtp_FontVertexSize, num_vertices * vertex_size);
+                    DM_PROPERTY_ADD_U32(rmtp_FontVertexSize, byte_count);
                 }
                 break;
             }
@@ -1113,6 +1157,8 @@ namespace dmRender
                 text_context.m_RenderObjectIndex = 0;
                 text_context.m_VertexIndex = 0;
                 text_context.m_VerticesFlushed = 0;
+                text_context.m_VertexBytes = 0;
+                text_context.m_VertexBytesFlushed = 0;
                 text_context.m_TextEntriesFlushed = 0;
             }
 

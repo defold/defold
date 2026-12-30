@@ -186,7 +186,7 @@ static uint32_t QueueTextAndCopyVertices(dmRender::HRenderContext render_context
     dmRender::DrawRenderList(render_context, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT);
 
     uint32_t vertex_count = text_context.m_VertexIndex;
-    uint32_t byte_count = vertex_count * sizeof(FontGlyphVertex);
+    uint32_t byte_count = text_context.m_VertexBytes;
 
     out_vertices.SetCapacity(byte_count);
     out_vertices.SetSize(byte_count);
@@ -5567,6 +5567,8 @@ protected:
         dmGraphics::ShaderDescBuilder builder;
         builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, shader_src, strlen(shader_src));
         builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, shader_src, strlen(shader_src));
+        // Even a shader that only reads position must keep the vector font layout.
+        builder.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "position", 0, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
         builder.AddTexture("curve_texture", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
         builder.AddTexture("band_texture", 1, dmGraphics::ShaderDesc::SHADER_TYPE_UTEXTURE2D);
         builder.AddTexture("effect_bitmap", 2, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
@@ -5771,6 +5773,7 @@ TEST_F(VectorFontTest, OverflowKeepsQueuedTexturesAndFirstGlyph)
         dmRender::RenderListEnd(m_Context);
         dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT);
         dmRender::TextContext& text = m_Context->m_TextContext;
+        ASSERT_EQ(sizeof(dmRender::FontDefaultVertex), dmGraphics::GetVertexDeclarationStride(text.m_RenderObjects[0].m_VertexDeclaration));
         const dmRender::FontDefaultVertex* vertices = (const dmRender::FontDefaultVertex*)text.m_ClientBuffer;
         uint32_t visible = 0;
         for (uint32_t i = 0; i < text.m_VertexIndex; ++i)
@@ -6829,21 +6832,30 @@ class dmRenderTextUploadTest : public dmRenderTest
 {
 protected:
     dmGraphics::HProgram m_Program;
+    dmGraphics::HProgram m_GlyphProgram;
     dmRender::HMaterial  m_Materials[3];
     dmRender::Predicate  m_Predicates[3];
+
+    dmGraphics::HProgram NewFontProgram(const char* texcoord, dmGraphics::ShaderDesc::ShaderDataType type)
+    {
+        dmGraphics::ShaderDescBuilder shader;
+        shader.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+        shader.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+        shader.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "position", 0, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
+        shader.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, texcoord, 1, type);
+        return dmGraphics::NewProgram(m_GraphicsContext, shader.Get(), 0, 0);
+    }
 
     void SetUp() override
     {
         dmRenderTest::SetUp();
-        dmGraphics::ShaderDescBuilder shader;
-        shader.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
-        shader.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
-        m_Program = dmGraphics::NewProgram(m_GraphicsContext, shader.Get(), 0, 0);
+        m_Program = NewFontProgram("texcoord", dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
+        m_GlyphProgram = NewFontProgram("texcoord0", dmGraphics::ShaderDesc::SHADER_TYPE_VEC2);
         const char* tags[] = { "text_a", "text_b", "other" };
         for (uint32_t i = 0; i < DM_ARRAY_SIZE(m_Materials); ++i)
         {
             dmhash_t tag = dmHashString64(tags[i]);
-            m_Materials[i] = dmRender::NewMaterial(m_Context, m_Program);
+            m_Materials[i] = dmRender::NewMaterial(m_Context, i == 2 ? m_GlyphProgram : m_Program);
             dmRender::SetMaterialTags(m_Materials[i], 1, &tag);
             memset(&m_Predicates[i], 0, sizeof(m_Predicates[i]));
             m_Predicates[i].m_Tags[0] = tag;
@@ -6856,6 +6868,7 @@ protected:
         dmRender::ClearRenderObjects(m_Context);
         for (uint32_t i = 0; i < DM_ARRAY_SIZE(m_Materials); ++i)
             dmRender::DeleteMaterial(m_Context, m_Materials[i]);
+        dmGraphics::DeleteProgram(m_GraphicsContext, m_GlyphProgram);
         dmGraphics::DeleteProgram(m_GraphicsContext, m_Program);
         dmRenderTest::TearDown();
     }
@@ -6910,6 +6923,79 @@ protected:
         ASSERT_EQ(0, memcmp(dmGraphics::TestGetVertexBufferData(buffer), (const uint8_t*) text.m_ClientBuffer + client_start * sizeof(dmRender::FontDefaultVertex), byte_count));
     }
 };
+
+// Compact and full vertices share one upload, even when the second batch needs
+// a different stride. Check the actual buffer so an incorrect offset cannot pass.
+TEST_F(dmRenderTextUploadTest, MixedFontVertexFormatsShareOneUpload)
+{
+    const uint32_t compact_bytes = 6 * sizeof(FontGlyphVertex);
+    const uint32_t full_bytes = 6 * sizeof(dmRender::FontDefaultVertex);
+    for (uint32_t multi_buffering = 0; multi_buffering < 2; ++multi_buffering)
+    {
+        BeginFrame(multi_buffering);
+        QueueText(2, "A", 0.5f, 0);
+        QueueText(0, "A", 0.5f, 1);
+        EndFrame();
+
+        uint64_t initial_count, initial_bytes;
+        GetUploadTotals(&initial_count, &initial_bytes);
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT));
+        ASSERT_EQ(2U, m_Context->m_RenderObjects.Size());
+        const dmRender::RenderObject& compact = *m_Context->m_RenderObjects[0];
+        const dmRender::RenderObject& full = *m_Context->m_RenderObjects[1];
+        ASSERT_EQ(sizeof(FontGlyphVertex), dmGraphics::GetVertexDeclarationStride(compact.m_VertexDeclaration));
+        ASSERT_EQ(sizeof(dmRender::FontDefaultVertex), dmGraphics::GetVertexDeclarationStride(full.m_VertexDeclaration));
+        ASSERT_EQ(compact.m_VertexBuffer, full.m_VertexBuffer);
+        ASSERT_EQ(0U, compact.m_VertexBufferOffsets[0]);
+        ASSERT_EQ(compact_bytes, full.m_VertexBufferOffsets[0]);
+        ASSERT_EQ(0U, compact.m_VertexStart);
+        ASSERT_EQ(0U, full.m_VertexStart);
+        ASSERT_EQ(6U, compact.m_VertexCount);
+        ASSERT_EQ(6U, full.m_VertexCount);
+
+        uint64_t count, bytes;
+        GetUploadTotals(&count, &bytes);
+        ASSERT_EQ(initial_count + 1, count);
+        ASSERT_EQ(initial_bytes + compact_bytes + full_bytes, bytes);
+        const uint8_t* data = (const uint8_t*)dmGraphics::TestGetVertexBufferData(compact.m_VertexBuffer);
+        AssertDefaultFontVerticesMatch((const FontGlyphVertex*)data, (const dmRender::FontDefaultVertex*)(data + compact_bytes), 6);
+    }
+}
+
+// The same captured text may use a different shader on each render-script pass.
+// The override needs its own declaration and the upload must start at byte zero.
+TEST_F(dmRenderTextUploadTest, FontMaterialOverrideSelectsVertexFormatPerPass)
+{
+    for (uint32_t multi_buffering = 0; multi_buffering < 2; ++multi_buffering)
+    {
+        BeginFrame(multi_buffering);
+        QueueText(2, "A", 1.0f, 0);
+        QueueText(2, "AA", 0.0f, 1);
+        EndFrame();
+
+        uint32_t byte_offset = 0;
+        for (uint32_t pass = 0; pass < 3; ++pass)
+        {
+            m_Context->m_Material = pass == 1 ? m_Materials[0] : 0;
+            DrawPredicate(2);
+            m_Context->m_Material = 0;
+            ASSERT_EQ(2U, m_Context->m_RenderObjects.Size());
+            const dmRender::RenderObject& first = *m_Context->m_RenderObjects[0];
+            const dmRender::RenderObject& second = *m_Context->m_RenderObjects[1];
+            const uint32_t stride = pass == 1 ? sizeof(dmRender::FontDefaultVertex) : sizeof(FontGlyphVertex);
+            ASSERT_EQ(stride, dmGraphics::GetVertexDeclarationStride(first.m_VertexDeclaration));
+            ASSERT_EQ(first.m_VertexDeclaration, second.m_VertexDeclaration);
+            ASSERT_EQ(0U, first.m_VertexBufferOffsets[0]);
+            ASSERT_EQ(0U, second.m_VertexBufferOffsets[0]);
+            ASSERT_EQ(0U, first.m_VertexStart);
+            ASSERT_EQ(6U, second.m_VertexStart);
+            ASSERT_EQ(18 * stride, dmGraphics::GetVertexBufferSize(first.m_VertexBuffer));
+            const uint8_t* src = (const uint8_t*)m_Context->m_TextContext.m_ClientBuffer + byte_offset;
+            ASSERT_EQ(0, memcmp(dmGraphics::TestGetVertexBufferData(first.m_VertexBuffer), src, 18 * stride));
+            byte_offset += 18 * stride;
+        }
+    }
+}
 
 // Each predicate draw uploads only its own text, preserving earlier passes when separate buffers are required.
 TEST_F(dmRenderTextUploadTest, TextUploadsOnlyVerticesGeneratedByEachPass)
@@ -7163,6 +7249,7 @@ TEST_F(dmRenderTest, DrawTextUsesPreparedTextLayoutThroughRenderQueue)
     dmGraphics::ShaderDescBuilder shader_desc_builder;
     shader_desc_builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
     shader_desc_builder.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+    shader_desc_builder.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "position", 0, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
 
     dmGraphics::HProgram program = dmGraphics::NewProgram(m_GraphicsContext, shader_desc_builder.Get(), 0, 0);
     dmRender::HMaterial old_material = dmRender::GetFontMapMaterial(m_SystemFontMap);
@@ -7218,6 +7305,7 @@ TEST_F(dmRenderTest, DrawTextUsesPreparedTextLayoutThroughRenderQueue)
     ASSERT_EQ(1u, m_Context->m_TextContext.m_TextEntries.Size());
     ASSERT_EQ(raw_count, prepared_count);
     ASSERT_EQ(raw_vertices.Size(), prepared_vertices.Size());
+    ASSERT_EQ(prepared_count * sizeof(FontGlyphVertex), prepared_vertices.Size());
     ASSERT_NE(0, memcmp(raw_vertices.Begin(), prepared_vertices.Begin(), raw_vertices.Size()));
     ASSERT_NE(raw_radius_sq, prepared_radius_sq);
     ASSERT_EQ(0u, m_Context->m_TextContext.m_TextBuffer.Size());
@@ -7301,6 +7389,8 @@ TEST_F(dmRenderTest, GradientRecordsDoNotSplitFontBatch)
     dmGraphics::ShaderDescBuilder shaders;
     shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
     shaders.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "position", 0, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
+    shaders.AddInput(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, "effect", 1, dmGraphics::ShaderDesc::SHADER_TYPE_VEC4);
     shaders.AddTexture("texture_sampler", 0, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
     shaders.AddTexture("font_effects", 1, dmGraphics::ShaderDesc::SHADER_TYPE_SAMPLER2D);
     dmGraphics::HProgram program = dmGraphics::NewProgram(m_GraphicsContext, shaders.Get(), 0, 0);
@@ -7332,7 +7422,7 @@ TEST_F(dmRenderTest, GradientRecordsDoNotSplitFontBatch)
     dmRender::RenderListEnd(m_Context);
     dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT);
     ASSERT_EQ(1u, m_Context->m_TextContext.m_RenderObjectIndex);
-    const dmRender::FontDefaultVertex* vertices = (const dmRender::FontDefaultVertex*)m_Context->m_TextContext.m_ClientBuffer;
+    const FontGlyphVertex* vertices = (const FontGlyphVertex*)m_Context->m_TextContext.m_ClientBuffer;
     ASSERT_NE(0.0f, vertices[0].m_Effect[2]);
     ASSERT_NE(vertices[0].m_Effect[2], vertices[6].m_Effect[2]);
     ASSERT_NEAR(0.0f, vertices[0].m_Effect[3], 0.00001f);
