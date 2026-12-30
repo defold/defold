@@ -25,7 +25,7 @@ static void RegisterProperty(ComponentPropertyTable* table, ComponentProperty* p
                              const ComponentProperty* elements, uint16_t offset, uint8_t flags, uint8_t count)
 {
     uint32_t bucket = id % table->m_BucketCount;
-    ComponentProperty value = { table->m_Buckets[bucket], id, elements, offset, flags, count };
+    ComponentProperty value = { id, table->m_Buckets[bucket], elements, offset, flags, count };
     *property = value;
     table->m_Buckets[bucket] = property;
 }

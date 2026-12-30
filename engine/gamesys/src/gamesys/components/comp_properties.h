@@ -38,8 +38,8 @@ typedef struct ComponentPropertyDesc
 
 typedef struct ComponentProperty
 {
-    const struct ComponentProperty* m_Next;
     dmhash_t                        m_Id;
+    const struct ComponentProperty* m_Next;
     const struct ComponentProperty* m_Elements;
     uint16_t                        m_Offset;
     uint8_t                         m_Flags;
