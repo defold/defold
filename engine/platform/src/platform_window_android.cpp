@@ -24,11 +24,10 @@
 #include "platform_window_android.h"
 
 extern "C" {
+#include "native/internal.h"
+#include "native/android/android_joystick.h"
     extern void dmNativeAndroidSetInputMethod(int);
     extern void dmNativeAndroidSetFullscreenParameters(int, int);
-    extern void dmNativeAndroidFlushJoystickConnections(void);
-    extern void dmNativeAndroidSetJoystickLayoutLegacy(int, int);
-    extern void dmNativeAndroidInitializeJoystickAxes(int, const float*, int);
 }
 
 namespace dmPlatform
@@ -40,9 +39,28 @@ namespace dmPlatform
         return extensions;
     }
 
-    void AndroidFlushJoystickConnections()
+    AndroidJoystickResult ReadAndroidJoystick(uint32_t joystick_index, bool legacy, AndroidJoystickInput* input)
     {
-        dmNativeAndroidFlushJoystickConnections();
+        if (joystick_index > NATIVE_JOYSTICK_LAST)
+        {
+            return ANDROID_JOYSTICK_DISCONNECTED;
+        }
+
+        int state = dmNativeJoy[joystick_index].State;
+        if (state != NATIVE_ANDROID_GAMEPAD_CONNECTED)
+        {
+            return state == NATIVE_ANDROID_GAMEPAD_DISCONNECT_PENDING ? ANDROID_JOYSTICK_DISCONNECT_PENDING : ANDROID_JOYSTICK_DISCONNECTED;
+        }
+
+        input->m_AxisCount = dmNativeAndroidReadJoystickAxes(joystick_index, legacy, input->m_Axes, input->m_AxisCount);
+        input->m_ButtonCount = dmNativeAndroidReadJoystickButtons(joystick_index, legacy, input->m_Buttons, input->m_ButtonCount);
+        input->m_Hat = legacy ? dmNativeJoy[joystick_index].Hats : NATIVE_HAT_CENTERED;
+        return ANDROID_JOYSTICK_INPUT;
+    }
+
+    bool HandleAndroidJoystickDisconnect(uint32_t joystick_index, bool connected, bool connect_pending)
+    {
+        return dmNativeAndroidHandleJoystickDisconnect(joystick_index, connected, connect_pending);
     }
 
     void SetAndroidJoystickLayoutLegacy(uint32_t joystick_index, bool legacy)

@@ -2183,10 +2183,6 @@ bail:
                 dmExtension::BroadcastEvent(engine->m_ContextRegistry, dmEngine::EVENT_INPUT_ACTIONS, &event, sizeof(event));
                 dmGameObject::DispatchInput(GetMainCollection(engine), engine->m_InputContext);
 
-#if defined(__ANDROID__)
-                dmPlatform::AndroidFlushJoystickConnections();
-#endif
-
                 bool datastore_schedule = false;
                 if (engine->m_DataStore)
                 {

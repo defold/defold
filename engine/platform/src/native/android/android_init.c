@@ -68,7 +68,7 @@ static int g_accelerometerEnabled = 0;
 static uint32_t g_accelerometerFrequency = 1000000/60;
 static NativeTouch* g_MouseEmulationTouch = 0;
 uint32_t g_EventLock = 0;
-int g_AppCommands[MAX_APP_COMMANDS];
+int g_AppCommands[MAX_QUEUED_COMMANDS];
 int g_NumAppCommands = 0;
 struct InputEvent* g_AppInputEvents = 0;
 int g_MaxAppInputEvents = 0;
@@ -362,6 +362,7 @@ const char* dmNativeGetAndroidCmdName(int32_t cmd)
     CASE_RETURN(APP_CMD_PAUSE);
     CASE_RETURN(APP_CMD_STOP);
     CASE_RETURN(APP_CMD_DESTROY);
+    CASE_RETURN(APP_CMD_DISCOVER_JOYSTICKS);
     default:
         return "unknown";
     }
@@ -468,7 +469,14 @@ void dmNativeAndroidHandleCommand(struct android_app* app, int32_t cmd)
 {
     spinlock_lock(&g_EventLock);
 
-    if (g_NumAppCommands < MAX_APP_COMMANDS)
+    // The first entry may be reserved for joystick notifications.
+    int num_app_commands = g_NumAppCommands;
+    if (num_app_commands && g_AppCommands[0] == APP_CMD_DISCOVER_JOYSTICKS)
+    {
+        --num_app_commands;
+    }
+
+    if (num_app_commands < MAX_APP_COMMANDS)
     {
         // this is handled on the current thread (looper_main)
         dmNativeAndroidDispatchCommand(app, cmd);

@@ -21,8 +21,11 @@ extern "C"
 {
 #include "../native/internal.h"
 #include "../native/android/android_joystick.h"
+#include "../native/android/android_util.h"
     JNIEXPORT void JNICALL Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(JNIEnv*, jclass);
+    void                      dmNativeAndroidHandleCommand(struct android_app* app, int32_t cmd);
     int32_t                   dmNativeAndroidHandleInput(struct android_app* app, AInputEvent* event);
+    extern int                g_NumAppCommands;
     extern struct InputEvent* g_AppInputEvents;
     extern int                g_MaxAppInputEvents;
     extern int                g_NumAppInputEvents;
@@ -46,27 +49,64 @@ extern "C" int __wrap_dmNativeAndroidDiscoverJoysticks(void)
     return !g_DiscoveryFailed;
 }
 
-// Verifies opening or reopening a window scans once, even when input and swap both poll events.
-TEST(AndroidJoystickDiscovery, WindowOpen)
+class AndroidJoystickDiscovery : public jc_test_base_class
+{
+protected:
+    void SetUp()
+    {
+        dmNativeWin.opened = GL_TRUE;
+        g_DiscoveryCount = 0;
+        g_RequestDuringDiscovery = false;
+        g_DiscoveryFailed = false;
+    }
+
+    void TearDown()
+    {
+        dmNativeWin.opened = GL_FALSE;
+    }
+
+};
+
+// The startup looper can drain resume events before the engine installs the gamepad callback.
+TEST_F(AndroidJoystickDiscovery, WindowOpen)
 {
     Nativewndconfig config = {};
     config.clientAPI = NATIVE_NO_API;
-    g_DiscoveryCount = 0;
+    dmNativeWin.opened = GL_FALSE;
+    Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
+    dmNativeAndroidFlushEvents();
+    ASSERT_EQ(0, g_DiscoveryCount);
     for (int i = 1; i <= 2; ++i)
     {
         ASSERT_TRUE(dmNativeOSOpenWindow(0, 0, &config, 0));
+        dmNativeWin.opened = GL_TRUE;
         dmNativeOSPollEvents();
         ASSERT_EQ(i, g_DiscoveryCount);
         dmNativeOSPollEvents();
         ASSERT_EQ(i, g_DiscoveryCount);
         dmNativeOSCloseWindow();
+        dmNativeWin.opened = GL_FALSE;
     }
 }
 
-// Verifies resume and device notifications coalesce, but a change during a scan triggers another scan.
-TEST(AndroidJoystickDiscovery, DeviceChanges)
+// A burst of controller notifications must leave the entire lifecycle queue available.
+TEST_F(AndroidJoystickDiscovery, FullCommandQueue)
 {
-    g_DiscoveryCount = 0;
+    for (int i = 0; i < MAX_APP_COMMANDS; ++i)
+    {
+        Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
+        dmNativeAndroidHandleCommand(0, APP_CMD_LOW_MEMORY);
+    }
+
+    ASSERT_EQ(MAX_APP_COMMANDS + 1, g_NumAppCommands);
+    dmNativeOSPollEvents();
+    ASSERT_EQ(1, g_DiscoveryCount);
+    ASSERT_EQ(0, g_NumAppCommands);
+}
+
+// Verifies resume and device notifications coalesce, but a change during a scan triggers another scan.
+TEST_F(AndroidJoystickDiscovery, DeviceChanges)
+{
     Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
     Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
     ASSERT_EQ(0, g_DiscoveryCount);
@@ -80,9 +120,8 @@ TEST(AndroidJoystickDiscovery, DeviceChanges)
 }
 
 // Verifies a transient discovery failure retries without waiting for another device notification.
-TEST(AndroidJoystickDiscovery, RetryAfterFailure)
+TEST_F(AndroidJoystickDiscovery, RetryAfterFailure)
 {
-    g_DiscoveryCount = 0;
     g_DiscoveryFailed = true;
     Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
     dmNativeOSPollEvents();
@@ -207,77 +246,6 @@ class AndroidJoystickTest : public jc_test_base_class
 
     TestInputEvent m_Event;
 };
-
-struct GamepadEvent
-{
-    int m_Index;
-    int m_Connected;
-};
-
-static GamepadEvent g_GamepadEvents[2];
-static int          g_GamepadEventCount;
-
-static void RecordGamepadEvent(int index, int connected)
-{
-    if (g_GamepadEventCount < 2)
-    {
-        g_GamepadEvents[g_GamepadEventCount].m_Index = index;
-        g_GamepadEvents[g_GamepadEventCount].m_Connected = connected;
-    }
-
-    ++g_GamepadEventCount;
-}
-
-// Supply the device list and metadata that discovery normally reads from the Activity.
-static void DiscoverGamepads(const int32_t* device_ids, int count)
-{
-    Nativegamepadfun previous = dmNativeWin.gamepadCallback;
-    dmNativeWin.gamepadCallback = RecordGamepadEvent;
-    g_GamepadEventCount = 0;
-    int32_t new_ids[NATIVE_JOYSTICK_LAST + 1];
-    int new_count = dmNativeAndroidPrepareJoystickConnections(device_ids, count, new_ids);
-    for (int i = 0; i < new_count; ++i)
-    {
-        dmNativeAndroidConnectJoystick(new_ids[i], "Test Gamepad", "", 0, 0, 0);
-    }
-
-    dmPlatform::AndroidFlushJoystickConnections();
-    dmNativeWin.gamepadCallback = previous;
-}
-
-// After a disconnect and reconnect while paused, the resume scan sees only the new ID.
-// Verify that HID receives a disconnect followed by a reconnect at index zero.
-TEST_F(AndroidJoystickTest, ReconnectWhilePaused)
-{
-    const int32_t device_ids[] = { 11 };
-    DiscoverGamepads(device_ids, 1);
-    ASSERT_EQ(2, g_GamepadEventCount);
-    ASSERT_EQ(0, g_GamepadEvents[0].m_Index);
-    ASSERT_EQ(0, g_GamepadEvents[0].m_Connected);
-    ASSERT_EQ(0, g_GamepadEvents[1].m_Index);
-    ASSERT_EQ(1, g_GamepadEvents[1].m_Connected);
-    ASSERT_EQ(11, dmNativeJoy[0].DeviceId);
-    ASSERT_EQ(NATIVE_ANDROID_GAMEPAD_DISCONNECTED, dmNativeJoy[1].State);
-}
-
-// Verify a single scan replaces a gamepad at capacity without moving the other players.
-TEST_F(AndroidJoystickTest, ReplaceAtCapacity)
-{
-    int32_t device_ids[NATIVE_JOYSTICK_LAST + 1];
-    for (int i = 0; i <= NATIVE_JOYSTICK_LAST; ++i)
-    {
-        device_ids[i] = 10 + i;
-    }
-
-    DiscoverGamepads(device_ids, NATIVE_JOYSTICK_LAST + 1);
-    device_ids[0] = 100;
-    DiscoverGamepads(device_ids, NATIVE_JOYSTICK_LAST + 1);
-    ASSERT_EQ(2, g_GamepadEventCount);
-    for (int i = 0; i <= NATIVE_JOYSTICK_LAST; ++i)
-    {
-        ASSERT_EQ(device_ids[i], dmNativeJoy[i].DeviceId);
-    }
-}
 
 // Verifies the measured Bluetooth DualSense GUID includes SDL's capability masks and byte order.
 TEST(AndroidJoystickGuid, DualSenseCapabilities)

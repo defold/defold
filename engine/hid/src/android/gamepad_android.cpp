@@ -87,6 +87,8 @@ namespace dmHID
 
     void SetAndroidGamepadMapping(HWindow window, uint32_t joystick_index, HGamepad gamepad, AndroidGamepadMapping* state, const char* mapping)
     {
+        // Keep the window joystick API in sync when a mapping is installed.
+        dmPlatform::SetAndroidJoystickLayoutLegacy(joystick_index, gamepad->m_LayoutLegacy);
         state->m_ButtonMask = 0;
         state->m_AxisMask = 0;
         if (gamepad->m_LayoutLegacy)
@@ -144,11 +146,39 @@ namespace dmHID
 
     void UpdateAndroidGamepad(HWindow window, uint32_t joystick_index, HGamepad gamepad, const AndroidGamepadMapping* mapping, uint8_t* buttons)
     {
-        dmPlatform::SetAndroidJoystickLayoutLegacy(joystick_index, gamepad->m_LayoutLegacy != 0);
         GamepadPacket& packet = gamepad->m_Packet;
-        gamepad->m_AxisCount = dmPlatform::GetJoystickAxes(window, joystick_index, packet.m_Axis, MAX_GAMEPAD_AXIS_COUNT);
-        gamepad->m_HatCount = dmPlatform::GetJoystickHats(window, joystick_index, packet.m_Hat, MAX_GAMEPAD_HAT_COUNT);
-        gamepad->m_ButtonCount = dmPlatform::GetJoystickButtons(window, joystick_index, buttons, MAX_GAMEPAD_BUTTON_COUNT);
+        dmPlatform::AndroidJoystickInput input = { packet.m_Axis, buttons, MAX_GAMEPAD_AXIS_COUNT, MAX_GAMEPAD_BUTTON_COUNT };
+        dmPlatform::AndroidJoystickResult result = dmPlatform::ReadAndroidJoystick(joystick_index, gamepad->m_LayoutLegacy, &input);
+        if (result != dmPlatform::ANDROID_JOYSTICK_INPUT)
+        {
+            gamepad->m_AxisCount = 0;
+            gamepad->m_HatCount = 0;
+            gamepad->m_ButtonCount = 0;
+            // While paused, HID can run many times before input reads the disconnect.
+            if (result != dmPlatform::ANDROID_JOYSTICK_DISCONNECT_PENDING || packet.m_GamepadDisconnected)
+            {
+                return;
+            }
+
+            // Held buttons and axes belong to the previous controller.
+            bool connect_pending = packet.m_GamepadConnected;
+            memset(&packet, 0, sizeof(packet));
+            if (!dmPlatform::HandleAndroidJoystickDisconnect(joystick_index, gamepad->m_Connected, connect_pending))
+            {
+                return;
+            }
+
+            // The replacement's connect callback may have selected a different layout.
+            if (dmPlatform::ReadAndroidJoystick(joystick_index, gamepad->m_LayoutLegacy, &input) != dmPlatform::ANDROID_JOYSTICK_INPUT)
+            {
+                return;
+            }
+        }
+
+        gamepad->m_AxisCount = input.m_AxisCount;
+        gamepad->m_ButtonCount = input.m_ButtonCount;
+        gamepad->m_HatCount = gamepad->m_LayoutLegacy ? 1 : 0;
+        packet.m_Hat[0] = input.m_Hat;
         if (!gamepad->m_LayoutLegacy && mapping->m_ButtonMask)
             MapAndroidGamepadPacket(gamepad, mapping, buttons);
     }

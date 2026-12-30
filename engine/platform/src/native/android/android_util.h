@@ -21,7 +21,10 @@
 #define CMD_INPUT_CHAR (0)
 #define CMD_INPUT_MARKED_TEXT (1)
 
+// Reserve one entry for device changes alongside Android's nonnegative APP_CMD_* values.
+#define APP_CMD_DISCOVER_JOYSTICKS (-1)
 #define MAX_APP_COMMANDS (16)
+#define MAX_QUEUED_COMMANDS (MAX_APP_COMMANDS + 1)
 #define APP_INPUT_EVENTS_SIZE_INCREASE_STEP (32)
 
 struct Command

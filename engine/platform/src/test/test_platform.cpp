@@ -288,7 +288,8 @@ TEST(AndroidPlatform, LinkPlatformWindowAndroidSymbols)
     ReferenceAndroidSymbol(&dmPlatform::GetSafeAreaAndroid);
     ReferenceAndroidSymbol(&dmPlatform::SetAndroidInputMethod);
     ReferenceAndroidSymbol(&dmPlatform::SetAndroidFullscreenParameters);
-    ReferenceAndroidSymbol(&dmPlatform::AndroidFlushJoystickConnections);
+    ReferenceAndroidSymbol(&dmPlatform::ReadAndroidJoystick);
+    ReferenceAndroidSymbol(&dmPlatform::HandleAndroidJoystickDisconnect);
     ReferenceAndroidSymbol(&dmPlatform::SetAndroidJoystickLayoutLegacy);
     ReferenceAndroidSymbol(&dmPlatform::InitializeAndroidJoystickAxes);
     SKIP();

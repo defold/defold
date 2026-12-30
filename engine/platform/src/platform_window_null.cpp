@@ -478,8 +478,20 @@ namespace dmPlatform
         (void) display_cutout;
     }
 
-    void AndroidFlushJoystickConnections()
+    AndroidJoystickResult ReadAndroidJoystick(uint32_t joystick_index, bool legacy, AndroidJoystickInput* input)
     {
+        (void) joystick_index;
+        (void) legacy;
+        (void) input;
+        return ANDROID_JOYSTICK_DISCONNECTED;
+    }
+
+    bool HandleAndroidJoystickDisconnect(uint32_t joystick_index, bool connected, bool connect_pending)
+    {
+        (void) joystick_index;
+        (void) connected;
+        (void) connect_pending;
+        return false;
     }
 
     void SetAndroidJoystickLayoutLegacy(uint32_t joystick_index, bool legacy)

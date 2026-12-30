@@ -53,7 +53,7 @@
 #include "android_window_backend.h"
 
 extern struct android_app* g_AndroidApp;
-extern int g_AppCommands[MAX_APP_COMMANDS];
+extern int g_AppCommands[MAX_QUEUED_COMMANDS];
 extern int g_NumAppCommands;
 extern struct InputEvent* g_AppInputEvents;
 extern int g_NumAppInputEvents;
@@ -65,11 +65,18 @@ int g_autoCloseKeyboard = 0;
 // TODO: Hack. PRESS AND RELEASE is sent the same frame. Similar hack on iOS for handling of special keys
 int g_SpecialKeyActive = -1;
 
-static int g_JoystickDiscoveryPending = 0;
-
+// Coalesce notifications until the engine thread drains this batch.
 static void RequestJoystickDiscovery(void)
 {
-    __atomic_store_n(&g_JoystickDiscoveryPending, 1, __ATOMIC_RELEASE);
+    spinlock_lock(&g_EventLock);
+    if (g_NumAppCommands == 0 || g_AppCommands[0] != APP_CMD_DISCOVER_JOYSTICKS)
+    {
+        memmove(g_AppCommands + 1, g_AppCommands, g_NumAppCommands * sizeof(int));
+        ++g_NumAppCommands;
+        g_AppCommands[0] = APP_CMD_DISCOVER_JOYSTICKS;
+    }
+
+    spinlock_unlock(&g_EventLock);
 }
 
 JNIEXPORT void JNICALL Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(JNIEnv* env, jclass cls)
@@ -255,7 +262,7 @@ void dmNativeAndroidEndFrame(void)
 
 void dmNativeAndroidFlushEvents()
 {
-    int app_commands[MAX_APP_COMMANDS];
+    int app_commands[MAX_QUEUED_COMMANDS];
     static struct InputEvent* flush_input_events = 0;
     static int flush_input_events_capacity = 0;
     struct InputEvent* input_events = 0;
@@ -319,6 +326,17 @@ void dmNativeAndroidFlushEvents()
 
         switch(cmd)
         {
+        case APP_CMD_DISCOVER_JOYSTICKS:
+        {
+            // The looper also drains commands before the engine has opened
+            // a window. Opening it will request a fresh scan.
+            if (dmNativeWin.opened && !dmNativeAndroidDiscoverJoysticks())
+            {
+                RequestJoystickDiscovery();
+            }
+
+            break;
+        }
         case APP_CMD_TERM_WINDOW:
             dmNativeAndroidPlatformOnTermWindow();
             computeIconifiedState();
@@ -398,12 +416,6 @@ void dmNativeOSPollEvents( void )
            dmNativeInputKey( NATIVE_KEY_ENTER, NATIVE_RELEASE );
            dmNativeInputKey( NATIVE_KEY_BACK, NATIVE_RELEASE );
        }
-    }
-
-    // Consume the request before scanning so UI notifications during discovery survive.
-    if (__atomic_exchange_n(&g_JoystickDiscoveryPending, 0, __ATOMIC_ACQUIRE) && !dmNativeAndroidDiscoverJoysticks())
-    {
-        RequestJoystickDiscovery();
     }
 
     dmNativeAndroidFlushEvents();
