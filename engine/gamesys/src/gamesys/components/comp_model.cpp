@@ -765,18 +765,24 @@ namespace dmGameSystem
         component->m_ReHash = 0;
     }
 
+    static void TrimGOBones(ModelComponent* component, uint32_t bone_count)
+    {
+        while (component->m_NodeInstances.Size() > bone_count)
+        {
+            dmGameObject::Delete(dmGameObject::GetCollection(component->m_Instance), component->m_NodeInstances.Back(), false);
+            component->m_NodeInstances.Pop();
+        }
+    }
+
     static bool CreateGOBones(ModelWorld* world, ModelComponent* component)
     {
-        if ((!component->m_Resource->m_Model->m_CreateGoBones) || (!component->m_Resource->m_RigScene->m_SkeletonRes))
-        {
-            return true;
-        }
-
         dmGameObject::HInstance instance = component->m_Instance;
         dmGameObject::HCollection collection = dmGameObject::GetCollection(instance);
 
-        const dmRigDDF::Skeleton* skeleton = component->m_Resource->m_RigScene->m_SkeletonRes->m_Skeleton;
-        uint32_t bone_count = skeleton->m_Bones.m_Count;
+        SkeletonResource* resource = component->m_Resource->m_RigScene->m_SkeletonRes;
+        const dmRigDDF::Skeleton* skeleton = resource && component->m_Resource->m_Model->m_CreateGoBones ? resource->m_Skeleton : 0;
+        uint32_t bone_count = skeleton ? skeleton->m_Bones.m_Count : 0;
+        TrimGOBones(component, bone_count);
 
         // When reloading, we want to preserve the existing instances.
         // We need to be able to dynamically add objects on reloading since we can mix mesh, skeleton, animations. We could possibly delete all and recreate all,
@@ -1373,6 +1379,8 @@ namespace dmGameSystem
             }
             return dmGameObject::CREATE_RESULT_UNKNOWN_ERROR;
         }
+
+        dmRig::SetEnabled(component->m_RigInstance, component->m_Enabled);
         return dmGameObject::CREATE_RESULT_OK;
     }
 
@@ -1448,9 +1456,8 @@ namespace dmGameSystem
     {
         ModelComponent* component = world->m_Components.Get(index);
         ClearAnimationCallbacks(component);
-        dmGameObject::DeleteBones(component->m_Instance);
-        // If we're going to use memset, then we should explicitly clear pose and instance arrays.
-        component->m_NodeInstances.SetCapacity(0);
+
+        TrimGOBones(component, 0);
 
         for (uint32_t i = 0; i < component->m_MeshAttributeRenderDatas.Size(); ++i)
         {
@@ -2981,9 +2988,7 @@ namespace dmGameSystem
             component->m_RigInstance = 0;
         }
 
-        // Delete old bones, recreate with new data.
-        // Make sure that bone GOs are created before we start the default animation.
-        dmGameObject::DeleteBones(component->m_Instance);
+        // CreateGOBones reuses live instances. A deferred deletion would invalidate them next frame.
         if (!CreateGOBones(world, component))
         {
             dmLogError("Failed to create game objects for bones in model. Consider increasing collection max instances (collection.max_instances).");
@@ -3295,8 +3300,15 @@ namespace dmGameSystem
                     OnResourceReloaded(world, component, i);
                     continue;
                 }
-                RigSceneResource *rig_scene_res = component->m_Resource->m_RigScene;
-                if((rig_scene_res) && (rig_scene_res->m_AnimationSetRes == dmResource::GetResource(params->m_Resource)))
+
+                RigSceneResource* scene = component->m_Resource->m_RigScene;
+                if (scene && scene->m_SkeletonRes == resource)
+                {
+                    // Recreate replaces the DDF inside the retained skeleton resource.
+                    dmRig::CopyBindPose(*scene->m_SkeletonRes->m_Skeleton, scene->m_BindPose);
+                    OnResourceReloaded(world, component, i);
+                }
+                else if (scene && scene->m_AnimationSetRes == resource)
                 {
                     // Model resource reload because animset used in rig was reloaded
                     OnResourceReloaded(world, component, i);

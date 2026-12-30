@@ -2675,6 +2675,42 @@ TEST_F(ModelTest, AnimationLayerContextRestart)
                           "model.destroy_animation_layer(current)\n"));
 }
 
+static void ReplaceFoxSkeleton(dmResource::HFactory factory, dmGameSystem::RigSceneResource* scene)
+{
+    dmRigDDF::Skeleton* skeleton = scene->m_SkeletonRes->m_Skeleton;
+    dmRigDDF::Bone original = skeleton->m_Bones[0];
+    skeleton->m_Bones[0].m_Length = 123.0f;
+    skeleton->m_Bones[0].m_InverseBindPose.SetTranslation(Vector3(7, 0, 0));
+    dmArray<uint8_t> bytes;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(skeleton, dmRigDDF::Skeleton::m_DDFDescriptor, bytes));
+    skeleton->m_Bones[0] = original;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(factory, dmHashString64("/model/fox.skeletonc"), bytes.Begin(), bytes.Size()));
+}
+
+// Recreating the skeleton must refresh the bind pose and keep existing bone objects alive after deferred deletes.
+TEST_F(ModelTest, ReloadModelSkeleton)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance owner = Spawn(m_Factory, m_Collection, "/model/benchmark_animated.goc", dmHashString64("/fox"));
+    ASSERT_NE((dmGameObject::HInstance)0, owner);
+    uint32_t type;
+    dmGameObject::HComponent component;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(owner, dmHashString64("model"), &type, &component, 0));
+    dmGameSystem::HModelComponent model = (dmGameSystem::HModelComponent)component;
+    dmGameSystem::RigSceneResource* scene = dmGameSystem::CompModelGetModelResource(model)->m_RigScene;
+    dmGameObject::HInstance root = dmGameSystem::CompModelGetNodeInstance(model, 0);
+    ASSERT_NE((dmGameObject::HInstance)0, root);
+    ReplaceFoxSkeleton(m_Factory, scene);
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(7.0f, scene->m_BindPose[0].m_ModelToLocal.getTranslation().getX());
+    ASSERT_EQ(root, dmGameSystem::CompModelGetNodeInstance(model, 0));
+    ASSERT_TRUE(dmGameObject::IsBone(root));
+    dmGameObject::Delete(m_Collection, owner, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 // Verifies resource reload releases active layer and base callbacks before recreating the rig.
 TEST_F(ModelTest, AnimationLayersReload)
 {
