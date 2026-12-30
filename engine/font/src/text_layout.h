@@ -20,6 +20,7 @@
 #include "text_curve.hpp"
 
 #include <dmsdk/dlib/array.h>
+#include <dmsdk/dlib/atomic.h>
 #include <dmsdk/font/text_layout.h>
 
 typedef void (*FTextLayoutDestroy)(HTextLayout layout);
@@ -227,7 +228,8 @@ struct TextGradientBounds
 struct TextLayout
 {
     FTextLayoutDestroy m_Destroy;
-    uint32_t           m_RefCount;
+    HTextLayout        m_DrawLayout;
+    int32_atomic_t     m_RefCount;
 
     // TODO: Make these C arrays?
     dmArray<TextGlyph>                 m_Glyphs;
@@ -265,6 +267,7 @@ struct TextLayout
     uint16_t                           m_NumValidGlyphs; // TODO: Remove non renderable glyphs
     bool                               m_UseRichText;
     bool                               m_HasAnimatedEffects;
+    uint8_t                            m_IsDrawLayout : 1;
 
     // Used for creating a cell in the glyph image cache texture
     float m_MaxGlyphWidth;
@@ -346,6 +349,13 @@ void TextLayoutInitializeObjectStyles(HTextLayout layout);
 
 // Reapplies named object styles after overrides or font style definitions change.
 bool TextLayoutRefreshObjectStyles(HTextLayout layout);
+
+/**
+ * Capture the resolved text for drawing. The renderer can keep using it while
+ * the game updates the original layout. Release the result with TextLayoutRelease.
+ * The caller keeps the font collection alive.
+ */
+HTextLayout TextLayoutAcquireDrawLayout(HTextLayout layout);
 
 struct TextGlyphFaceColors
 {

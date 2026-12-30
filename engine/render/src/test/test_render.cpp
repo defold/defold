@@ -38,6 +38,7 @@
 #include <graphics/test_graphics_util.h>
 
 #include "render/render.h"
+#include "render/render_frame.h"
 #include "render/render_private.h"
 #include "render/debug_renderer.h"
 #include "render/font/fontmap.h"
@@ -4425,6 +4426,159 @@ TEST(Render, TextAlignmentOffsets)
     ASSERT_EQ(box_height - layout_height, OffsetLayoutY(dmRender::TEXT_VALIGN_TOP, box_height, layout_height));
     ASSERT_EQ((box_height - layout_height) * 0.5f, OffsetLayoutY(dmRender::TEXT_VALIGN_MIDDLE, box_height, layout_height));
     ASSERT_EQ(0.0f, OffsetLayoutY(dmRender::TEXT_VALIGN_BOTTOM, box_height, layout_height));
+}
+
+// Script messages arrive before captured labels and GUI text. Only RenderListEnd
+// should flush them, in message order and after the component entries.
+TEST_F(dmRenderTest, ScriptTextFollowsCapturedComponents)
+{
+    dmRender::RenderFrameLimits limits = {};
+    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits, true);
+    dmRender::BeginRenderFrame(frame, 1);
+    ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderFrameInfo(frame, dmRender::GetRenderFrameInfo(m_Context)));
+    ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::SealRenderFrame(frame));
+
+    dmRender::TextContext& text = m_Context->m_TextContext;
+    text.m_TextEntries.SetCapacity(5);
+    dmRender::RenderListBegin(m_Context);
+    dmRender::DrawTextParams draw;
+    draw.m_Text = "Legacy";
+    dmRender::DrawText(m_Context, m_SystemFontMap, 0, 0, draw);
+    dmRender::FlushTexts(m_Context, dmRender::RENDER_ORDER_WORLD, false);
+
+    draw.m_Text = "Script";
+    dmRender::DrawText(m_Context, m_SystemFontMap, 0, 0, draw);
+    draw.m_Text = "Debug";
+    dmRender::DrawText(m_Context, m_SystemFontMap, 0, 0, draw);
+    dmRender::BeginRenderFrameConsumption(m_Context, *dmRender::GetRenderFrameView(frame), dmRender::RENDER_FRAME_PREPARATION_LEGACY);
+
+    draw.m_Text = "Label";
+    dmRender::DrawText(m_Context, m_SystemFontMap, 0, 0, draw);
+    dmRender::FlushTexts(m_Context, dmRender::RENDER_ORDER_WORLD, false);
+    ASSERT_EQ(2u, text.m_ActiveRenderItemCount);
+    draw.m_Text = "GUI";
+    dmRender::DrawText(m_Context, m_SystemFontMap, 0, 0, draw);
+    dmRender::FlushTexts(m_Context, dmRender::RENDER_ORDER_AFTER_WORLD, false);
+    ASSERT_EQ(3u, text.m_ActiveRenderItemCount);
+
+    dmRender::RenderListEnd(m_Context);
+    const char* expected[] = { "Legacy", "Label", "GUI", "Script", "Debug" };
+    ASSERT_EQ(DM_ARRAY_SIZE(expected), text.m_ActiveRenderItemCount);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(expected); ++i)
+    {
+        const dmRender::RenderListEntry& entry = m_Context->m_RenderList[(uint32_t)text.m_RenderItems[i]];
+        ASSERT_EQ(i < 2 ? dmRender::RENDER_ORDER_WORLD : dmRender::RENDER_ORDER_AFTER_WORLD, entry.m_MajorOrder);
+        ASSERT_EQ(0, strcmp(expected[i], &text.m_TextBuffer[text.m_TextEntries[entry.m_UserData].m_StringOffset]));
+    }
+
+    dmRender::EndRenderFrameConsumption(m_Context, dmRender::RENDER_FRAME_PREPARATION_LEGACY);
+    dmRender::DeleteRenderFrame(frame);
+}
+
+// At the entry limit, the last debug message should be dropped before a
+// component draw. Its layout reference must be released exactly once.
+TEST_F(dmRenderTest, CapturedTextHasPriorityAtEntryLimit)
+{
+    dmRender::TextContext& text = m_Context->m_TextContext;
+    text.m_TextEntries.SetCapacity(3);
+    dmRender::DrawTextParams draw;
+    draw.m_Text = "Script";
+    dmRender::DrawText(m_Context, m_SystemFontMap, 0, 0, draw);
+    draw.m_Text = "Debug";
+    dmRender::DrawText(m_Context, m_SystemFontMap, 0, 0, draw);
+
+    TextLayoutSettings settings = {};
+    settings.m_Leading = 1.0f;
+    HTextLayout layout = CreateTextLayout(m_SystemFontMap, "Last", settings);
+    ASSERT_NE((HTextLayout)0, layout);
+    draw.m_Text = 0;
+    draw.m_TextLayout = layout;
+    dmRender::DrawText(m_Context, m_SystemFontMap, 0, 0, draw);
+    ASSERT_EQ(2u, layout->m_RefCount);
+
+    dmRender::DeferUnflushedTexts(text);
+    draw.m_TextLayout = 0;
+    draw.m_Text = "Label";
+    dmRender::DrawText(m_Context, m_SystemFontMap, 0, 0, draw);
+    dmRender::RestoreDeferredTexts(text);
+    EXPECT_EQ(1u, layout->m_RefCount);
+    TextLayoutRelease(layout);
+
+    const char* expected[] = { "Label", "Script", "Debug" };
+    ASSERT_EQ(DM_ARRAY_SIZE(expected), text.m_TextEntries.Size());
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(expected); ++i)
+    {
+        ASSERT_EQ(0, strcmp(expected[i], &text.m_TextBuffer[text.m_TextEntries[i].m_StringOffset]));
+    }
+}
+
+static FontResult TestGlyphCacheMiss(void*, dmRender::HFontMap, HFont, uint32_t, FontGlyph**)
+{
+    return FONT_RESULT_ERROR;
+}
+
+// A glyph job completing between two draws must not change the atlas layout
+// used by the first draw. Both draws keep the original entries until flush.
+TEST_F(dmRenderTest, CapturedTextDefersGlyphGrowth)
+{
+    m_SystemFontMap->m_OnGlyphCacheMiss = TestGlyphCacheMiss;
+    dmRender::RenderFrameLimits limits = {};
+    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits, true);
+    dmRender::BeginRenderFrame(frame, 1);
+    dmRender::DrawTextParams draw;
+    draw.m_Text = "A";
+    ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::CaptureDrawTextParams(frame, m_SystemFontMap, draw, &draw));
+    ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::SealRenderFrame(frame));
+
+    dmRender::DrawText(m_Context, m_SystemFontMap, 0, 0, draw);
+    uint32_t index = FontGetGlyphIndex(m_Font, 'A');
+    uint64_t key = dmRender::MakeGlyphIndexKey(m_Font, index);
+    ASSERT_NE((FontGlyph**)0, m_SystemFontMap->m_Glyphs.Get(key));
+    FontGlyph* first = *m_SystemFontMap->m_Glyphs.Get(key);
+    FontGlyph* replacement = new FontGlyph();
+    replacement->m_GlyphIndex = index;
+    replacement->m_Bitmap.m_Width = 16;
+    replacement->m_Bitmap.m_Height = 8;
+    dmRender::AddGlyphByIndex(m_SystemFontMap, m_Font, index, replacement);
+
+    dmRender::DrawText(m_Context, m_SystemFontMap, 0, 0, draw);
+    ASSERT_EQ(first, *m_SystemFontMap->m_Glyphs.Get(key));
+    ASSERT_EQ(8u, m_SystemFontMap->m_CacheCellWidth);
+    dmRender::FlushTextGlyphs(m_Context);
+    ASSERT_EQ(replacement, *m_SystemFontMap->m_Glyphs.Get(key));
+    ASSERT_EQ(16u, m_SystemFontMap->m_CacheCellWidth);
+    dmRender::ClearTextEntries(m_Context);
+    dmRender::DeleteRenderFrame(frame);
+}
+
+// The game can change its text and delete the constant immediately after capture.
+TEST_F(dmRenderTest, CaptureDrawTextOwnsStringsAndConstants)
+{
+    dmRender::RenderFrameLimits limits = {};
+    dmRender::HRenderFrameStorage frame = dmRender::NewRenderFrame(limits, true);
+    dmRender::BeginRenderFrame(frame, 1);
+    char text[] = "Hello";
+    dmRender::DrawTextParams params;
+    params.m_Text = text;
+    dmRender::HConstant constant = dmRender::NewConstant(dmHashString64("color"));
+    Vector4 values[] = { Vector4(1), Vector4(2) };
+    dmRender::SetConstantValues(constant, values, DM_ARRAY_SIZE(values));
+    params.m_NumRenderConstants = 1;
+    params.m_RenderConstants[0] = constant;
+
+    ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::CaptureDrawTextParams(frame, m_SystemFontMap, params, &params));
+    ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::SealRenderFrame(frame));
+    text[0] = 'X';
+    dmRender::DeleteConstant(constant);
+
+    ASSERT_EQ(0, strcmp("Hello", params.m_Text));
+    ASSERT_EQ(dmHashString64("color"), dmRender::GetConstantName(params.m_RenderConstants[0]));
+    uint32_t count;
+    Vector4* captured = dmRender::GetConstantValues(params.m_RenderConstants[0], &count);
+    ASSERT_EQ(2u, count);
+    ASSERT_VEC4(values[0], captured[0]);
+    ASSERT_VEC4(values[1], captured[1]);
+    dmRender::DeleteRenderFrame(frame);
 }
 
 TEST_F(dmRenderTest, GetTextMetrics)

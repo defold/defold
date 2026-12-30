@@ -461,7 +461,7 @@ struct DrawCountParams
     uint64_t m_ExpectedDrawCount;
 };
 
-class DrawCountTest : public GamesysTest<DrawCountParams>
+class DrawCountTest : public InlineRenderTest<GamesysTest<DrawCountParams> >
 {
 public:
     ~DrawCountTest() override = default;
@@ -479,7 +479,7 @@ struct BoxRenderParams
     int m_ExpectedIndices[MAX_INDICES_IN_9_SLICED_QUAD];
 };
 
-class BoxRenderTest : public GamesysTest<BoxRenderParams>
+class BoxRenderTest : public InlineRenderTest<GamesysTest<BoxRenderParams> >
 {
 public:
     ~BoxRenderTest() override = default;
@@ -547,7 +547,7 @@ public:
     ~FontTest() override = default;
 };
 
-class GuiTest : public ScriptBaseTest
+class GuiTest : public InlineRenderTest<ScriptBaseTest>
 {
 public:
     GuiTest() { SetContentFolder("gui"); }

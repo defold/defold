@@ -13,9 +13,11 @@
 // specific language governing permissions and limitations under the License.
 
 #include "comp_private.h"
+#include "../component_render.h"
 #include "resources/res_textureset.h"
 #include <dlib/log.h>
 #include <dmsdk/dlib/vmath.h>
+#include <dmsdk/gamesys/resources/res_font.h>
 #include <render/render.h>
 #include <dmsdk/resource/resource.h>
 
@@ -23,6 +25,35 @@ namespace dmGameSystem
 {
 
 using namespace dmVMath;
+
+dmRender::RenderFrameResult RetainComponentRenderFont(const ComponentRenderCaptureParams& params, FontResource* font)
+{
+    dmRender::RenderFrameResult result = RetainComponentRenderResource(params, font);
+    if (result != dmRender::RENDER_FRAME_OK)
+    {
+        return result;
+    }
+
+    // The font resource owns the default font at index zero. Scripts can
+    // remove any of the other fonts while the renderer still needs them.
+    HFontCollection collection = ResFontGetFontCollection(font);
+    uint32_t count = FontCollectionGetFontCount(collection);
+    for (uint32_t i = 1; i < count; ++i)
+    {
+        HFont fallback = FontCollectionGetFont(collection, i);
+        TTFResource* ttf = ResFontGetTTFResourceFromFont(font, fallback);
+        if (ttf)
+        {
+            result = RetainComponentRenderResource(params, ttf);
+            if (result != dmRender::RENDER_FRAME_OK)
+            {
+                return result;
+            }
+        }
+    }
+
+    return dmRender::RENDER_FRAME_OK;
+}
 
 dmGameObject::PropertyResult GetProperty(dmGameObject::PropertyDesc& out_value, dmhash_t get_property, const Vector3& ref_value, const PropVector3& property)
 {

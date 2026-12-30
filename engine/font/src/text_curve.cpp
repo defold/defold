@@ -14,6 +14,7 @@
 
 #include "text_curve.hpp"
 #include <dlib/array.h>
+#include <dmsdk/dlib/atomic.h>
 #include <dlib/math.h>
 #include <float.h>
 #include <math.h>
@@ -38,7 +39,7 @@ struct FontTextCurve
     dmArray<uint32_t>    m_DistanceIndex;
     double               m_DistanceToIndex;
     float                m_MaxScale;
-    uint32_t             m_References;
+    int32_atomic_t       m_References;
     bool                 m_Closed;
 };
 
@@ -262,13 +263,13 @@ void FontTextCurveRetain(HFontTextCurve curve)
 {
     if (curve)
     {
-        ++curve->m_References;
+        dmAtomicIncrement32(&curve->m_References);
     }
 }
 
 void FontTextCurveRelease(HFontTextCurve curve)
 {
-    if (curve && --curve->m_References == 0)
+    if (curve && dmAtomicDecrement32(&curve->m_References) == 1)
     {
         delete curve;
     }

@@ -124,6 +124,62 @@ class FontTest : public jc_test_base_class
     }
 };
 
+// An accepted draw keeps the resolved style and animation time even after
+// the game updates the live layout and then releases it.
+TEST_F(FontTest, DrawLayoutKeepsCapturedStyleAndAnimation)
+{
+    const dmhash_t name = dmHashString64("default");
+    TextRenderStyle style = {};
+    style.m_Flags = TEXT_RENDER_STYLE_OUTLINE_WIDTH;
+    style.m_OutlineWidth = 2.0f;
+    FontCollectionSetNamedStyle(m_FontCollection, name, style, 0, 0);
+
+    TextLayoutSettings settings = {};
+    settings.m_Size = 32.0f;
+    settings.m_Leading = 1.0f;
+    settings.m_UseBaseStyle = 1;
+    settings.m_BaseStyle = name;
+    const char text[] = "<wave amplitude=2>A</wave>";
+    HMarkup markup = 0;
+    ASSERT_EQ(MARKUP_RESULT_OK, MarkupCreate(text, sizeof(text) - 1, &markup, 0));
+    HTextLayout layout = 0;
+    ASSERT_EQ(TEXT_RESULT_OK, TextLayoutCreateMarkup(m_FontCollection, markup, &settings, &layout));
+    MarkupDestroy(markup);
+
+    HTextLayout first = TextLayoutAcquireDrawLayout(layout);
+    HTextLayout same = TextLayoutAcquireDrawLayout(layout);
+    ASSERT_EQ(first, same);
+    TextLayoutRelease(same);
+
+    TextLayoutUpdate(layout, 0.25f);
+    HTextLayout second = TextLayoutAcquireDrawLayout(layout);
+    ASSERT_NE(first, second);
+    ASSERT_EQ(0.0, first->m_ElapsedTime);
+    ASSERT_EQ(0.25, second->m_ElapsedTime);
+
+    style.m_OutlineWidth = 3.0f;
+    FontCollectionSetNamedStyle(m_FontCollection, name, style, 0, 0);
+    HTextLayout third = TextLayoutAcquireDrawLayout(layout);
+    TextLayoutRelease(third);
+    TextLayoutUpdate(layout, 0.25f);
+    ASSERT_EQ(third, layout->m_DrawLayout);
+    third = TextLayoutAcquireDrawLayout(layout);
+    ASSERT_EQ(0.5, third->m_ElapsedTime);
+    TextLayoutRelease(layout);
+
+    const float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    TextGlyphRenderData data;
+    ASSERT_FALSE(TextLayoutRefreshObjectStyles(second));
+    TextLayoutGetGlyphRenderData(second, TextLayoutGetGlyphs(second)[0], color, &data, true);
+    ASSERT_EQ(2.0f, data.m_OutlineWidth);
+    TextLayoutGetGlyphRenderData(third, TextLayoutGetGlyphs(third)[0], color, &data, true);
+    ASSERT_EQ(3.0f, data.m_OutlineWidth);
+
+    TextLayoutRelease(first);
+    TextLayoutRelease(second);
+    TextLayoutRelease(third);
+}
+
 TEST_F(FontTest, BaseStylePreservesInlineOverridesAndRefreshes)
 {
     TextRenderStyle base = {};

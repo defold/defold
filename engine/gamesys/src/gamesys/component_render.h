@@ -23,6 +23,7 @@
 namespace dmGameSystem
 {
     struct ComponentRenderContext;
+    struct FontResource;
 
     /**
      * Identifies the input tables for one component-world capture. Copy this structure
@@ -159,6 +160,13 @@ namespace dmGameSystem
     void ReserveComponentRenderDispatch(const ComponentRenderCaptureParams& params);
 
     /**
+     * Labels and GUI nodes share one font dispatch. Reserve its inline position
+     * at the first text capture, including text from nested collections.
+     * @return Reserved slot for FlushTexts, or RENDERLIST_INVALID_DISPATCH when the renderer builds the list
+     */
+    dmRender::HRenderListDispatch ReserveComponentTextDispatch(const ComponentRenderCaptureParams& params);
+
+    /**
      * Keep a resource alive until the frame is cancelled or retired. Components
      * sharing a resource in the same capture only take one reference between them.
      * @param params Current capture, including the collection that owns the resource
@@ -166,6 +174,12 @@ namespace dmGameSystem
      * @return Frame result, or an error that cancels the capture
      */
     dmRender::RenderFrameResult RetainComponentRenderResource(const ComponentRenderCaptureParams& params, void* resource);
+
+    /**
+     * Keep the font and its current fallback fonts alive until the frame is released.
+     * A captured layout can still use glyphs from a fallback removed after capture.
+     */
+    dmRender::RenderFrameResult RetainComponentRenderFont(const ComponentRenderCaptureParams& params, FontResource* font);
 
     /**
      * Keep a loaded resource alive for captured component inputs. Call on the game owner;

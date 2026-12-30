@@ -532,6 +532,7 @@ namespace dmRender
 
     bool GetFontMapMonospaced(dmRender::HFontMap font_map)
     {
+        DM_MUTEX_SCOPED_LOCK(font_map->m_Mutex);
         return font_map->m_IsMonospaced;
     }
 
@@ -726,23 +727,15 @@ namespace dmRender
         return GetOrCreateGlyphByIndex(font_map, font, glyph_index, glyph);
     }
 
-    void AddGlyphByIndex(dmRender::HFontMap font_map, HFont font, uint32_t glyph_index, FontGlyph* glyph)
+    static void InstallGlyph(HFontMap font_map, uint64_t key, FontGlyph* glyph)
     {
-        DM_MUTEX_SCOPED_LOCK(font_map->m_Mutex);
-
-        uint64_t key = MakeGlyphIndexKey(font, glyph_index);
         FontGlyph** pglyph = font_map->m_Glyphs.Get(key);
         if (pglyph)
         {
-            FontFreeGlyph(font, *pglyph);
-            delete *pglyph;
+            DeleteMapGlyph(*pglyph);
         }
 
-        if (font_map->m_Glyphs.Full())
-            font_map->m_Glyphs.OffsetCapacity(16);
-
-        font_map->m_Glyphs.Put(key, glyph);
-
+        AddGlyph(font_map, key, glyph);
 
         uint16_t prev_width, prev_height;
         int32_t prev_ascent;
@@ -762,7 +755,7 @@ namespace dmRender
         cell_height = dmMath::Max(cell_height, (int64_t)max_ascent - ascent + bitmap_height);
         if (cell_height > UINT16_MAX)
         {
-            dmLogWarning("Font cache cell height exceeds the supported maximum for glyph %u.", glyph_index);
+            dmLogWarning("Font cache cell height exceeds the supported maximum for glyph %u.", glyph->m_GlyphIndex);
             return;
         }
         bool dirty = cell_width != prev_width ||
@@ -777,8 +770,45 @@ namespace dmRender
         }
     }
 
+    void AddGlyphByIndex(HFontMap font_map, HFont font, uint32_t glyph_index, FontGlyph* glyph)
+    {
+        DM_MUTEX_SCOPED_LOCK(font_map->m_Mutex);
+        uint64_t key = MakeGlyphIndexKey(font, glyph_index);
+        if (font_map->m_DeferGlyphs)
+        {
+            // A larger glyph can reset the whole atlas. Keep the current cells
+            // and texture coordinates valid through the last draw of the frame.
+            if (font_map->m_PendingGlyphs.Full())
+            {
+                font_map->m_PendingGlyphs.OffsetCapacity(16);
+            }
+
+            PendingFontGlyph pending;
+            pending.m_Key = key;
+            pending.m_Glyph = glyph;
+            font_map->m_PendingGlyphs.Push(pending);
+            return;
+        }
+
+        InstallGlyph(font_map, key, glyph);
+    }
+
+    void FlushPendingGlyphs(HFontMap font_map)
+    {
+        DM_MUTEX_SCOPED_LOCK(font_map->m_Mutex);
+        for (uint32_t i = 0; i < font_map->m_PendingGlyphs.Size(); ++i)
+        {
+            const PendingFontGlyph& pending = font_map->m_PendingGlyphs[i];
+            InstallGlyph(font_map, pending.m_Key, pending.m_Glyph);
+        }
+
+        font_map->m_PendingGlyphs.SetSize(0);
+        font_map->m_DeferGlyphs = 0;
+    }
+
     void RemoveGlyphByIndex(dmRender::HFontMap font_map, HFont font, uint32_t glyph_index)
     {
+        DM_MUTEX_SCOPED_LOCK(font_map->m_Mutex);
         uint64_t key = MakeGlyphIndexKey(font, glyph_index);
         FontGlyph** pglyph = font_map->m_Glyphs.Get(key);
         if (pglyph)
@@ -1257,6 +1287,7 @@ namespace dmRender
 
     bool IsInCache(HFontMap font_map, uint64_t glyph_key)
     {
+        DM_MUTEX_SCOPED_LOCK(font_map->m_Mutex);
         CacheGlyph** glyphp = font_map->m_GlyphCache.Get(glyph_key);
         return glyphp != 0;
     }
@@ -1427,6 +1458,7 @@ namespace dmRender
 
     uint32_t GetFontMapResourceSize(HFontMap font_map)
     {
+        DM_MUTEX_SCOPED_LOCK(font_map->m_Mutex);
         uint32_t size = sizeof(FontMap);
         // The cache size
         size += font_map->m_CacheCellCount*( (sizeof(CacheGlyph) * sizeof(uint32_t)) );

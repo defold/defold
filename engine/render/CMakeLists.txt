@@ -38,7 +38,9 @@ set(RENDER_PUBLIC_HEADERS
   "${RENDER_SRC_DIR}/render/render_execution.h"
   "${RENDER_SRC_DIR}/render/render_graphics_service.h"
   "${RENDER_SRC_DIR}/render/render_graphics_resource.h"
+  "${RENDER_SRC_DIR}/render/render_command.h"
   "${RENDER_SRC_DIR}/render/render_frame.h"
+  "${RENDER_SRC_DIR}/render/render_frame_storage.h"
   "${RENDER_SRC_DIR}/render/render_frame_queue.h"
   "${RENDER_SRC_DIR}/render/font/fontmap.h"
   "${RENDER_SRC_DIR}/render/font/font_renderer.h")
@@ -158,7 +160,9 @@ install(FILES
   "${RENDER_SRC_DIR}/render/render_execution.h"
   "${RENDER_SRC_DIR}/render/render_graphics_service.h"
   "${RENDER_SRC_DIR}/render/render_graphics_resource.h"
+  "${RENDER_SRC_DIR}/render/render_command.h"
   "${RENDER_SRC_DIR}/render/render_frame.h"
+  "${RENDER_SRC_DIR}/render/render_frame_storage.h"
   "${RENDER_SRC_DIR}/render/render_frame_queue.h"
   ${RENDER_PROTO_HEADERS}
   DESTINATION include/render)

@@ -19,6 +19,7 @@
 #include "render_command.h"
 #include "render_frame.h"
 #include "render_private.h"
+#include "font/font_renderer_private.h"
 
 namespace dmRender
 {
@@ -84,6 +85,10 @@ namespace dmRender
 
     void BeginRenderFrameConsumption(HRenderContext context, const RenderFrameView& frame, RenderFramePreparation preparation)
     {
+        // Render-script messages may have queued debug text before component
+        // consumption. Keep it after the world, even when labels flush first.
+        DeferUnflushedTexts(context->m_TextContext);
+
         for (uint32_t i = 0; i < frame.m_Usage.m_TableCount; ++i)
         {
             if (frame.m_Tables[i].m_Type == RENDER_FRAME_INFO_TABLE_TYPE)
@@ -114,6 +119,12 @@ namespace dmRender
 
     void EndRenderFrameConsumption(HRenderContext context, RenderFramePreparation preparation)
     {
+        // A caller can end consumption without completing the render list.
+        RestoreDeferredTexts(context->m_TextContext);
+
+        // Captured fonts are still retained here, including on the inline path.
+        FlushTextGlyphs(context);
+
         // Legacy inline cleanup stays with the caller, after PostUpdate. Only
         // consumer-prepared frames release their per-frame render data here.
         if (preparation == RENDER_FRAME_PREPARATION_CONSUMER)

@@ -2367,7 +2367,13 @@ namespace dmGui
                 ++total_nodes;
                 if (node->m_Node.m_TextLayout.m_Handle)
                 {
-                    TextLayoutUpdate(node->m_Node.m_TextLayout.m_Handle, dt);
+                    // A font reload can replace the collection borrowed by the
+                    // previous layout before the next scene capture.
+                    PrepareNodeTextLayout(scene, GetNodeHandle(node));
+                    if (node->m_Node.m_TextLayout.m_Handle)
+                    {
+                        TextLayoutUpdate(node->m_Node.m_TextLayout.m_Handle, dt);
+                    }
                 }
                 if (node->m_Node.m_CustomType != 0)
                 {

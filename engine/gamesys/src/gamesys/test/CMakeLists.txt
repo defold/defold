@@ -293,7 +293,7 @@ set(TEST_GS_SOURCES
 )
 set_source_files_properties(${TEST_GS_SOURCES} PROPERTIES OBJECT_DEPENDS "${_EMBED_HEADERS}")
 
-set(_TEST1_SYMBOLS ${_COMMON_EXPORTED};ScriptModelExt)
+set(_TEST1_SYMBOLS ${_COMMON_EXPORTED};ScriptModelExt;TestGuiTriangle)
 set(_TEST1_EXPORTED_CPP "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_test_gamesys.cpp")
 defold_create_exported_symbols_file("${_TEST1_EXPORTED_CPP}" "${_TEST1_SYMBOLS}")
 

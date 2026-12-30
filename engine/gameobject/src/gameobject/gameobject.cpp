@@ -1176,6 +1176,12 @@ namespace dmGameObject
         return RESULT_OK;
     }
 
+    void* GetComponentWorldContext(HRegister regist, FComponentWorldRender render)
+    {
+        const ComponentWorldCallbacks& callbacks = regist->m_ComponentWorldCallbacks;
+        return callbacks.m_Render == render ? callbacks.m_Context : 0;
+    }
+
     void ClearComponentWorldCallbacks(HRegister regist)
     {
         memset(&regist->m_ComponentWorldCallbacks, 0, sizeof(regist->m_ComponentWorldCallbacks));

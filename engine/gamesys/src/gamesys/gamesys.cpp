@@ -333,13 +333,15 @@ namespace dmGameSystem
 
         // prio: 1200  comp_tilegrid.cpp
 
+        ComponentRenderType label_render_type;
+        GetLabelRenderType(*label_context, &label_render_type);
         REGISTER_COMPONENT_TYPE("labelc", 1400, label_context,
                 CompLabelNewWorld, CompLabelDeleteWorld,
                 CompLabelCreate, CompLabelDestroy, 0, 0, CompLabelAddToUpdate, CompLabelGetComponent,
-                CompLabelUpdate, CompLabelLateUpdate, 0, CompLabelRender, 0, CompLabelOnMessage, CompLabelOnInput,
+                CompLabelUpdate, CompLabelLateUpdate, 0, 0, 0, CompLabelOnMessage, CompLabelOnInput,
                 CompLabelOnReload, CompLabelGetProperty, CompLabelSetProperty,
                 0, CompLabelIterProperties,
-                1, 0);
+                1, &label_render_type);
 
         #undef REGISTER_COMPONENT_TYPE
 

@@ -14,8 +14,6 @@
 
 #include "test_gamesys_private.h"
 #include <input/input.h>
-#include <dlib/thread.h>
-#include "gamesys/gamesys_context_private.h"
 extern "C" {
 #include <lua/lualib.h>
 }
@@ -619,41 +617,9 @@ TEST_F(SpriteTest, InlineSpriteDispatchLifetime)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
-// Run real sprite assets through the same capture and submission calls as the engine.
-class CapturedSpriteTest : public SpriteTest
+class CapturedSpriteTest : public CapturedComponentTest<SpriteTest>
 {
     protected:
-    void SetUpGameSystem(const dmGameSystem::ContextParams& params) override
-    {
-        m_GameSystem = dmGameSystem::NewContext(params, dmRender::RENDER_FRAME_PREPARATION_CONSUMER);
-        ASSERT_NE((dmGameSystem::HContext)0, m_GameSystem);
-    }
-
-    bool Capture()
-    {
-        if (!dmGameSystem::BeginFrame(m_GameSystem) || !dmGameObject::Update(m_Collection, &m_UpdateContext))
-        {
-            return false;
-        }
-
-        dmGameSystem::BeginRender(m_GameSystem, 0.0f, m_UpdateContext.m_DT, false);
-        return dmGameSystem::Render(m_GameSystem, m_Collection);
-    }
-
-    bool Draw()
-    {
-        dmGraphics::ResetDrawCount();
-        bool submitted = dmGameSystem::SubmitRender(m_GameSystem, 0, m_UpdateContext.m_DT, 0);
-        bool retired = dmGameSystem::PostUpdate(m_GameSystem, m_Collection);
-        dmGameSystem::EndRender(m_GameSystem);
-        return submitted && retired;
-    }
-
-    dmRender::RenderFrameUsage CaptureUsage()
-    {
-        return dmRender::GetRenderFrameUsage(dmGameSystem::GetComponentRenderFrame(m_GameSystem->m_ComponentRenderContext));
-    }
-
     void GetBuffers(dmRender::HBufferedRenderBuffer* vertices, dmRender::HBufferedRenderBuffer* indices)
     {
         const dmRender::RenderListEntry& entry = dmRender::TestGetRenderListEntry(m_RenderContext, 0);
@@ -1616,64 +1582,129 @@ TEST_F(CapturedSpriteTest, CancelSharedSprite)
     ASSERT_EQ(1u, dmGraphics::GetDrawCount());
 }
 
-#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING && defined(DM_HAS_THREADS)
-// Use the test executor only on native threaded builds. The engine still consumes
-// captured frames inline until platform executors are enabled.
-class ThreadedSpriteTest : public CapturedSpriteTest
+typedef CapturedComponentTest<LabelComponentTest> CapturedLabelTest;
+
+// A synchronous reload between capture and drawing replaces the font map.
+// Skip the stale layout and draw with the replacement on the next frame.
+TEST_F(LabelComponentTest, ReloadFontAfterCapture)
 {
-    protected:
-    void SetUpGameSystem(const dmGameSystem::ContextParams& params) override
-    {
-        dmRender::ExecutionSelection selection;
-        m_Execution = dmRender::NewRenderExecution(dmRender::EXECUTION_MODE_THREADED, true, &selection);
-        ASSERT_NE((dmRender::HRenderExecution)0, m_Execution);
-        const dmRender::RenderFrameLimits limits = { 4096, 16, 16 };
-        m_GameSystem = dmGameSystem::NewContext(params, m_Execution, limits, dmRender::RENDER_FRAME_PREPARATION_CONSUMER);
-        ASSERT_NE((dmGameSystem::HContext)0, m_GameSystem);
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/label/valid_label.goc", dmHashString64("/go")));
+    ASSERT_TRUE(dmGameSystem::BeginFrame(m_GameSystem));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    dmGameSystem::BeginRender(m_GameSystem, 0.0f, m_UpdateContext.m_DT, false);
+    ASSERT_TRUE(dmGameSystem::Render(m_GameSystem, m_Collection));
 
-        m_Queue = dmGameSystem::GetComponentRenderQueue(m_GameSystem->m_ComponentRenderContext);
-        ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::SetRenderFrameExecutorShutdown(m_Queue, Join, this));
-        m_Thread = dmThread::New(Consume, 0x80000, this, "sprite-render");
-    }
+    // A second reload can reuse the address of the original map.
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/label/font_valid_font.fontc", 0));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/label/font_valid_font.fontc", 0));
+    dmGraphics::ResetDrawCount();
+    ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, 0, m_UpdateContext.m_DT, 0));
+    ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, m_Collection));
+    dmGameSystem::EndRender(m_GameSystem);
+    ASSERT_EQ(0u, dmGraphics::GetDrawCount());
 
-    static void Consume(void* data)
-    {
-        ThreadedSpriteTest* test = (ThreadedSpriteTest*)data;
-        bool bound = dmRender::BindRenderExecutionOwner(test->m_Execution);
-        assert(bound);
-        (void)bound;
-        for (;;)
-        {
-            dmRender::RenderFramePumpResult result = dmRender::PumpRenderFrameQueue(test->m_Queue, true);
-            if (result == dmRender::RENDER_FRAME_PUMP_DRAINED)
-            {
-                break;
-            }
+    // Both the original and a newly created label should batch together.
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/label/valid_label.goc", dmHashString64("/second")));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
+    ASSERT_EQ(2u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
 
-            if (result == dmRender::RENDER_FRAME_PUMP_IDLE || result == dmRender::RENDER_FRAME_PUMP_BUSY)
-            {
-                dmRender::WaitForRenderFrameWork(test->m_Queue);
-            }
-        }
+// Changing a label after capture must leave both its glyphs and its material
+// constants unchanged until the next frame.
+TEST_F(CapturedLabelTest, FreezeTextAndConstants)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/label/valid_label.goc", dmHashString64("/go"));
+    ASSERT_NE((dmGameObject::HInstance)0, go);
 
-        dmRender::ReleaseRenderExecutionOwner(test->m_Execution);
-    }
+    dmGameSystem::MaterialResource* material;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/label/material_valid.materialc", (void**)&material));
+    dmhash_t label = dmHashString64("label");
+    dmhash_t text = dmHashString64("text");
+    dmhash_t constant = dmHashString64("user_var1");
+    dmGraphics::HProgram program = dmRender::GetMaterialProgram(material->m_Material);
+    dmGraphics::HUniformLocation location = dmRender::GetMaterialConstantLocation(material->m_Material, constant);
+    ASSERT_NE(dmGraphics::INVALID_UNIFORM_LOCATION, location);
 
-    static void Join(void* data)
-    {
-        dmThread::Join(((ThreadedSpriteTest*)data)->m_Thread);
-    }
+    dmGameObject::PropertyOptions options;
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, label, text, options, dmGameObject::PropertyVar("AA")));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, label, constant, options, dmGameObject::PropertyVar(Vector4(0.25f))));
+    ASSERT_TRUE(Capture());
+    ASSERT_EQ(0u, dmRender::TestGetQueuedTextCount(m_RenderContext));
 
-    void TearDown() override
-    {
-        CapturedSpriteTest::TearDown();
-        dmRender::DeleteRenderExecution(m_Execution);
-    }
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, label, text, options, dmGameObject::PropertyVar("A")));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, label, constant, options, dmGameObject::PropertyVar(Vector4(0.75f))));
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(1u, dmRender::TestGetTextRenderObjectCount(m_RenderContext));
+    uint32_t first_vertices = dmRender::TestGetTextRenderObject(m_RenderContext, 0).m_VertexCount;
+    ASSERT_GT(first_vertices, 0u);
+    ASSERT_EQ(0.25f, ReadUnalignedFloat(dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, program, location)));
 
-    dmRender::HRenderExecution  m_Execution;
-    dmRender::HRenderFrameQueue m_Queue;
-    dmThread::Thread            m_Thread;
-};
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(1u, dmRender::TestGetTextRenderObjectCount(m_RenderContext));
+    ASSERT_EQ(first_vertices, 2 * dmRender::TestGetTextRenderObject(m_RenderContext, 0).m_VertexCount);
+    ASSERT_EQ(0.75f, ReadUnalignedFloat(dmGraphics::TestGetPerDrawUniformData(m_GraphicsContext, program, location)));
+    dmResource::Release(m_Factory, material);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// Two labels share one frame reference to each resource. Cancelling the
+// capture must return both references and leave no text queued for drawing.
+TEST_F(CapturedLabelTest, CancelSharedLabels)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/label/valid_label.goc", dmHashString64("/first")));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/label/valid_label.goc", dmHashString64("/second")));
+    dmhash_t font = dmHashString64("/label/font_valid_font.fontc");
+    dmhash_t material = dmHashString64("/label/material_valid.materialc");
+    uint32_t font_refs = dmResource::GetRefCount(m_Factory, font);
+    uint32_t material_refs = dmResource::GetRefCount(m_Factory, material);
+
+    ASSERT_TRUE(Capture());
+    ASSERT_EQ(font_refs + 1, dmResource::GetRefCount(m_Factory, font));
+    ASSERT_EQ(material_refs + 1, dmResource::GetRefCount(m_Factory, material));
+
+    ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, m_Collection));
+    dmGameSystem::EndRender(m_GameSystem);
+    ASSERT_EQ(font_refs, dmResource::GetRefCount(m_Factory, font));
+    ASSERT_EQ(material_refs, dmResource::GetRefCount(m_Factory, material));
+    ASSERT_EQ(0u, dmRender::TestGetQueuedTextCount(m_RenderContext));
+
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(2u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING && defined(DM_HAS_THREADS)
+typedef ThreadedComponentTest<SpriteTest>         ThreadedSpriteTest;
+typedef ThreadedComponentTest<LabelComponentTest> ThreadedLabelTest;
+
+// The worker must be able to draw the captured layout after the entire
+// collection and its game-owned text storage have been released.
+TEST_F(ThreadedLabelTest, ConsumeAfterCollectionDeletion)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/label/valid_label.goc", dmHashString64("/go"));
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+    dmGameObject::PropertyOptions options;
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, dmHashString64("label"), dmHashString64("text"), options, dmGameObject::PropertyVar("Captured")));
+    ASSERT_TRUE(Capture());
+
+    dmGameObject::DeleteCollection(m_Collection);
+    dmGameObject::PostUpdate(m_Register);
+    m_Collection = 0;
+
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    ASSERT_EQ(1u, dmRender::GetRenderFrameQueueStatus(m_Queue).m_Retired);
+}
 
 // Destroy the entire game world before publishing. The native reader must be
 // able to create its renderer, draw the sprite and release it from the packet alone.
@@ -1686,18 +1717,8 @@ TEST_F(ThreadedSpriteTest, ConsumeAfterCollectionDeletion)
     dmGameObject::PostUpdate(m_Register);
     m_Collection = 0;
 
-    ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, 0, m_UpdateContext.m_DT, 0));
-    // Wait on queue notifications so the test observes the completed draw.
-    dmRender::RenderFrameQueueStatus status = dmRender::GetRenderFrameQueueStatus(m_Queue);
-    while (!status.m_Consumed)
-    {
-        dmRender::WaitForRenderFrameProgress(m_Queue, status.m_Revision);
-        status = dmRender::GetRenderFrameQueueStatus(m_Queue);
-    }
-
+    ASSERT_TRUE(Draw());
     ASSERT_EQ(1u, dmGraphics::GetDrawCount());
-    ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, 0));
-    dmGameSystem::EndRender(m_GameSystem);
     ASSERT_EQ(1u, dmRender::GetRenderFrameQueueStatus(m_Queue).m_Retired);
 }
 #endif
@@ -4391,13 +4412,7 @@ TEST_P(DrawCountTest, DrawCount)
 
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
 
-    // Make the render list that will be used later.
-    dmRender::RenderListBegin(m_RenderContext);
-    dmGameObject::Render(m_Collection);
-
-    dmRender::RenderListEnd(m_RenderContext);
-    dmRender::DrawRenderList(m_RenderContext, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
-
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
 
     ASSERT_EQ(expected_draw_count, dmGraphics::GetDrawCount());

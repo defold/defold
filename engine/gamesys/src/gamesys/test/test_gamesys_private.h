@@ -17,6 +17,7 @@
 
 #include <graphics/graphics_test.hpp>
 #include "test_gamesys.h"
+#include "gamesys/gamesys_context_private.h"
 #include "../gamesys_private.h"
 
 #include <particle/particle_test.hpp>
@@ -45,6 +46,7 @@
 #include <dlib/log.h>
 #include <dlib/memory.h>
 #include <dlib/time.h>
+#include <dlib/thread.h>
 #include <dlib/path.h>
 #include <dlib/sys.h>
 #include <dlib/testutil.h>
@@ -151,6 +153,7 @@ namespace dmGameSystem
 namespace dmGameSystem
 {
     void DumpResourceRefs(dmGameObject::HCollection collection);
+    extern dmRender::RenderListDispatchFn GetGuiRenderDispatch();
     extern dmRender::RenderListDispatchFn GetSpriteRenderDispatch();
     extern void GetSpriteRenderBuffers(void* dispatch_data, dmRender::HBufferedRenderBuffer* vertices, dmRender::HBufferedRenderBuffer* indices);
     extern uint32_t GetSpriteVertexBufferCapacity(void* dispatch_data);
@@ -195,15 +198,15 @@ class RenderResourceTest : public ResourceTest { public: RenderResourceTest() { 
 class DataResourceTest : public ResourceTest { public: DataResourceTest() { SetContentFolder("data"); } };
 class LightResourceTest : public ResourceTest { public: LightResourceTest() { SetContentFolder("light"); } };
 class ResourceFolderTest : public ResourceTest { public: ResourceFolderTest() { SetContentFolder("resource"); } };
-class GuiResourceTest : public ResourceTest { public: GuiResourceTest() { SetContentFolder("gui"); } };
+class GuiResourceTest : public InlineRenderTest<ResourceTest> { public: GuiResourceTest() { SetContentFolder("gui"); } };
 class MaterialResourceTest : public ResourceTest { public: MaterialResourceTest() { SetContentFolder("material"); } };
 
 class CameraComponentTest : public ComponentTest { public: CameraComponentTest() { SetContentFolder("camera"); } };
 class MaterialComponentTest : public ComponentTest { public: MaterialComponentTest() { SetContentFolder("material"); } };
 class CollectionProxyComponentTest : public ComponentTest { public: CollectionProxyComponentTest() { SetContentFolder("collection_proxy"); } };
 class ResourceComponentTest : public ComponentTest { public: ResourceComponentTest() { SetContentFolder("resource"); } };
-class GuiComponentTest : public ComponentTest { public: GuiComponentTest() { SetContentFolder("gui"); } };
-class LabelComponentTest : public ComponentTest { public: LabelComponentTest() { SetContentFolder("label"); } };
+class GuiComponentTest : public InlineRenderTest<ComponentTest> { public: GuiComponentTest() { SetContentFolder("gui"); } };
+class LabelComponentTest : public InlineRenderTest<ComponentTest> { public: LabelComponentTest() { SetContentFolder("label"); } };
 class MiscComponentTest : public ComponentTest { public: MiscComponentTest() { SetContentFolder("misc"); } };
 class ParticleFxComponentTest : public ComponentTest { public: ParticleFxComponentTest() { SetContentFolder("particlefx"); } };
 
@@ -227,6 +230,126 @@ typedef InlineRenderTest<MiscComponentTest> InlineDispatchTest;
 
 void DrawInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollection collection, const dmRender::FrustumOptions* frustum, uint32_t passes,
                           dmRender::SortOrder sort_order = dmRender::SORT_BACK_TO_FRONT);
+void BeginInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollection collection);
+void DrawAndInspectInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollection collection);
+void EndInlineCollection(dmGameSystem::HContext context);
+dmGameSystem::GuiRenderState* GetGuiRenderState(dmRender::HRenderContext context);
 void* GetSpriteRenderState(dmRender::HRenderContext context);
+
+// Keep capture and submission separate so tests can change or delete game
+// data after capture, before any render callbacks read the frame.
+template <typename Base>
+class CapturedComponentTest : public Base
+{
+    protected:
+    void SetUpGameSystem(const dmGameSystem::ContextParams& params) override
+    {
+        this->m_GameSystem = dmGameSystem::NewContext(params, dmRender::RENDER_FRAME_PREPARATION_CONSUMER);
+        ASSERT_NE((dmGameSystem::HContext)0, this->m_GameSystem);
+        m_Queue = dmGameSystem::GetComponentRenderQueue(this->m_GameSystem->m_ComponentRenderContext);
+    }
+
+    bool Capture()
+    {
+        if (!dmGameSystem::BeginFrame(this->m_GameSystem) || !dmGameObject::Update(this->m_Collection, &this->m_UpdateContext))
+        {
+            return false;
+        }
+
+        dmGameSystem::BeginRender(this->m_GameSystem, 0.0f, this->m_UpdateContext.m_DT, false);
+        return dmGameSystem::Render(this->m_GameSystem, this->m_Collection);
+    }
+
+    bool Draw()
+    {
+        dmGraphics::ResetDrawCount();
+        bool submitted = dmGameSystem::SubmitRender(this->m_GameSystem, 0, this->m_UpdateContext.m_DT, 0);
+        if (submitted)
+        {
+            // Inline submission has already finished. On a worker, wait for
+            // consumption before inspecting draw results or retiring the frame.
+            dmRender::RenderFrameQueueStatus status = dmRender::GetRenderFrameQueueStatus(m_Queue);
+            while (status.m_Consumed < status.m_Published)
+            {
+                dmRender::WaitForRenderFrameProgress(m_Queue, status.m_Revision);
+                status = dmRender::GetRenderFrameQueueStatus(m_Queue);
+            }
+        }
+
+        bool retired = dmGameSystem::PostUpdate(this->m_GameSystem, this->m_Collection);
+        dmGameSystem::EndRender(this->m_GameSystem);
+        return submitted && retired;
+    }
+
+    dmRender::RenderFrameUsage CaptureUsage()
+    {
+        return dmRender::GetRenderFrameUsage(dmGameSystem::GetComponentRenderFrame(this->m_GameSystem->m_ComponentRenderContext));
+    }
+
+    dmRender::HRenderFrameQueue m_Queue;
+};
+
+#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING && defined(DM_HAS_THREADS)
+// Use the test executor only on native threaded builds. The engine still consumes
+// captured frames inline until platform executors are enabled.
+template <typename Base>
+class ThreadedComponentTest : public CapturedComponentTest<Base>
+{
+    protected:
+    void SetUpGameSystem(const dmGameSystem::ContextParams& params) override
+    {
+        dmRender::ExecutionSelection selection;
+        m_Execution = dmRender::NewRenderExecution(dmRender::EXECUTION_MODE_THREADED, true, &selection);
+        ASSERT_NE((dmRender::HRenderExecution)0, m_Execution);
+        dmRender::RenderFrameLimits limits;
+        limits.m_PayloadBytes = 64 * 1024;
+        limits.m_MaxTables = 128;
+        limits.m_MaxReferences = 128;
+        this->m_GameSystem = dmGameSystem::NewContext(params, m_Execution, limits, dmRender::RENDER_FRAME_PREPARATION_CONSUMER);
+        ASSERT_NE((dmGameSystem::HContext)0, this->m_GameSystem);
+
+        this->m_Queue = dmGameSystem::GetComponentRenderQueue(this->m_GameSystem->m_ComponentRenderContext);
+        ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::SetRenderFrameExecutorShutdown(this->m_Queue, Join, this));
+        m_Thread = dmThread::New(Consume, 0x80000, this, "component-draw");
+    }
+
+    static void Consume(void* data)
+    {
+        ThreadedComponentTest* test = (ThreadedComponentTest*)data;
+        bool bound = dmRender::BindRenderExecutionOwner(test->m_Execution);
+        assert(bound);
+        (void)bound;
+        for (;;)
+        {
+            dmRender::RenderFramePumpResult result = dmRender::PumpRenderFrameQueue(test->m_Queue, true);
+            if (result == dmRender::RENDER_FRAME_PUMP_DRAINED)
+            {
+                break;
+            }
+
+            if (result == dmRender::RENDER_FRAME_PUMP_IDLE || result == dmRender::RENDER_FRAME_PUMP_BUSY)
+            {
+                dmRender::WaitForRenderFrameWork(test->m_Queue);
+            }
+        }
+
+        dmRender::ReleaseRenderExecutionOwner(test->m_Execution);
+    }
+
+    static void Join(void* data)
+    {
+        dmThread::Join(((ThreadedComponentTest*)data)->m_Thread);
+    }
+
+    void TearDown() override
+    {
+        CapturedComponentTest<Base>::TearDown();
+        dmRender::DeleteRenderExecution(m_Execution);
+    }
+
+    dmRender::HRenderExecution  m_Execution;
+    dmThread::Thread            m_Thread;
+};
+#endif
 
 #endif // DM_TEST_GAMESYS_PRIVATE_H

@@ -195,6 +195,14 @@ namespace dmGameObject
     Result SetComponentWorldCallbacks(HRegister regist, const ComponentWorldCallbacks& callbacks);
 
     /*#
+     * Find the context for a world callback during component type registration.
+     * @param regist Component register
+     * @param render Expected world render callback
+     * @return The matching context, or null if the renderer is not installed
+     */
+    void* GetComponentWorldContext(HRegister regist, FComponentWorldRender render);
+
+    /*#
      * Remove owner callbacks after all collections have been destroyed, before freeing context.
      * @param regist Component register
      */

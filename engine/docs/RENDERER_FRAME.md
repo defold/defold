@@ -1,8 +1,8 @@
 
 # The renderer frame
 
-Production rendering runs inline. Sprites now draw from a snapshot of their
-game data. Other built-in renderers still submit items from their game worlds.
+Production rendering runs inline. Sprites, labels and GUI scenes draw from
+snapshots of their game data. Other components still submit items directly.
 
 See [Consumer preparation validation](RENDER_CONSUMER_VALIDATION.md) for regression
 coverage, CPU benchmark results and the limits of those measurements.
@@ -53,9 +53,9 @@ and remove the old render callback. Gamesys uses the capture callback whenever
 one is registered. Keep simulation and capture on the game owner. Create,
 update and destroy renderer state on the render owner.
 
-In the development build, a GUI can receive input even though it does not draw.
-Collection proxies still visit child collections so their captured sprites
-join the parent's frame.
+GUI uses `DM_DECLARE_COMPONENT_TYPE` so it can be left out of a build. It binds
+its render callbacks when the engine creates the component type. Collection
+proxies visit child collections so their inputs join the parent's frame.
 
 Use one frame table per input array. If the initial reserve fills up, captured
 frames can grow their table and reference arrays and allocate extra payload
@@ -90,12 +90,39 @@ Use `RetainComponentRenderResource(params, resource)` to
    and each draw indexes from its own starting point in the vertex buffer.
    `EndSpriteFrame` releases pointers into the packet after the last pass.
 
+## Labels and GUI
+
+1. **Capture text.** The game resolves text layout and styles for labels and
+   GUI text nodes. The frame keeps a copy of the layout for drawing, along with
+   the transform, colors, constants, font and material. Hit testing still uses
+   the game layout. Unchanged text can reuse its draw layout across frames.
+2. **Capture the GUI scene.** The game walks the nodes in draw order and saves
+   transforms, opacity, clipping and animation data. Adjacent nodes that share
+   draw state form a batch. Custom node callbacks still need a live node, and
+   GUI particles need the simulation. The game saves their vertices in the frame.
+3. **Draw the frame.** `comp_label_render.cpp` and `comp_gui_render.cpp` submit
+   text to the shared font renderer. Labels draw in world order. GUI text stays
+   between the surrounding shapes, with the same clipping. The GUI renderer builds
+   box and pie vertices, transforms custom vertices and uploads the combined
+   buffer. Each render pass reuses that data without visiting the scene again.
+
+The game requests missing glyphs during capture. If a glyph job finishes while
+the renderer is using the font atlas, the renderer applies the change after the
+last pass. A font reload that replaces a layout's font map between capture and
+drawing skips that text for this frame. The next capture uses the new font.
+
+In the inline engine, render-script text messages arrive before the renderer
+submits labels and GUI text. The renderer sets those messages aside until
+`RenderListEnd`. This keeps overlays in message order after component text.
+If the entry buffer fills up, the last message gives way to component text.
+
 ## Inline frame boundaries
 
 Unmigrated components still submit render data directly. During inline traversal,
-each sprite world with active sprites reserves its place in the render list.
-The consumer fills that place later, so sprites keep their draw order relative
-to other components at the same depth. When the consumer builds the entire list,
+sprite and GUI worlds reserve their place in the render list. Labels and GUI
+text share one reservation for the font renderer. The consumer fills those
+places later, preserving draw order relative to other components at the same
+depth. When the consumer builds the entire list,
 it visits the worlds in order and needs no reservations.
 
 `BeginRender → PreRender → Render (list reset and components) → render messages →

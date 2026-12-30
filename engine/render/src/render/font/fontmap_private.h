@@ -28,6 +28,25 @@ namespace dmRender
     void PrepareVectorPaintGlyphs(HFontMap font_map, HTextLayout layout, uint32_t frame, uint32_t max_glyph_count);
     const FontVectorPaintGlyph* GetVectorPaintGlyph(HFontMap font_map, HFont font, uint32_t glyph);
 
+    // Keep the key instead of borrowing the font that produced the bitmap.
+    // A generation job releases its font references when it completes.
+    struct PendingFontGlyph
+    {
+        uint64_t   m_Key;
+        FontGlyph* m_Glyph;
+    };
+
+    static inline void DeleteMapGlyph(FontGlyph* glyph)
+    {
+        if ((glyph->m_Bitmap.m_Flags & FONT_GLYPH_BM_FLAG_DATA_IS_BORROWED) == 0)
+        {
+            free((void*)glyph->m_Bitmap.m_Data);
+        }
+
+        free((void*)glyph->m_Outline.m_Commands);
+        delete glyph;
+    }
+
     struct FontMap
     {
         FontMap()
@@ -61,13 +80,14 @@ namespace dmRender
                 dmGraphics::DeleteTexture(m_GraphicsContext, m_VectorSdfTexture);
 
             dmHashTable<uint64_t, FontGlyph*>::Iterator iter = m_Glyphs.GetIterator();
-            while(iter.Next())
+            while (iter.Next())
             {
-                FontGlyph* glyph = iter.GetValue();
-                if ( (glyph->m_Bitmap.m_Flags & FONT_GLYPH_BM_FLAG_DATA_IS_BORROWED) == 0)
-                    free((void*)glyph->m_Bitmap.m_Data);
-                free((void*)glyph->m_Outline.m_Commands);
-                delete glyph;
+                DeleteMapGlyph(iter.GetValue());
+            }
+
+            for (uint32_t i = 0; i < m_PendingGlyphs.Size(); ++i)
+            {
+                DeleteMapGlyph(m_PendingGlyphs[i].m_Glyph);
             }
         }
 
@@ -91,6 +111,7 @@ namespace dmRender
         dmhash_t                m_NameHash;
 
         dmHashTable64<FontGlyph*>   m_Glyphs;       // Ache with generated glyphs (with bitmap data!)
+        dmArray<PendingFontGlyph>   m_PendingGlyphs;
         dmHashTable64<CacheGlyph*>  m_GlyphCache;   // Quick check what glyphs are in the cache texture
         CacheGlyph*                 m_Cache;        // The data (i.e. the pool)
         uint16_t*                   m_CacheIndices; // Indices into the cache array
@@ -144,8 +165,11 @@ namespace dmRender
         uint8_t                 m_CacheChannels:3;      // Number of channels (1-4)
         uint8_t                 m_IsSdf:1;
         uint8_t                 m_IsVector:1;
-        uint8_t                 :3;
+        uint8_t                 m_DeferGlyphs:1;
     };
+    // Apply job results after the last pass that can read this map.
+    void FlushPendingGlyphs(HFontMap font_map);
+
     // Apply deferred vector atlas changes before any render batch captures textures.
     void PrepareVectorCache(HFontMap font_map, uint32_t frame);
 }

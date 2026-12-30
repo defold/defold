@@ -59,6 +59,23 @@ static dmGameSystem::GuiComponent* GetGuiComponent(dmGameObject::HCollection col
     return gui_world->m_Components.Size() > 0 ? gui_world->m_Components[0] : 0;
 }
 
+static HTextLayout GetGuiTextLayout(dmGui::HScene scene, dmGui::HNode node)
+{
+    dmGui::TextLayout layout = {};
+    dmGui::GetNodeTextLayout(scene, node, &layout);
+    return layout.m_Handle;
+}
+
+// Picking and event handling use the live layout. A draw must use its
+// cached snapshot so later game updates cannot change the queued text.
+static void CheckDrawLayout(HTextLayout layout, HTextLayout queued)
+{
+    ASSERT_NE((HTextLayout)0, layout);
+    ASSERT_NE((HTextLayout)0, queued);
+    ASSERT_NE(layout, queued);
+    ASSERT_EQ(layout->m_DrawLayout, queued);
+}
+
 static void PostLabelSetText(dmGameObject::HCollection collection, dmhash_t go_id, dmhash_t component_id, const char* text, uintptr_t user_data)
 {
     dmMessage::URL url;
@@ -79,43 +96,6 @@ static void PostLabelSetText(dmGameObject::HCollection collection, dmhash_t go_i
     ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(&url, &url, dmGameSystemDDF::SetText::m_DDFDescriptor->m_NameHash, user_data, 0, (uintptr_t)dmGameSystemDDF::SetText::m_DDFDescriptor, data, data_size, 0));
 }
 
-static HTextLayout SubmitLabelAndGetTextLayout(dmRender::HRenderContext render_context, dmGameObject::HCollection collection, bool draw, bool clear_render_objects)
-{
-    dmRender::RenderListBegin(render_context);
-    dmGameObject::Render(collection);
-
-    dmRender::HRenderContext render_context_ptr = (dmRender::HRenderContext)render_context;
-    EXPECT_EQ(1u, dmRender::TestGetQueuedTextCount(render_context_ptr));
-    HTextLayout layout = dmRender::TestGetQueuedTextCount(render_context_ptr) > 0 ? dmRender::TestGetQueuedText(render_context_ptr, 0).m_TextLayout : 0;
-    EXPECT_EQ(0u, dmRender::TestGetTextBufferSize(render_context_ptr));
-
-    dmRender::RenderListEnd(render_context);
-    if (draw)
-    {
-        dmRender::DrawRenderList(render_context, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
-    }
-    if (clear_render_objects)
-    {
-        dmRender::ClearRenderObjects(render_context);
-    }
-    return layout;
-}
-
-static HTextLayout RenderLabelAndGetTextLayout(dmRender::HRenderContext render_context, dmGameObject::HCollection collection)
-{
-    return SubmitLabelAndGetTextLayout(render_context, collection, true, true);
-}
-
-static HTextLayout PrepareLabelAndGetTextLayout(dmRender::HRenderContext render_context, dmGameObject::HCollection collection)
-{
-    return SubmitLabelAndGetTextLayout(render_context, collection, false, true);
-}
-
-static HTextLayout QueueLabelAndGetTextLayout(dmRender::HRenderContext render_context, dmGameObject::HCollection collection)
-{
-    return SubmitLabelAndGetTextLayout(render_context, collection, false, false);
-}
-
 struct GuiTextSubmitResult
 {
     HTextLayout m_TextLayout;
@@ -123,38 +103,80 @@ struct GuiTextSubmitResult
     uint32_t    m_TextBufferSize;
 };
 
-static GuiTextSubmitResult SubmitGuiAndGetTextLayout(dmRender::HRenderContext render_context, dmGameObject::HCollection collection, bool draw, bool clear_render_objects)
+// Submit the captured inputs without a draw so tests can inspect the queued
+// text before the renderer clears it at the end of the inline frame.
+static GuiTextSubmitResult QueueGuiAndGetTextLayout(dmGameSystem::HContext context, dmGameObject::HCollection collection)
 {
-    GuiTextSubmitResult result = {};
-
-    dmRender::RenderListBegin(render_context);
-    dmGameObject::Render(collection);
-
-    dmRender::HRenderContext render_context_ptr = (dmRender::HRenderContext) render_context;
-    result.m_TextEntryCount = dmRender::TestGetQueuedTextCount(render_context_ptr);
-    result.m_TextBufferSize = dmRender::TestGetTextBufferSize(render_context_ptr);
-    result.m_TextLayout = result.m_TextEntryCount > 0 ? dmRender::TestGetQueuedText(render_context_ptr, 0).m_TextLayout : 0;
-
-    dmRender::RenderListEnd(render_context);
-    if (draw)
-    {
-        dmRender::DrawRenderList(render_context, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
-    }
-    if (clear_render_objects)
-    {
-        dmRender::ClearRenderObjects(render_context);
-    }
+    BeginInlineCollection(context, collection);
+    dmRender::HRenderContext renderer = context->m_Params.m_RenderContext;
+    GuiTextSubmitResult result;
+    result.m_TextEntryCount = dmRender::TestGetQueuedTextCount(renderer);
+    result.m_TextBufferSize = dmRender::TestGetTextBufferSize(renderer);
+    result.m_TextLayout = result.m_TextEntryCount > 0 ? dmRender::TestGetQueuedText(renderer, 0).m_TextLayout : 0;
     return result;
 }
 
-static GuiTextSubmitResult PrepareGuiAndGetTextLayout(dmRender::HRenderContext render_context, dmGameObject::HCollection collection)
+static GuiTextSubmitResult PrepareGuiAndGetTextLayout(dmGameSystem::HContext context, dmGameObject::HCollection collection)
 {
-    return SubmitGuiAndGetTextLayout(render_context, collection, false, true);
+    GuiTextSubmitResult result = QueueGuiAndGetTextLayout(context, collection);
+    EndInlineCollection(context);
+    return result;
 }
 
-static GuiTextSubmitResult QueueGuiAndGetTextLayout(dmRender::HRenderContext render_context, dmGameObject::HCollection collection)
+// Keep the previous draw layout alive until the new one is ready. Otherwise
+// the allocator could reuse its address and hide the cache invalidation.
+static GuiTextSubmitResult PrepareChangedGuiLayout(dmGameSystem::HContext context, dmGameObject::HCollection collection, HTextLayout previous)
 {
-    return SubmitGuiAndGetTextLayout(render_context, collection, false, false);
+    TextLayoutAcquire(previous);
+    GuiTextSubmitResult next = PrepareGuiAndGetTextLayout(context, collection);
+    EXPECT_NE(previous, next.m_TextLayout);
+    TextLayoutRelease(previous);
+    return next;
+}
+
+static HTextLayout GetSingleQueuedLayout(dmRender::HRenderContext context)
+{
+    uint32_t count = dmRender::TestGetQueuedTextCount(context);
+    EXPECT_EQ(1u, count);
+    EXPECT_EQ(0u, dmRender::TestGetTextBufferSize(context));
+    return count == 1 ? dmRender::TestGetQueuedText(context, 0).m_TextLayout : 0;
+}
+
+static HTextLayout QueueLabelAndGetTextLayout(dmGameSystem::HContext context, dmGameObject::HCollection collection)
+{
+    BeginInlineCollection(context, collection);
+    return GetSingleQueuedLayout(context->m_Params.m_RenderContext);
+}
+
+static HTextLayout PrepareLabelAndGetTextLayout(dmGameSystem::HContext context, dmGameObject::HCollection collection)
+{
+    HTextLayout layout = QueueLabelAndGetTextLayout(context, collection);
+    EndInlineCollection(context);
+    return layout;
+}
+
+static HTextLayout RenderLabelAndGetTextLayout(dmGameSystem::HContext context, dmGameObject::HCollection collection)
+{
+    DrawAndInspectInlineCollection(context, collection);
+    HTextLayout layout = GetSingleQueuedLayout(context->m_Params.m_RenderContext);
+    EndInlineCollection(context);
+    return layout;
+}
+
+// Keep the frame open so a test can change game data before submission.
+static void CaptureInlineFrame(dmGameSystem::HContext context, dmGameObject::HCollection collection, float dt)
+{
+    ASSERT_TRUE(dmGameSystem::BeginFrame(context));
+    dmGameSystem::BeginRender(context, 0.0f, dt, false);
+    ASSERT_TRUE(dmGameSystem::Render(context, collection));
+}
+
+static void DrawTextFrame(dmGameSystem::HContext context, dmGameObject::HCollection collection, float dt, HTextLayout expected)
+{
+    ASSERT_TRUE(dmGameSystem::SubmitRender(context, 0, dt, 0));
+    EXPECT_EQ(expected, GetSingleQueuedLayout(context->m_Params.m_RenderContext));
+    ASSERT_TRUE(dmGameSystem::PostUpdate(context, collection));
+    dmGameSystem::EndRender(context);
 }
 
 // Ordered by LabelDesc::Pivot so the index is also the serialized pivot value.
@@ -191,7 +213,7 @@ static int CompareLastQueuedTextTransform(dmRender::HRenderContext context, cons
     return memcmp(&transform, &entry.m_Transform, sizeof(transform));
 }
 
-static void CheckLayoutObjectRenderPosition(lua_State* L, dmRender::HRenderContext render_context, const Point3& origin, bool north_west)
+static void CheckLayoutObjectRenderPosition(lua_State* L, dmRender::HRenderContext render_context, HTextLayout layout, const Point3& origin, bool north_west)
 {
     DM_LUA_STACK_CHECK(L, 0);
     lua_getglobal(L, "layout_objects");
@@ -208,8 +230,7 @@ static void CheckLayoutObjectRenderPosition(lua_State* L, dmRender::HRenderConte
     dmRender::HRenderContext context = (dmRender::HRenderContext)render_context;
     ASSERT_EQ(1u, dmRender::TestGetQueuedTextCount(context));
     const dmRender::TestTextEntry entry = dmRender::TestGetQueuedText(context, 0);
-    HTextLayout layout = entry.m_TextLayout;
-    ASSERT_NE((HTextLayout)0, layout);
+    CheckDrawLayout(layout, entry.m_TextLayout);
     ASSERT_EQ(1u, TextLayoutGetObjectCount(layout));
     ASSERT_EQ(dmHashString64("sprite"), TextLayoutGetObjects(layout)[0].m_Tag);
     const float monospace_padding = dmRender::GetFontMapMonospaced(entry.m_FontMap) ? dmRender::GetFontMapPadding(entry.m_FontMap) : 0.0f;
@@ -573,11 +594,7 @@ TEST_F(GuiTest, TextureResources)
     // Update + render the GO - this is needed to trigger the creation of the dynamic texture
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
 
-    dmRender::RenderListBegin(m_RenderContext);
-    dmGameObject::Render(m_Collection);
-
-    dmRender::RenderListEnd(m_RenderContext);
-    dmRender::DrawRenderList(m_RenderContext, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_BACK_TO_FRONT);
 
     uint32_t component_type_index        = dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("guic"));
     dmGameSystem::GuiWorld* gui_world    = (dmGameSystem::GuiWorld*) dmGameObject::GetWorld(m_Collection, component_type_index);
@@ -643,11 +660,7 @@ TEST_F(GuiTest, TextureSetterOverrideRefreshesAtlasState)
 
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
 
-    dmRender::RenderListBegin(m_RenderContext);
-    dmGameObject::Render(m_Collection);
-
-    dmRender::RenderListEnd(m_RenderContext);
-    dmRender::DrawRenderList(m_RenderContext, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_BACK_TO_FRONT);
 
     uint32_t component_type_index        = dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("guic"));
     dmGameSystem::GuiWorld* gui_world    = (dmGameSystem::GuiWorld*) dmGameObject::GetWorld(m_Collection, component_type_index);
@@ -689,11 +702,7 @@ TEST_F(GuiTest, TextureReloadRefreshesAtlasState)
     // exercise the GUI scene refresh in UpdateScene().
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
 
-    dmRender::RenderListBegin(m_RenderContext);
-    dmGameObject::Render(m_Collection);
-
-    dmRender::RenderListEnd(m_RenderContext);
-    dmRender::DrawRenderList(m_RenderContext, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_BACK_TO_FRONT);
 
     uint32_t component_type_index        = dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("guic"));
     dmGameSystem::GuiWorld* gui_world    = (dmGameSystem::GuiWorld*) dmGameObject::GetWorld(m_Collection, component_type_index);
@@ -830,11 +839,7 @@ TEST_F(GuiTest, MaxDynamictextures)
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
 
     // Trigger a render to finalize deletion of the textures
-    dmRender::RenderListBegin(m_RenderContext);
-    dmGameObject::Render(m_Collection);
-
-    dmRender::RenderListEnd(m_RenderContext);
-    dmRender::DrawRenderList(m_RenderContext, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_BACK_TO_FRONT);
 
     ASSERT_EQ(0, dmGui::TestGetDynamicTextureCount(scene));
 
@@ -859,12 +864,7 @@ TEST_F(GuiResourceTest, ScriptSetFonts)
     for (int i = 0; i < 3; ++i)
     {
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-        // Trigger a render to finalize deletion of the textures
-        dmRender::RenderListBegin(m_RenderContext);
-        dmGameObject::Render(m_Collection);
-
-        dmRender::RenderListEnd(m_RenderContext);
-        dmRender::DrawRenderList(m_RenderContext, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
+        DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_BACK_TO_FRONT);
     }
 
     dmResource::Release(m_Factory, font1);
@@ -2160,91 +2160,315 @@ TEST_F(GuiComponentTest, GuiTextSingleFlushAndOrder)
 
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
 
-    dmRender::RenderListBegin(m_RenderContext);
-    dmGameObject::Render(m_Collection);
-    dmRender::RenderListEnd(m_RenderContext);
+    DrawAndInspectInlineCollection(m_GameSystem, m_Collection);
+    ASSERT_EQ(num_text_nodes, dmRender::TestGetQueuedTextCount(m_RenderContext));
 
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT));
+    // The scene alternates between five text nodes and four boxes. Each type
+    // uses one dispatch, but the sorted entries must still follow scene order.
+    const uint32_t drawn_count = dmRender::TestGetSortedRenderListCount(m_RenderContext);
+    ASSERT_EQ(9u, drawn_count);
+    const uint32_t first = dmRender::TestGetSortedRenderListEntry(m_RenderContext, 0);
+    const uint32_t second = dmRender::TestGetSortedRenderListEntry(m_RenderContext, 1);
+    const uint8_t text_dispatch = dmRender::TestGetRenderListEntry(m_RenderContext, first).m_Dispatch;
+    const uint8_t box_dispatch = dmRender::TestGetRenderListEntry(m_RenderContext, second).m_Dispatch;
+    ASSERT_NE(text_dispatch, box_dispatch);
+    ASSERT_LT(text_dispatch, dmRender::TestGetRenderListDispatchCount(m_RenderContext));
+    ASSERT_LT(box_dispatch, dmRender::TestGetRenderListDispatchCount(m_RenderContext));
 
-    dmRender::HRenderContext render_context_ptr = (dmRender::HRenderContext)m_RenderContext;
-
-    // Count how many entries use each dispatch
-    uint32_t dispatch_entry_count[256] = {};
-    for (uint32_t i = 0; i < dmRender::TestGetRenderListCount(render_context_ptr); ++i)
+    uint32_t previous_order = 0;
+    for (uint32_t i = 0; i < drawn_count; ++i)
     {
-        dispatch_entry_count[dmRender::TestGetRenderListEntry(render_context_ptr, i).m_Dispatch]++;
-    }
-
-    // With mixed nodes (4 boxes, 5 text interleaved) we get two batched dispatches:
-    // one for the 4 box nodes, one for the 5 text nodes (single FlushTexts at end of RenderNodes).
-    // The text dispatch is the only one with exactly num_text_nodes entries.
-    uint32_t max_entries_for_any_dispatch = 0;
-    for (uint32_t i = 0; i < dmRender::TestGetRenderListDispatchCount(render_context_ptr); ++i)
-    {
-        if (dispatch_entry_count[i] > max_entries_for_any_dispatch)
+        uint32_t index = dmRender::TestGetSortedRenderListEntry(m_RenderContext, i);
+        const dmRender::RenderListEntry& entry = dmRender::TestGetRenderListEntry(m_RenderContext, index);
+        ASSERT_EQ(i % 2 == 0 ? text_dispatch : box_dispatch, entry.m_Dispatch);
+        if (i > 0)
         {
-            max_entries_for_any_dispatch = dispatch_entry_count[i];
+            ASSERT_LT(previous_order, entry.m_Order);
         }
-    }
-    ASSERT_GE(max_entries_for_any_dispatch, num_text_nodes);
 
-    uint32_t dispatches_with_multiple_entries = 0;
-    for (uint32_t i = 0; i < dmRender::TestGetRenderListDispatchCount(render_context_ptr); ++i)
-    {
-        if (dispatch_entry_count[i] >= 2u)
-        {
-            dispatches_with_multiple_entries++;
-        }
-    }
-    ASSERT_EQ(2u, dispatches_with_multiple_entries);
-
-    // Find the text dispatch (only one with exactly num_text_nodes entries; boxes have 4).
-    uint8_t text_dispatch = 255;
-    for (uint32_t i = 0; i < dmRender::TestGetRenderListDispatchCount(render_context_ptr); ++i)
-    {
-        if (dispatch_entry_count[i] == num_text_nodes)
-        {
-            text_dispatch = (uint8_t)i;
-            break;
-        }
-    }
-    ASSERT_LT(text_dispatch, dmRender::TestGetRenderListDispatchCount(render_context_ptr));
-
-    uint32_t text_orders[32] = {};
-    uint32_t num_text_orders = 0;
-    for (uint32_t i = 0; i < dmRender::TestGetRenderListCount(render_context_ptr) && num_text_orders < 32; ++i)
-    {
-        if (dmRender::TestGetRenderListEntry(render_context_ptr, i).m_Dispatch == text_dispatch)
-        {
-            text_orders[num_text_orders++] = dmRender::TestGetRenderListEntry(render_context_ptr, i).m_Order;
-        }
-    }
-    ASSERT_EQ(num_text_nodes, num_text_orders);
-
-    // Order should be strictly increasing (scene order preserved)
-    for (uint32_t i = 1; i < num_text_orders; ++i)
-    {
-        ASSERT_LT(text_orders[i - 1], text_orders[i]);
+        previous_order = entry.m_Order;
     }
 
-    const uint32_t              item_count = dmRender::TestGetPersistentRenderItemCount(render_context_ptr);
-    const uint32_t              drawn_count = dmRender::TestGetSortedRenderListCount(render_context_ptr);
+    EndInlineCollection(m_GameSystem);
+
+    const uint32_t item_count = dmRender::TestGetPersistentRenderItemCount(m_RenderContext);
     dmGameSystem::GuiComponent* component = GetGuiComponent(m_Collection);
     ASSERT_NE((void*)0, component);
     for (uint32_t frame = 0; frame < 4; ++frame)
     {
         component->m_Enabled = frame & 1;
-        dmRender::ClearRenderObjects(m_RenderContext);
-        dmRender::RenderListBegin(m_RenderContext);
-        dmGameObject::Render(m_Collection);
-        dmRender::RenderListEnd(m_RenderContext);
-        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT));
-        ASSERT_EQ(component->m_Enabled ? drawn_count : 0u, dmRender::TestGetSortedRenderListCount(render_context_ptr));
-        ASSERT_EQ(item_count, dmRender::TestGetPersistentRenderItemCount(render_context_ptr));
+        DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_BACK_TO_FRONT);
+        ASSERT_EQ(component->m_Enabled ? drawn_count : 0u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+        ASSERT_EQ(item_count, dmRender::TestGetPersistentRenderItemCount(m_RenderContext));
     }
 
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
+
+// Reloading the atlas in an inline render script must leave a usable stencil
+// mask for this frame, even though its original geometry has been replaced.
+TEST_F(GuiTest, ReloadClipperAtlasAfterCapture)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/gui/texture_setter_override.goc", dmHashString64("/go")));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    dmGui::HScene scene = GetGuiComponent(m_Collection)->m_Scene;
+    dmGui::HNode box = dmGui::GetNodeById(scene, "box");
+    dmGui::SetNodeClippingMode(scene, box, dmGui::CLIPPING_MODE_STENCIL);
+    dmGui::SetNodeClippingVisible(scene, box, false);
+    dmGui::HNode child = dmGui::NewNode(scene, Point3(0, 0, 0), Vector3(30, 30, 0), dmGui::NODE_TYPE_BOX, 0);
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeParent(scene, child, box, false));
+
+    CaptureInlineFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/gui/texture_setter_override_b.a.texturesetc", 0));
+    ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, 0, m_UpdateContext.m_DT, 0));
+    dmGameSystem::GuiRenderState* state = GetGuiRenderState(m_RenderContext);
+    ASSERT_NE((dmGameSystem::GuiRenderState*)0, state);
+    ASSERT_EQ(2u, state->m_GuiRenderObjects.Size());
+    const dmRender::RenderObject& mask = state->m_GuiRenderObjects[0].m_RenderObject;
+    ASSERT_GT(mask.m_VertexCount, 0u);
+    ASSERT_TRUE(mask.m_StencilTestParams.m_ClearBuffer);
+    EndInlineCollection(m_GameSystem);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+typedef CapturedComponentTest<GuiTest> CapturedGuiTest;
+
+// Exercise the same custom node callbacks that a native extension registers.
+static void* CreateTriangle(const dmGameSystem::CompGuiNodeContext*, void*, dmGui::HScene, dmGui::HNode, uint32_t)
+{
+    return new uint32_t(0);
+}
+
+static void DestroyTriangle(const dmGameSystem::CompGuiNodeContext*, const dmGameSystem::CustomNodeCtx* node)
+{
+    delete (uint32_t*)node->m_NodeData;
+}
+
+static void GetTriangleVertices(const dmGameSystem::CustomNodeCtx* node, uint32_t, dmBuffer::StreamDeclaration*, uint32_t stride, dmArray<uint8_t>& vertices)
+{
+    ++*(uint32_t*)node->m_NodeData;
+    ASSERT_EQ(sizeof(dmGameSystem::BoxVertex), stride);
+    Vector4 color(1.0f, 0.5f, 1.0f, 1.0f);
+    dmGameSystem::BoxVertex triangle[] = {
+        dmGameSystem::BoxVertex(Vector4(0, 0, 0, 1), 0, 0, color, 0),
+        dmGameSystem::BoxVertex(Vector4(1, 0, 0, 1), 1, 0, color, 0),
+        dmGameSystem::BoxVertex(Vector4(0, 1, 0, 1), 0, 1, color, 0),
+    };
+    vertices.SetCapacity(sizeof(triangle));
+    vertices.PushArray((uint8_t*)triangle, sizeof(triangle));
+}
+
+static dmGameObject::Result CreateTriangleType(const dmGameSystem::CompGuiNodeTypeCtx*, dmGameSystem::CompGuiNodeType* type)
+{
+    dmGameSystem::CompGuiNodeTypeSetContext(type, 0);
+    dmGameSystem::CompGuiNodeTypeSetCreateFn(type, CreateTriangle);
+    dmGameSystem::CompGuiNodeTypeSetDestroyFn(type, DestroyTriangle);
+    dmGameSystem::CompGuiNodeTypeSetUpdateFn(type, 0);
+    dmGameSystem::CompGuiNodeTypeSetGetVerticesFn(type, GetTriangleVertices);
+    return dmGameObject::RESULT_OK;
+}
+
+DM_DECLARE_COMPGUI_NODE_TYPE(TestGuiTriangle, "test_triangle", CreateTriangleType, 0)
+
+// Capture calls the extension while the node exists. The renderer must use
+// the saved vertices and tint after the node's private data has been freed.
+TEST_F(CapturedGuiTest, CustomNodeVerticesSurviveSceneDeletion)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/gui/gui_text_layout_cache.goc", dmHashString64("/go"));
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+    dmGui::HScene scene = GetGuiComponent(m_Collection)->m_Scene;
+    dmGui::SetNodeText(scene, dmGui::GetNodeById(scene, "text"), "");
+    dmGui::HNode node = dmGui::NewNode(scene, Point3(40, 50, 0), Vector3(1, 1, 1), dmGui::NODE_TYPE_CUSTOM, dmHashString32("test_triangle"));
+    dmGui::SetNodeProperty(scene, node, dmGui::PROPERTY_COLOR, Vector4(0.25f, 0.5f, 0, 1));
+
+    ASSERT_TRUE(Capture());
+    ASSERT_EQ(1u, *(uint32_t*)dmGui::GetNodeCustomData(scene, node));
+    dmGameObject::Delete(m_Collection, go, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(Draw());
+
+    dmGameSystem::GuiRenderState* state = GetGuiRenderState(m_RenderContext);
+    ASSERT_NE((dmGameSystem::GuiRenderState*)0, state);
+    ASSERT_EQ(3u, state->m_ClientVertexBuffer.Size());
+    const dmGameSystem::BoxVertex& first = state->m_ClientVertexBuffer[0];
+    ASSERT_NE(0.0f, first.m_Position[0]);
+    ASSERT_EQ(0.25f, first.m_Color[0]);
+    ASSERT_EQ(0.25f, first.m_Color[1]);
+    ASSERT_EQ(0.0f, first.m_Color[2]);
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// GUI particles must draw from the captured vertices after both the emitter
+// and its prototype have been released by the game.
+TEST_F(CapturedGuiTest, ParticleVerticesSurviveSceneDeletion)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/gui/gui_text_layout_cache.goc", dmHashString64("/go"));
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+    dmGui::HScene scene = GetGuiComponent(m_Collection)->m_Scene;
+    dmGui::SetNodeText(scene, dmGui::GetNodeById(scene, "text"), "");
+
+    void* prototype = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/particlefx/valid.particlefxc", &prototype));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::AddParticlefx(scene, "sparks", prototype));
+    dmGui::HNode node = dmGui::NewNode(scene, Point3(0, 0, 0), Vector3(1, 1, 1), dmGui::NODE_TYPE_PARTICLEFX, 0);
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeParticlefx(scene, node, dmHashString64("sparks")));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::PlayNodeParticlefx(scene, node, 0));
+
+    m_UpdateContext.m_DT = 0.05f;
+    ASSERT_TRUE(Capture());
+    dmGameObject::Delete(m_Collection, go, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    dmResource::Release(m_Factory, prototype);
+
+    ASSERT_TRUE(Draw());
+    dmGameSystem::GuiRenderState* state = GetGuiRenderState(m_RenderContext);
+    ASSERT_NE((dmGameSystem::GuiRenderState*)0, state);
+    ASSERT_EQ(1u, state->m_GuiRenderObjects.Size());
+    const dmRender::RenderObject& particles = state->m_GuiRenderObjects[0].m_RenderObject;
+    ASSERT_GT(particles.m_VertexCount, 0u);
+    ASSERT_EQ(0u, particles.m_VertexCount % 6);
+    ASSERT_EQ(particles.m_VertexCount, state->m_ClientVertexBuffer.Size());
+    ASSERT_EQ(dmGraphics::BLEND_FACTOR_ONE, particles.m_DestinationBlendFactor);
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// Changes to the clipper, text and pie after capture must not affect the
+// geometry, draw order or stencil tests of the frame being consumed.
+TEST_F(CapturedGuiTest, ClippedTextAndPieAfterSceneDeletion)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/gui/gui_text_layout_cache.goc", dmHashString64("/go"));
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+
+    dmGui::HScene scene = GetGuiComponent(m_Collection)->m_Scene;
+    dmGui::HNode clipper = dmGui::NewNode(scene, Point3(100, 100, 0), Vector3(80, 80, 0), dmGui::NODE_TYPE_BOX, 0);
+    dmGui::SetNodeClippingMode(scene, clipper, dmGui::CLIPPING_MODE_STENCIL);
+    dmGui::SetNodeClippingVisible(scene, clipper, false);
+
+    dmGui::HNode text = dmGui::GetNodeById(scene, "text");
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeParent(scene, text, clipper, false));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeFont(scene, text, "secondary_font"));
+    dmGui::SetNodePosition(scene, text, Point3(0, 0, 0));
+    dmGui::SetNodeText(scene, text, "AB");
+
+    dmGui::HNode pie = dmGui::NewNode(scene, Point3(0, 0, 0), Vector3(64, 64, 0), dmGui::NODE_TYPE_PIE, 0);
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeParent(scene, pie, clipper, false));
+    dmGui::SetNodeOuterBounds(scene, pie, dmGui::PIEBOUNDS_ELLIPSE);
+    dmGui::SetNodePerimeterVertices(scene, pie, 8);
+    dmGui::SetNodePieFillAngle(scene, pie, 180.0f);
+    dmGui::SetNodeProperty(scene, pie, dmGui::PROPERTY_COLOR, Vector4(1, 0, 0, 1));
+
+    ASSERT_TRUE(Capture());
+    ASSERT_EQ(0u, dmRender::TestGetQueuedTextCount(m_RenderContext));
+    ASSERT_EQ(0u, dmRender::TestGetPersistentRenderItemCount(m_RenderContext));
+
+    dmGui::SetNodeClippingMode(scene, clipper, dmGui::CLIPPING_MODE_NONE);
+    dmGui::SetNodeText(scene, text, "");
+    dmGui::SetNodePieFillAngle(scene, pie, 360.0f);
+    dmGui::SetNodeProperty(scene, pie, dmGui::PROPERTY_COLOR, Vector4(0, 1, 0, 1));
+    dmGameObject::Delete(m_Collection, go, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(Draw());
+
+    // The text draw must stay between the mask and the pie.
+    ASSERT_EQ(3u, dmRender::TestGetSortedRenderListCount(m_RenderContext));
+    uint32_t first = dmRender::TestGetSortedRenderListEntry(m_RenderContext, 0);
+    uint32_t second = dmRender::TestGetSortedRenderListEntry(m_RenderContext, 1);
+    uint32_t third = dmRender::TestGetSortedRenderListEntry(m_RenderContext, 2);
+    const dmRender::RenderListEntry& mask_entry = dmRender::TestGetRenderListEntry(m_RenderContext, first);
+    const dmRender::RenderListEntry& text_entry = dmRender::TestGetRenderListEntry(m_RenderContext, second);
+    const dmRender::RenderListEntry& pie_entry = dmRender::TestGetRenderListEntry(m_RenderContext, third);
+    ASSERT_EQ(mask_entry.m_Dispatch, pie_entry.m_Dispatch);
+    ASSERT_LT(mask_entry.m_Order, text_entry.m_Order);
+    ASSERT_LT(text_entry.m_Order, pie_entry.m_Order);
+
+    dmGameSystem::GuiRenderState* state = GetGuiRenderState(m_RenderContext);
+    ASSERT_NE((dmGameSystem::GuiRenderState*)0, state);
+    ASSERT_EQ(2u, state->m_GuiRenderObjects.Size());
+    ASSERT_EQ(1u, dmRender::TestGetTextRenderObjectCount(m_RenderContext));
+    const dmRender::RenderObject& mask = state->m_GuiRenderObjects[0].m_RenderObject;
+    const dmRender::RenderObject& glyphs = dmRender::TestGetTextRenderObject(m_RenderContext, 0);
+    const dmRender::RenderObject& slice = state->m_GuiRenderObjects[1].m_RenderObject;
+
+    ASSERT_EQ(6u, mask.m_VertexCount);
+    ASSERT_TRUE(mask.m_StencilTestParams.m_ClearBuffer);
+    ASSERT_EQ(0u, (uint32_t)mask.m_StencilTestParams.m_ColorBufferMask);
+    ASSERT_GT(mask.m_StencilTestParams.m_BufferMask, 0u);
+    ASSERT_GT(glyphs.m_VertexCount, 0u);
+    ASSERT_EQ(mask.m_StencilTestParams.m_Ref, glyphs.m_StencilTestParams.m_Ref);
+    ASSERT_EQ(mask.m_StencilTestParams.m_Ref, slice.m_StencilTestParams.m_Ref);
+    ASSERT_EQ(0u, glyphs.m_StencilTestParams.m_BufferMask);
+    ASSERT_EQ(0u, slice.m_StencilTestParams.m_BufferMask);
+
+    // Half a pie with eight perimeter vertices uses five vertex pairs
+    // plus one degenerate vertex at each end of the strip.
+    ASSERT_EQ(dmGraphics::PRIMITIVE_TRIANGLE_STRIP, slice.m_PrimitiveType);
+    ASSERT_EQ(12u, slice.m_VertexCount);
+    const dmGameSystem::BoxVertex& vertex = state->m_ClientVertexBuffer[slice.m_VertexStart];
+    ASSERT_EQ(1.0f, vertex.m_Color[0]);
+    ASSERT_EQ(0.0f, vertex.m_Color[1]);
+
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(0u, dmGraphics::GetDrawCount());
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// A texture removed from a GUI scene must survive its captured draw and be
+// released when the frame retires.
+TEST_F(CapturedGuiTest, DeleteDynamicTextureAfterCapture)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/gui/render_box_test1.goc", dmHashString64("/go")));
+    dmGui::HScene scene = GetGuiComponent(m_Collection)->m_Scene;
+    dmGui::HNode box = dmGui::GetNodeById(scene, "box");
+    dmhash_t name = dmHashString64("dynamic");
+    const uint8_t data[2 * 2 * 3] = {};
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::NewDynamicTexture(scene, name, 2, 2, dmImage::TYPE_RGB, dmImage::COMPRESSION_TYPE_NONE, false, data, sizeof(data)));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeTexture(scene, box, name));
+    dmGui::NodeTextureType type;
+    dmGui::HTextureSource source = dmGui::GetNodeTexture(scene, box, &type);
+    ASSERT_EQ(dmGui::NODE_TEXTURE_TYPE_TEXTURE, type);
+    dmGraphics::HTexture texture = ((dmGameSystem::TextureResource*)source)->m_Texture;
+
+    ASSERT_TRUE(Capture());
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::DeleteDynamicTexture(scene, name));
+    ASSERT_TRUE(dmGraphics::IsAssetHandleValid(m_GraphicsContext, texture));
+    ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, 0, m_UpdateContext.m_DT, 0));
+
+    dmGameSystem::GuiRenderState* state = GetGuiRenderState(m_RenderContext);
+    ASSERT_NE((dmGameSystem::GuiRenderState*)0, state);
+    ASSERT_EQ(1u, state->m_GuiRenderObjects.Size());
+    ASSERT_EQ(texture, state->m_GuiRenderObjects[0].m_RenderObject.m_Textures[0]);
+    ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, m_Collection));
+    dmGameSystem::EndRender(m_GameSystem);
+    ASSERT_FALSE(dmGraphics::IsAssetHandleValid(m_GraphicsContext, texture));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+#if defined(DM_THREADED_RENDERING) && DM_THREADED_RENDERING && defined(DM_HAS_THREADS)
+typedef ThreadedComponentTest<GuiTest> ThreadedGuiTest;
+
+// The native reader must be able to render all four boxes and five text
+// nodes after both the GUI scene and the owning collection have gone away.
+TEST_F(ThreadedGuiTest, ConsumeAfterCollectionDeletion)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/gui/gui_text_flush_test.goc", dmHashString64("/go")));
+    ASSERT_TRUE(Capture());
+    dmGameObject::DeleteCollection(m_Collection);
+    dmGameObject::PostUpdate(m_Register);
+    m_Collection = 0;
+
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(9u, dmGraphics::GetDrawCount());
+}
+#endif
 
 // Scripted curves reach the label render queue, retain their mapping across
 // replacements, and ignore stored size/arc properties while preserving the three lines.
@@ -2256,7 +2480,7 @@ TEST_F(LabelComponentTest, LabelScriptedCurve)
     ASSERT_NE((dmGameObject::HInstance)0, go);
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-    HTextLayout layout = QueueLabelAndGetTextLayout(m_RenderContext, m_Collection);
+    HTextLayout layout = QueueLabelAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_NE((HTextLayout)0, layout);
     ASSERT_EQ(3u, TextLayoutGetLineCount(layout));
     const dmRender::TestTextEntry entry = dmRender::TestGetQueuedText(m_RenderContext, 0);
@@ -2268,34 +2492,33 @@ TEST_F(LabelComponentTest, LabelScriptedCurve)
     Matrix4 transform = entry.m_Transform;
     dmGameObject::PropertyOptions options;
     const dmhash_t                label_id = dmHashString64("label");
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_RenderContext));
+    EndInlineCollection(m_GameSystem);
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK,
               dmGameObject::SetProperty(go, label_id, dmHashString64("line_break"), options, dmGameObject::PropertyVar(true)));
-    layout = PrepareLabelAndGetTextLayout(m_RenderContext, m_Collection);
+    layout = PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection);
     TextLayoutAcquire(layout);
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK,
               dmGameObject::SetProperty(go, label_id, dmHashString64("arc_angle"), options, dmGameObject::PropertyVar(90.0f)));
-    EXPECT_EQ(layout, PrepareLabelAndGetTextLayout(m_RenderContext, m_Collection));
+    EXPECT_EQ(layout, PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection));
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK,
               dmGameObject::SetProperty(go, label_id, dmHashString64("arc_radius"), options, dmGameObject::PropertyVar(10.0f)));
-    EXPECT_EQ(layout, PrepareLabelAndGetTextLayout(m_RenderContext, m_Collection));
+    EXPECT_EQ(layout, PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection));
     TextLayoutRelease(layout);
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK,
               dmGameObject::SetProperty(go, dmHashString64("label"), dmHashString64("size"), options, dmGameObject::PropertyVar(Vector3(1, 1, 0))));
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_RenderContext));
-    QueueLabelAndGetTextLayout(m_RenderContext, m_Collection);
+    QueueLabelAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_EQ(0, CompareLastQueuedTextTransform(m_RenderContext, transform));
     FontTextCurveRetain(curve);
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_RenderContext));
+    EndInlineCollection(m_GameSystem);
     dmGameSystem::CompLabelSetCurve(GetLabelComponent(go, label_id), 0);
-    ASSERT_GT(TextLayoutGetLineCount(PrepareLabelAndGetTextLayout(m_RenderContext, m_Collection)), 3u);
+    ASSERT_GT(TextLayoutGetLineCount(PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection)), 3u);
     dmGameSystem::CompLabelSetCurve(GetLabelComponent(go, label_id), curve);
     FontTextCurveRelease(curve);
-    QueueLabelAndGetTextLayout(m_RenderContext, m_Collection);
+    QueueLabelAndGetTextLayout(m_GameSystem, m_Collection);
     dmGameObject::Delete(m_Collection, go, false);
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
     ASSERT_GT(FontTextCurveGetLength(curve), 680.0f); // The queue still owns its reference.
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_RenderContext));
+    EndInlineCollection(m_GameSystem);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
@@ -2321,7 +2544,7 @@ TEST_F(GuiTest, GuiTextCurveLayout)
     dmGui::SetNodeTextCurve(scene, node, curve);
     FontTextCurveRelease(curve);
     dmGui::SetNodeText(scene, node, "Alpha\nBeta\nGamma");
-    GuiTextSubmitResult curved = QueueGuiAndGetTextLayout(m_RenderContext, m_Collection);
+    GuiTextSubmitResult curved = QueueGuiAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_EQ(3u, TextLayoutGetLineCount(curved.m_TextLayout));
     const dmRender::TestTextEntry entry = dmRender::TestGetQueuedText(m_RenderContext, 0);
     ASSERT_EQ(curve, entry.m_Curve);
@@ -2329,7 +2552,7 @@ TEST_F(GuiTest, GuiTextCurveLayout)
     ASSERT_EQ(0.0f, entry.m_Height);
     dmGui::SetNodeTextCurve(scene, node, 0);
     ASSERT_GT(FontTextCurveGetLength(curve), 180.0f);
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_RenderContext));
+    EndInlineCollection(m_GameSystem);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
@@ -2352,7 +2575,7 @@ TEST_F(GuiTest, GuiTextArcLayout)
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeTextArcRadius(scene, node, 200.0f));
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeTextArcAngle(scene, node, 90.0f));
     dmGui::SetNodeLineBreak(scene, node, false);
-    GuiTextSubmitResult curved = QueueGuiAndGetTextLayout(m_RenderContext, m_Collection);
+    GuiTextSubmitResult curved = QueueGuiAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_EQ(2u, TextLayoutGetLineCount(curved.m_TextLayout));
     const dmRender::TestTextEntry entry = dmRender::TestGetQueuedText(m_RenderContext, 0);
     ASSERT_EQ(200.0f, entry.m_ArcRadius);
@@ -2360,30 +2583,31 @@ TEST_F(GuiTest, GuiTextArcLayout)
     ASSERT_EQ(0.0f, entry.m_Width);
     ASSERT_EQ(0.0f, entry.m_Height);
     Matrix4 transform = entry.m_Transform;
+    EndInlineCollection(m_GameSystem);
     dmGui::SetNodeProperty(scene, node, dmGui::PROPERTY_SIZE, Vector4(800.0f, 1000.0f, 0.0f, 0.0f));
-    GuiTextSubmitResult resized = QueueGuiAndGetTextLayout(m_RenderContext, m_Collection);
+    GuiTextSubmitResult resized = QueueGuiAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_EQ(curved.m_TextLayout, resized.m_TextLayout);
     ASSERT_EQ(0, CompareLastQueuedTextTransform(m_RenderContext, transform));
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_RenderContext));
+    EndInlineCollection(m_GameSystem);
     dmGui::SetNodeProperty(scene, node, dmGui::PROPERTY_SIZE, Vector4(40.0f, 200.0f, 0.0f, 0.0f));
     dmGui::SetNodeLineBreak(scene, node, true);
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeTextArcRadius(scene, node, 30.0f));
-    ASSERT_GT(TextLayoutGetLineCount(QueueGuiAndGetTextLayout(m_RenderContext, m_Collection).m_TextLayout), 2u);
+    ASSERT_GT(TextLayoutGetLineCount(QueueGuiAndGetTextLayout(m_GameSystem, m_Collection).m_TextLayout), 2u);
     ASSERT_EQ(0, CompareLastQueuedTextTransform(m_RenderContext, transform));
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_RenderContext));
+    EndInlineCollection(m_GameSystem);
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeTextArcRadius(scene, node, 300.0f));
-    ASSERT_EQ(2u, TextLayoutGetLineCount(QueueGuiAndGetTextLayout(m_RenderContext, m_Collection).m_TextLayout));
+    ASSERT_EQ(2u, TextLayoutGetLineCount(QueueGuiAndGetTextLayout(m_GameSystem, m_Collection).m_TextLayout));
     ASSERT_EQ(0, CompareLastQueuedTextTransform(m_RenderContext, transform));
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_RenderContext));
+    EndInlineCollection(m_GameSystem);
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeTextArcRadius(scene, node, -300.0f));
-    ASSERT_EQ(2u, TextLayoutGetLineCount(QueueGuiAndGetTextLayout(m_RenderContext, m_Collection).m_TextLayout));
+    ASSERT_EQ(2u, TextLayoutGetLineCount(QueueGuiAndGetTextLayout(m_GameSystem, m_Collection).m_TextLayout));
     ASSERT_NEAR(300.0f * 1.5707963267948966f, dmGui::GetNodeTextSize(scene, node).getX(), 0.001f);
     ASSERT_EQ(-300.0f, dmRender::TestGetQueuedText(m_RenderContext, dmRender::TestGetQueuedTextCount(m_RenderContext) - 1).m_ArcRadius);
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_RenderContext));
+    EndInlineCollection(m_GameSystem);
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeTextArcAngle(scene, node, 10.0f));
-    ASSERT_GT(TextLayoutGetLineCount(PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection).m_TextLayout), 2u);
+    ASSERT_GT(TextLayoutGetLineCount(PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection).m_TextLayout), 2u);
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeTextArcAngle(scene, node, 0.0f));
-    ASSERT_GT(TextLayoutGetLineCount(PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection).m_TextLayout), 2u);
+    ASSERT_GT(TextLayoutGetLineCount(PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection).m_TextLayout), 2u);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
@@ -2408,7 +2632,7 @@ TEST_F(GuiTest, GuiCurvedTextPicking)
     dmGui::SetNodeLineBreak(scene, node, false);
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeTextArcRadius(scene, node, 200));
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeTextArcAngle(scene, node, 90));
-    HTextLayout layout = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection).m_TextLayout;
+    HTextLayout layout = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection).m_TextLayout;
     ASSERT_NE((HTextLayout)0, layout);
     const TextGlyph& glyph = TextLayoutGetGlyphs(layout)[0];
     const float      pivot = glyph.m_X + glyph.m_Width * 0.5f;
@@ -2476,41 +2700,36 @@ TEST_F(GuiTest, GuiPreparedTextLayoutInvalidation)
     dmGui::GetNodeTextLayout(scene, node, &text_layout);
     ASSERT_EQ((HTextLayout)0, text_layout.m_Handle);
 
-    GuiTextSubmitResult initial = QueueGuiAndGetTextLayout(m_RenderContext, m_Collection);
+    GuiTextSubmitResult initial = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_EQ(1u, initial.m_TextEntryCount);
     ASSERT_NE((HTextLayout)0, initial.m_TextLayout);
     ASSERT_EQ(0u, initial.m_TextBufferSize);
     ASSERT_EQ(dmHashString64("/gui/font_valid.ttf"), GetTextLayoutGlyphFontPathHash(dynamic_font_resource, initial.m_TextLayout));
 
     dmGui::GetNodeTextLayout(scene, node, &text_layout);
-    ASSERT_EQ(initial.m_TextLayout, text_layout.m_Handle);
+    CheckDrawLayout(text_layout.m_Handle, initial.m_TextLayout);
 
-    GuiTextSubmitResult repeated = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
+    GuiTextSubmitResult repeated = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_EQ(initial.m_TextLayout, repeated.m_TextLayout);
 
     dmGui::SetNodeText(scene, node, "Cache me differently");
-    GuiTextSubmitResult text_changed = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
+    GuiTextSubmitResult text_changed = PrepareChangedGuiLayout(m_GameSystem, m_Collection, initial.m_TextLayout);
     ASSERT_EQ(1u, text_changed.m_TextEntryCount);
-    ASSERT_NE(initial.m_TextLayout, text_changed.m_TextLayout);
     ASSERT_EQ(0u, text_changed.m_TextBufferSize);
 
     Vector4 size = dmGui::GetNodeProperty(scene, node, dmGui::PROPERTY_SIZE);
     size.setX(size.getX() + 32.0f);
     dmGui::SetNodeProperty(scene, node, dmGui::PROPERTY_SIZE, size);
-    GuiTextSubmitResult width_changed = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
-    ASSERT_NE(text_changed.m_TextLayout, width_changed.m_TextLayout);
+    GuiTextSubmitResult width_changed = PrepareChangedGuiLayout(m_GameSystem, m_Collection, text_changed.m_TextLayout);
 
     dmGui::SetNodeLineBreak(scene, node, false);
-    GuiTextSubmitResult line_break_changed = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
-    ASSERT_NE(width_changed.m_TextLayout, line_break_changed.m_TextLayout);
+    GuiTextSubmitResult line_break_changed = PrepareChangedGuiLayout(m_GameSystem, m_Collection, width_changed.m_TextLayout);
 
     dmGui::SetNodeTextLeading(scene, node, 1.5f);
-    GuiTextSubmitResult leading_changed = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
-    ASSERT_NE(line_break_changed.m_TextLayout, leading_changed.m_TextLayout);
+    GuiTextSubmitResult leading_changed = PrepareChangedGuiLayout(m_GameSystem, m_Collection, line_break_changed.m_TextLayout);
 
     dmGui::SetNodeTextTracking(scene, node, 0.5f);
-    GuiTextSubmitResult tracking_changed = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
-    ASSERT_NE(leading_changed.m_TextLayout, tracking_changed.m_TextLayout);
+    GuiTextSubmitResult tracking_changed = PrepareChangedGuiLayout(m_GameSystem, m_Collection, leading_changed.m_TextLayout);
 
     Vector4 position = dmGui::GetNodeProperty(scene, node, dmGui::PROPERTY_POSITION);
     position.setX(position.getX() + 10.0f);
@@ -2522,26 +2741,23 @@ TEST_F(GuiTest, GuiPreparedTextLayoutInvalidation)
     color.setW(0.8f);
     dmGui::SetNodeProperty(scene, node, dmGui::PROPERTY_COLOR, color);
 
-    GuiTextSubmitResult transform_color_changed = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
+    GuiTextSubmitResult transform_color_changed = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_EQ(tracking_changed.m_TextLayout, transform_color_changed.m_TextLayout);
 
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeFont(scene, node, "secondary_font"));
-    GuiTextSubmitResult font_changed = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
-    ASSERT_NE(transform_color_changed.m_TextLayout, font_changed.m_TextLayout);
+    GuiTextSubmitResult font_changed = PrepareChangedGuiLayout(m_GameSystem, m_Collection, transform_color_changed.m_TextLayout);
 
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeFont(scene, node, "dynamic_font"));
-    GuiTextSubmitResult dynamic_font_changed = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
-    ASSERT_NE(font_changed.m_TextLayout, dynamic_font_changed.m_TextLayout);
+    GuiTextSubmitResult dynamic_font_changed = PrepareChangedGuiLayout(m_GameSystem, m_Collection, font_changed.m_TextLayout);
 
     uint32_t dynamic_font_version = dmGameSystem::ResFontGetVersion(dynamic_font_resource);
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/gui/font_dyn_glyph_bank_test_1.fontc", 0));
     ASSERT_EQ(dynamic_font_version + 1, dmGameSystem::ResFontGetVersion(dynamic_font_resource));
 
-    GuiTextSubmitResult reloaded_font = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
-    ASSERT_NE(dynamic_font_changed.m_TextLayout, reloaded_font.m_TextLayout);
+    PrepareChangedGuiLayout(m_GameSystem, m_Collection, dynamic_font_changed.m_TextLayout);
 
     dmGui::SetNodeText(scene, node, "");
-    GuiTextSubmitResult empty_text = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
+    GuiTextSubmitResult empty_text = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_EQ(0u, empty_text.m_TextEntryCount);
     ASSERT_EQ((HTextLayout)0, empty_text.m_TextLayout);
     ASSERT_EQ(0u, empty_text.m_TextBufferSize);
@@ -2568,12 +2784,12 @@ TEST_F(GuiTest, GuiPreparedTextLayoutLifecycle)
     dmGui::HNode node = dmGui::GetNodeById(scene, "text");
     ASSERT_NE((dmGui::HNode)0, node);
 
-    GuiTextSubmitResult initial = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
+    GuiTextSubmitResult initial = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_NE((HTextLayout)0, initial.m_TextLayout);
 
     dmGui::TextLayout text_layout = {};
     dmGui::GetNodeTextLayout(scene, node, &text_layout);
-    ASSERT_EQ(initial.m_TextLayout, text_layout.m_Handle);
+    CheckDrawLayout(text_layout.m_Handle, initial.m_TextLayout);
 
     dmGui::HNode cloned_node = 0;
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::CloneNode(scene, node, &cloned_node));
@@ -2602,9 +2818,9 @@ TEST_F(GuiTest, GuiSelectedBaseStyle)
     ASSERT_EQ(dmHashString64("default"), dmGui::GetNodeTextStyle(scene, node));
     dmGui::SetNodeText(scene, node, "A<color=#ff0000>B</color>");
     dmGui::SetNodeTextStyle(scene, node, dmHashString64("link"));
-    HTextLayout layout = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection).m_TextLayout;
+    HTextLayout layout = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection).m_TextLayout;
     ASSERT_NE((HTextLayout)0, layout);
-    ASSERT_EQ(dmHashString64("link"), layout->m_BaseStyleName);
+    ASSERT_EQ(dmHashString64("link"), GetGuiTextLayout(scene, node)->m_BaseStyleName);
     ASSERT_GT(TextLayoutGetDecorationCount(layout), 0u);
     const float         color[] = { 1.0f, 1.0f, 1.0f, 1.0f };
     TextGlyphRenderData data;
@@ -2612,14 +2828,14 @@ TEST_F(GuiTest, GuiSelectedBaseStyle)
     ASSERT_EQ(1.0f, data.m_FaceColors.m_BottomLeft[0]);
     ASSERT_EQ(0.0f, data.m_FaceColors.m_BottomLeft[1]);
     dmGui::SetNodeTextStyle(scene, node, 0);
-    layout = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection).m_TextLayout;
-    ASSERT_EQ((dmhash_t)0, layout->m_BaseStyleName);
+    layout = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection).m_TextLayout;
+    ASSERT_EQ((dmhash_t)0, GetGuiTextLayout(scene, node)->m_BaseStyleName);
     ASSERT_EQ(0u, TextLayoutGetDecorationCount(layout));
     TextLayoutGetGlyphRenderData(layout, TextLayoutGetGlyphs(layout)[1], color, &data, true);
     ASSERT_EQ(1.0f, data.m_FaceColors.m_BottomLeft[0]);
     ASSERT_EQ(0.0f, data.m_FaceColors.m_BottomLeft[1]);
     dmGui::SetNodeTextStyle(scene, node, dmHashString64("missing"));
-    layout = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection).m_TextLayout;
+    layout = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection).m_TextLayout;
     ASSERT_NE((HTextLayout)0, layout);
     ASSERT_EQ(0u, TextLayoutGetDecorationCount(layout));
 
@@ -2631,13 +2847,13 @@ TEST_F(GuiTest, GuiSelectedBaseStyle)
     dmArray<uint8_t> buffer;
     ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&replacement, dmRenderDDF::FontMap::m_DDFDescriptor, buffer));
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(m_Factory, dmHashString64("/gui/font_dyn_glyph_bank_test_1.fontc"), buffer.Begin(), buffer.Size()));
-    layout = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection).m_TextLayout;
+    layout = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection).m_TextLayout;
     ASSERT_NE((HTextLayout)0, layout);
-    ASSERT_EQ(dmHashString64("link"), layout->m_BaseStyleName);
+    ASSERT_EQ(dmHashString64("link"), GetGuiTextLayout(scene, node)->m_BaseStyleName);
     ASSERT_EQ(0u, TextLayoutGetDecorationCount(layout));
-    ASSERT_EQ(layout, PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection).m_TextLayout);
+    ASSERT_EQ(layout, PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection).m_TextLayout);
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/gui/font_dyn_glyph_bank_test_1.fontc", 0));
-    layout = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection).m_TextLayout;
+    layout = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection).m_TextLayout;
     ASSERT_NE((HTextLayout)0, layout);
     ASSERT_GT(TextLayoutGetDecorationCount(layout), 0u);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
@@ -2660,7 +2876,7 @@ TEST_F(GuiTest, GuiPreparedRichTextLayout)
     ASSERT_NE((dmGui::HNode)0, node);
 
     dmGui::SetNodeText(scene, node, "Plain <color=#ff8040>orange</color> and <size=24>large</size>.");
-    GuiTextSubmitResult rich_text = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
+    GuiTextSubmitResult rich_text = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_EQ(1u, rich_text.m_TextEntryCount);
     ASSERT_NE((HTextLayout)0, rich_text.m_TextLayout);
     ASSERT_EQ(0u, rich_text.m_TextBufferSize);
@@ -2672,7 +2888,7 @@ TEST_F(GuiTest, GuiPreparedRichTextLayout)
 
     const char malformed_source[] = "<color=#ff8040>A</size>";
     dmGui::SetNodeText(scene, node, malformed_source);
-    GuiTextSubmitResult malformed_text = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
+    GuiTextSubmitResult malformed_text = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_EQ(1u, malformed_text.m_TextEntryCount);
     ASSERT_NE((HTextLayout)0, malformed_text.m_TextLayout);
     ASSERT_EQ(0u, malformed_text.m_TextBufferSize);
@@ -2716,11 +2932,13 @@ TEST_P(GuiLayoutObjectPivotTest, SpritePositionMatchesRender)
         ASSERT_NE(0, go);
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
         ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-        HTextLayout layout = QueueGuiAndGetTextLayout(m_RenderContext, m_Collection).m_TextLayout;
+        dmGui::HScene scene = GetGuiComponent(m_Collection)->m_Scene;
+        dmGui::HNode node = dmGui::GetNodeById(scene, "text");
+        HTextLayout layout = QueueGuiAndGetTextLayout(m_GameSystem, m_Collection).m_TextLayout;
         ASSERT_NE((HTextLayout)0, layout);
         ASSERT_GE(TextLayoutGetLineCount(layout), layout_object_text_cases[i].m_MinLineCount);
-        CheckLayoutObjectRenderPosition(L, m_RenderContext, Point3(320.0f, 240.0f, 0.0f), strcmp(GetParam(), "NW") == 0);
-        dmRender::ClearRenderObjects(m_RenderContext);
+        CheckLayoutObjectRenderPosition(L, m_RenderContext, GetGuiTextLayout(scene, node), Point3(320.0f, 240.0f, 0.0f), strcmp(GetParam(), "NW") == 0);
+        EndInlineCollection(m_GameSystem);
 
         lua_pushstring(L, strcmp(GetParam(), "NW") == 0 ? "CENTER" : "NW");
         lua_setglobal(L, "layout_object_pivot");
@@ -2732,9 +2950,9 @@ TEST_P(GuiLayoutObjectPivotTest, SpritePositionMatchesRender)
         ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(&url, &url, dmHashString64("sample"), 0, 0, 0, 0, 0, 0));
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
         ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-        ASSERT_EQ(layout, QueueGuiAndGetTextLayout(m_RenderContext, m_Collection).m_TextLayout);
-        CheckLayoutObjectRenderPosition(L, m_RenderContext, Point3(320.0f, 240.0f, 0.0f), strcmp(GetParam(), "NW") != 0);
-        dmRender::ClearRenderObjects(m_RenderContext);
+        ASSERT_EQ(layout, QueueGuiAndGetTextLayout(m_GameSystem, m_Collection).m_TextLayout);
+        CheckLayoutObjectRenderPosition(L, m_RenderContext, GetGuiTextLayout(scene, node), Point3(320.0f, 240.0f, 0.0f), strcmp(GetParam(), "NW") != 0);
+        EndInlineCollection(m_GameSystem);
         DeleteInstance(m_Collection, go);
     }
     dmResource::Release(m_Factory, font_resource);
@@ -2761,13 +2979,15 @@ TEST_F(GuiTest, GuiRichTextLinkInteraction)
     ASSERT_NE((dmGui::HNode)0, node);
     dmGui::SetNodeText(gui_component->m_Scene, node, "<link id=docs src=https://www.defold.com>Link</link>");
 
-    GuiTextSubmitResult initial = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
-    ASSERT_NE((HTextLayout)0, initial.m_TextLayout);
-    ASSERT_EQ(1u, TextLayoutGetObjectCount(initial.m_TextLayout));
-    ASSERT_EQ(1u, TextLayoutGetDecorationCount(initial.m_TextLayout));
+    GuiTextSubmitResult initial = QueueGuiAndGetTextLayout(m_GameSystem, m_Collection);
+    HTextLayout layout = GetGuiTextLayout(gui_component->m_Scene, node);
+    CheckDrawLayout(layout, initial.m_TextLayout);
+    ASSERT_NE((HTextLayout)0, layout);
+    ASSERT_EQ(1u, TextLayoutGetObjectCount(layout));
+    ASSERT_EQ(1u, TextLayoutGetDecorationCount(layout));
 
     TextGlyphRenderData before = {};
-    TextLayoutGetGlyphRenderData(initial.m_TextLayout, TextLayoutGetGlyphs(initial.m_TextLayout)[0], white, &before, true);
+    TextLayoutGetGlyphRenderData(layout, TextLayoutGetGlyphs(layout)[0], white, &before, true);
 
     dmGameObject::AcquireInputFocus(m_Collection, go);
     dmGameObject::InputAction input_action = {};
@@ -2777,17 +2997,23 @@ TEST_F(GuiTest, GuiRichTextLinkInteraction)
     ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, &input_action, 1));
 
     TextGlyphRenderData hovered = {};
-    TextLayoutGetGlyphRenderData(initial.m_TextLayout, TextLayoutGetGlyphs(initial.m_TextLayout)[0], white, &hovered, true);
+    TextLayoutGetGlyphRenderData(layout, TextLayoutGetGlyphs(layout)[0], white, &hovered, true);
     ASSERT_NE(before.m_FaceColors.m_BottomLeft[0], hovered.m_FaceColors.m_BottomLeft[0]);
-    ASSERT_EQ(0u, TextLayoutGetDecorationCount(initial.m_TextLayout));
+    ASSERT_EQ(0u, TextLayoutGetDecorationCount(layout));
     ASSERT_NEAR(0.25f, dmGui::GetNodeProperty(gui_component->m_Scene, node, dmGui::PROPERTY_COLOR).getX(), 0.0001f);
+
+    // The queued frame still has the original underline after hovering.
+    ASSERT_EQ(1u, TextLayoutGetDecorationCount(initial.m_TextLayout));
+    EndInlineCollection(m_GameSystem);
+    GuiTextSubmitResult next = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection);
+    ASSERT_EQ(0u, TextLayoutGetDecorationCount(next.m_TextLayout));
 
     for (float x = 307.0f; x <= 333.0f; x += 0.25f)
     {
         input_action.m_X = x;
         ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, &input_action, 1));
-        ASSERT_EQ(initial.m_TextLayout, gui_component->m_HoveredLayoutObject.m_Layout);
-        ASSERT_EQ(0u, TextLayoutGetDecorationCount(initial.m_TextLayout));
+        ASSERT_EQ(layout, gui_component->m_HoveredLayoutObject.m_Layout);
+        ASSERT_EQ(0u, TextLayoutGetDecorationCount(layout));
     }
 
     input_action.m_X = 500.0f;
@@ -2795,16 +3021,16 @@ TEST_F(GuiTest, GuiRichTextLinkInteraction)
     ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, &input_action, 1));
 
     TextGlyphRenderData unhovered = {};
-    TextLayoutGetGlyphRenderData(initial.m_TextLayout, TextLayoutGetGlyphs(initial.m_TextLayout)[0], white, &unhovered, true);
+    TextLayoutGetGlyphRenderData(layout, TextLayoutGetGlyphs(layout)[0], white, &unhovered, true);
     ASSERT_NEAR(before.m_FaceColors.m_BottomLeft[0], unhovered.m_FaceColors.m_BottomLeft[0], 0.0001f);
-    ASSERT_EQ(1u, TextLayoutGetDecorationCount(initial.m_TextLayout));
+    ASSERT_EQ(1u, TextLayoutGetDecorationCount(layout));
     ASSERT_NEAR(0.5f, dmGui::GetNodeProperty(gui_component->m_Scene, node, dmGui::PROPERTY_COLOR).getX(), 0.0001f);
 
     input_action.m_X = 307.0f;
     input_action.m_Y = 240.0f;
     input_action.m_Pressed = 1;
     ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, &input_action, 1));
-    ASSERT_EQ(0u, TextLayoutGetDecorationCount(initial.m_TextLayout));
+    ASSERT_EQ(0u, TextLayoutGetDecorationCount(layout));
     input_action.m_Pressed = 0;
     input_action.m_Released = 1;
     ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, &input_action, 1));
@@ -2812,10 +3038,12 @@ TEST_F(GuiTest, GuiRichTextLinkInteraction)
 
     const char sprite_markup[] = "<sprite id=icon src=/icon.png width=32px height=32px/>";
     dmGui::SetNodeText(gui_component->m_Scene, node, sprite_markup);
-    GuiTextSubmitResult sprite = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
-    ASSERT_NE((HTextLayout)0, sprite.m_TextLayout);
-    ASSERT_EQ(1u, TextLayoutGetObjectCount(sprite.m_TextLayout));
-    ASSERT_EQ(dmHashString64("sprite"), TextLayoutGetObjects(sprite.m_TextLayout)[0].m_Tag);
+    GuiTextSubmitResult sprite = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection);
+    layout = GetGuiTextLayout(gui_component->m_Scene, node);
+    CheckDrawLayout(layout, sprite.m_TextLayout);
+    ASSERT_NE((HTextLayout)0, layout);
+    ASSERT_EQ(1u, TextLayoutGetObjectCount(layout));
+    ASSERT_EQ(dmHashString64("sprite"), TextLayoutGetObjects(layout)[0].m_Tag);
 
     input_action = {};
     input_action.m_PositionSet = 1;
@@ -2851,8 +3079,9 @@ TEST_F(GuiTest, GuiRichTextLinkTargetFontReload)
     ASSERT_NE((dmGui::HNode)0, node);
     dmGui::SetNodeText(gui_component->m_Scene, node, "<link id=docs src=https://www.defold.com>Link</link>");
 
-    GuiTextSubmitResult initial = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
-    ASSERT_NE((HTextLayout)0, initial.m_TextLayout);
+    GuiTextSubmitResult initial = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection);
+    HTextLayout layout = GetGuiTextLayout(gui_component->m_Scene, node);
+    CheckDrawLayout(layout, initial.m_TextLayout);
 
     dmGameSystem::FontResource* font_resource = (dmGameSystem::FontResource*)dmGui::GetNodeFont(gui_component->m_Scene, node);
     ASSERT_NE((void*)0, font_resource);
@@ -2864,19 +3093,19 @@ TEST_F(GuiTest, GuiRichTextLinkTargetFontReload)
     input_action.m_X = 307.0f;
     input_action.m_Y = 240.0f;
     ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, &input_action, 1));
-    ASSERT_EQ(initial.m_TextLayout, gui_component->m_HoveredLayoutObject.m_Layout);
+    ASSERT_EQ(layout, gui_component->m_HoveredLayoutObject.m_Layout);
     ASSERT_EQ(font_resource, gui_component->m_HoveredLayoutObject.m_FontResource);
     ASSERT_EQ(font_version, gui_component->m_HoveredLayoutObject.m_FontVersion);
 
     input_action.m_Pressed = 1;
     ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, &input_action, 1));
-    ASSERT_EQ(initial.m_TextLayout, gui_component->m_PressedLayoutObject.m_Layout);
+    ASSERT_EQ(layout, gui_component->m_PressedLayoutObject.m_Layout);
     ASSERT_EQ(font_version, gui_component->m_PressedLayoutObject.m_FontVersion);
 
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/gui/font_dyn_glyph_bank_test_1.fontc", 0));
     ASSERT_EQ(font_version + 1, dmGameSystem::ResFontGetVersion(font_resource));
-    ASSERT_EQ(initial.m_TextLayout, gui_component->m_HoveredLayoutObject.m_Layout);
-    ASSERT_EQ(initial.m_TextLayout, gui_component->m_PressedLayoutObject.m_Layout);
+    ASSERT_EQ(layout, gui_component->m_HoveredLayoutObject.m_Layout);
+    ASSERT_EQ(layout, gui_component->m_PressedLayoutObject.m_Layout);
 
     input_action.m_X = 500.0f;
     input_action.m_Y = 400.0f;
@@ -2892,7 +3121,7 @@ TEST_F(GuiTest, GuiRichTextLinkTargetFontReload)
     input_action.m_Released = 0;
     ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, &input_action, 1));
     ASSERT_NE((HTextLayout)0, gui_component->m_HoveredLayoutObject.m_Layout);
-    ASSERT_NE(initial.m_TextLayout, gui_component->m_HoveredLayoutObject.m_Layout);
+    ASSERT_NE(layout, gui_component->m_HoveredLayoutObject.m_Layout);
     ASSERT_EQ(font_resource, gui_component->m_HoveredLayoutObject.m_FontResource);
     ASSERT_EQ(font_version + 1, gui_component->m_HoveredLayoutObject.m_FontVersion);
     ASSERT_NEAR(0.25f, dmGui::GetNodeProperty(gui_component->m_Scene, node, dmGui::PROPERTY_COLOR).getX(), 0.0001f);
@@ -2930,7 +3159,7 @@ TEST_F(GuiTest, GuiRichTextLinkInteractionUsesRenderLayerOrder)
     dmGui::MoveNodeBelow(scene, front, back);
     ASSERT_GT(dmGui::GetNodeLayerIndex(scene, front), dmGui::GetNodeLayerIndex(scene, back));
 
-    GuiTextSubmitResult prepared = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
+    GuiTextSubmitResult prepared = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_EQ(2u, prepared.m_TextEntryCount);
 
     dmGameObject::AcquireInputFocus(m_Collection, go);
@@ -2968,7 +3197,7 @@ TEST_F(GuiTest, GuiRichTextAnimationAdvances)
     ASSERT_NE((dmGui::HNode)0, node);
     dmGui::SetNodeText(gui_component->m_Scene, node, "<wave amplitude=4 hz=1 fit=span>Wave</wave>");
 
-    GuiTextSubmitResult initial = PrepareGuiAndGetTextLayout(m_RenderContext, m_Collection);
+    GuiTextSubmitResult initial = QueueGuiAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_NE((HTextLayout)0, initial.m_TextLayout);
     TextGlyphRenderData before = {};
     TextLayoutGetGlyphRenderData(initial.m_TextLayout, TextLayoutGetGlyphs(initial.m_TextLayout)[0], white, &before, true);
@@ -2979,26 +3208,67 @@ TEST_F(GuiTest, GuiRichTextAnimationAdvances)
 
     TextGlyphRenderData after = {};
     TextLayoutGetGlyphRenderData(initial.m_TextLayout, TextLayoutGetGlyphs(initial.m_TextLayout)[0], white, &after, true);
+    ASSERT_EQ(before.m_OffsetY, after.m_OffsetY);
+    EndInlineCollection(m_GameSystem);
+
+    GuiTextSubmitResult next = PrepareGuiAndGetTextLayout(m_GameSystem, m_Collection);
+    ASSERT_NE((HTextLayout)0, next.m_TextLayout);
+    TextLayoutGetGlyphRenderData(next.m_TextLayout, TextLayoutGetGlyphs(next.m_TextLayout)[0], white, &after, true);
     ASSERT_NE(before.m_OffsetY, after.m_OffsetY);
 
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+// A synchronous reload invalidates the captured font map. Skip its draw
+// and let the next update animate the text with the replacement font.
+TEST_F(GuiTest, ReloadFontAfterCapture)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/gui/gui_text_layout_cache.goc", dmHashString64("/go")));
+    dmGui::HScene scene = GetGuiComponent(m_Collection)->m_Scene;
+    dmGui::HNode node = dmGui::GetNodeById(scene, "text");
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeFont(scene, node, "secondary_font"));
+    dmGui::SetNodeText(scene, node, "<wave amplitude=4 hz=1>AB</wave>");
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    CaptureInlineFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT);
+    dmGui::TextLayout original = {};
+    dmGui::GetNodeTextLayout(scene, node, &original);
+    ASSERT_NE((HTextLayout)0, original.m_Handle);
+
+    // Two reloads can put the new map at the same address as the original.
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/gui/font_valid_font.fontc", 0));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/gui/font_valid_font.fontc", 0));
+    dmGraphics::ResetDrawCount();
+    ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, 0, m_UpdateContext.m_DT, 0));
+    ASSERT_EQ(0u, dmRender::TestGetQueuedTextCount(m_RenderContext));
+    ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, m_Collection));
+    dmGameSystem::EndRender(m_GameSystem);
+    ASSERT_EQ(0u, dmGraphics::GetDrawCount());
+
+    // Update must replace the stale layout before advancing its animation.
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    dmGui::TextLayout updated = {};
+    dmGui::GetNodeTextLayout(scene, node, &updated);
+    ASSERT_NE((HTextLayout)0, updated.m_Handle);
+    ASSERT_NE(original.m_Key, updated.m_Key);
+    DrawAndInspectInlineCollection(m_GameSystem, m_Collection);
+    CheckDrawLayout(updated.m_Handle, GetSingleQueuedLayout(m_RenderContext));
+    ASSERT_EQ(1u, dmGraphics::GetDrawCount());
+    EndInlineCollection(m_GameSystem);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 TEST_F(GuiTest, GuiPreparedTextLayoutDestroyedBeforeDraw)
 {
-    // The GUI node can clear its cached prepared layout after queueing text but
-    // before DrawRenderList. The queued render entry still needs its own ref.
+    // Clearing the node's layout after capture must leave the draw layout alive.
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
 
     dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/gui/gui_text_layout_cache.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
     ASSERT_NE(0, go);
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_RenderContext));
 
-    GuiTextSubmitResult initial = QueueGuiAndGetTextLayout(m_RenderContext, m_Collection);
-    ASSERT_EQ(1u, initial.m_TextEntryCount);
-    ASSERT_NE((HTextLayout)0, initial.m_TextLayout);
+    CaptureInlineFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT);
 
     dmGameSystem::GuiComponent* gui_component = GetGuiComponent(m_Collection);
     ASSERT_NE((void*)0, gui_component);
@@ -3007,15 +3277,15 @@ TEST_F(GuiTest, GuiPreparedTextLayoutDestroyedBeforeDraw)
     dmGui::HNode node = dmGui::GetNodeById(scene, "text");
     ASSERT_NE((dmGui::HNode)0, node);
 
-    dmGui::TextLayout text_layout = {};
-    dmGui::GetNodeTextLayout(scene, node, &text_layout);
-    ASSERT_EQ(initial.m_TextLayout, text_layout.m_Handle);
+    HTextLayout layout = GetGuiTextLayout(scene, node);
+    ASSERT_NE((HTextLayout)0, layout);
+    HTextLayout captured = layout->m_DrawLayout;
+    ASSERT_NE((HTextLayout)0, captured);
 
     dmGui::TextLayout cleared_layout = {};
     dmGui::SetNodeTextLayout(scene, node, cleared_layout);
 
-    dmRender::DrawRenderList(m_RenderContext, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_RenderContext));
+    DrawTextFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT, captured);
 
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
@@ -3033,7 +3303,7 @@ TEST_F(LabelComponentTest, LabelArcProperties)
     dmGameObject::PropertyOptions options;
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, label_id, dmHashString64("text"), options,
                                                                           dmGameObject::PropertyVar("AA\nAA")));
-    HTextLayout straight = PrepareLabelAndGetTextLayout(m_RenderContext, m_Collection);
+    HTextLayout straight = PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_NE((HTextLayout)0, straight);
     ASSERT_EQ(2u, TextLayoutGetLineCount(straight));
     const char* names[] = { "arc_radius", "arc_angle" };
@@ -3050,7 +3320,9 @@ TEST_F(LabelComponentTest, LabelArcProperties)
         ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::GetProperty(go, label_id, property, options, desc));
         ASSERT_EQ(authored[i], desc.m_Variant.m_Number);
     }
-    ASSERT_EQ(straight, QueueLabelAndGetTextLayout(m_RenderContext, m_Collection));
+
+    DrawAndInspectInlineCollection(m_GameSystem, m_Collection);
+    ASSERT_EQ(straight, GetSingleQueuedLayout(m_RenderContext));
     const dmRender::TestTextEntry entry = dmRender::TestGetQueuedText(m_RenderContext, 0);
     ASSERT_EQ(authored[0], entry.m_ArcRadius);
     ASSERT_EQ(authored[1], entry.m_ArcAngle);
@@ -3062,8 +3334,7 @@ TEST_F(LabelComponentTest, LabelArcProperties)
               dmGameObject::SetProperty(go, label_id, dmHashString64("arc_angle"), options, dmGameObject::PropertyVar(-1.0f)));
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_UNSUPPORTED_VALUE,
               dmGameObject::SetProperty(go, label_id, dmHashString64("arc_radius"), options, dmGameObject::PropertyVar(INFINITY)));
-    dmRender::DrawRenderList(m_RenderContext, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_RenderContext));
+    EndInlineCollection(m_GameSystem);
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK,
               dmGameObject::SetProperty(go, label_id, dmHashString64("text"), options, dmGameObject::PropertyVar("Alpha beta gamma\nDelta epsilon")));
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK,
@@ -3072,34 +3343,34 @@ TEST_F(LabelComponentTest, LabelArcProperties)
               dmGameObject::SetProperty(go, label_id, dmHashString64("line_break"), options, dmGameObject::PropertyVar(true)));
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK,
               dmGameObject::SetProperty(go, label_id, dmHashString64("arc_radius"), options, dmGameObject::PropertyVar(30.0f)));
-    HTextLayout curved = QueueLabelAndGetTextLayout(m_RenderContext, m_Collection);
+    HTextLayout curved = QueueLabelAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_GT(TextLayoutGetLineCount(curved), 2u);
     ASSERT_EQ(0, CompareLastQueuedTextTransform(m_RenderContext, transform));
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_RenderContext));
+    EndInlineCollection(m_GameSystem);
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK,
               dmGameObject::SetProperty(go, label_id, dmHashString64("line_break"), options, dmGameObject::PropertyVar(false)));
-    ASSERT_EQ(2u, TextLayoutGetLineCount(PrepareLabelAndGetTextLayout(m_RenderContext, m_Collection)));
+    ASSERT_EQ(2u, TextLayoutGetLineCount(PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection)));
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK,
               dmGameObject::SetProperty(go, label_id, dmHashString64("line_break"), options, dmGameObject::PropertyVar(true)));
-    ASSERT_GT(TextLayoutGetLineCount(PrepareLabelAndGetTextLayout(m_RenderContext, m_Collection)), 2u);
+    ASSERT_GT(TextLayoutGetLineCount(PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection)), 2u);
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK,
               dmGameObject::SetProperty(go, label_id, dmHashString64("arc_radius"), options, dmGameObject::PropertyVar(200.0f)));
-    ASSERT_EQ(2u, TextLayoutGetLineCount(QueueLabelAndGetTextLayout(m_RenderContext, m_Collection)));
+    ASSERT_EQ(2u, TextLayoutGetLineCount(QueueLabelAndGetTextLayout(m_GameSystem, m_Collection)));
     ASSERT_EQ(0, CompareLastQueuedTextTransform(m_RenderContext, transform));
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_RenderContext));
+    EndInlineCollection(m_GameSystem);
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK,
               dmGameObject::SetProperty(go, label_id, dmHashString64("arc_radius"), options, dmGameObject::PropertyVar(-200.0f)));
-    ASSERT_EQ(2u, TextLayoutGetLineCount(PrepareLabelAndGetTextLayout(m_RenderContext, m_Collection)));
+    ASSERT_EQ(2u, TextLayoutGetLineCount(PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection)));
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK,
               dmGameObject::SetProperty(go, label_id, dmHashString64("arc_angle"), options, dmGameObject::PropertyVar(15.0f)));
-    ASSERT_GT(TextLayoutGetLineCount(PrepareLabelAndGetTextLayout(m_RenderContext, m_Collection)), 2u);
+    ASSERT_GT(TextLayoutGetLineCount(PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection)), 2u);
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK,
               dmGameObject::SetProperty(go, label_id, dmHashString64("arc_angle"), options, dmGameObject::PropertyVar(0.0f)));
-    HTextLayout wrapped = PrepareLabelAndGetTextLayout(m_RenderContext, m_Collection);
+    HTextLayout wrapped = PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_GT(TextLayoutGetLineCount(wrapped), 2u);
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK,
               dmGameObject::SetProperty(go, label_id, dmHashString64("arc_angle"), options, dmGameObject::PropertyVar(90.0f)));
-    ASSERT_EQ(2u, TextLayoutGetLineCount(PrepareLabelAndGetTextLayout(m_RenderContext, m_Collection)));
+    ASSERT_EQ(2u, TextLayoutGetLineCount(PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection)));
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
@@ -3161,11 +3432,7 @@ TEST_F(LabelComponentTest, BlendModes)
         ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(&replacement, dmGameSystemDDF::LabelDesc::m_DDFDescriptor, buffer));
         ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(m_Factory, dmHashString64(path), buffer.Begin(), buffer.Size()));
 
-        dmRender::ClearRenderObjects(m_RenderContext);
-        dmRender::RenderListBegin(m_RenderContext);
-        ASSERT_TRUE(dmGameObject::Render(m_Collection));
-        dmRender::RenderListEnd(m_RenderContext);
-        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT));
+        DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_BACK_TO_FRONT);
         ASSERT_EQ(1u, dmRender::TestGetTextRenderObjectCount(context));
         const dmRender::RenderObject& ro = dmRender::TestGetTextRenderObject(context, 0);
         ASSERT_TRUE(ro.m_SetBlendFactors);
@@ -3235,11 +3502,12 @@ TEST_P(LabelLayoutObjectPivotTest, SpritePositionMatchesRender)
         ASSERT_NE(0, go);
         ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
         ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-        HTextLayout layout = QueueLabelAndGetTextLayout(m_RenderContext, m_Collection);
+        HTextLayout layout = QueueLabelAndGetTextLayout(m_GameSystem, m_Collection);
         ASSERT_NE((HTextLayout)0, layout);
         ASSERT_GE(TextLayoutGetLineCount(layout), layout_object_text_cases[i].m_MinLineCount);
-        CheckLayoutObjectRenderPosition(L, m_RenderContext, Point3(0.0f, 0.0f, 0.0f), strcmp(GetParam(), "NW") == 0);
-        dmRender::ClearRenderObjects(m_RenderContext);
+        dmGameSystem::LabelComponent* label = GetLabelComponent(go, dmHashString64("label"));
+        CheckLayoutObjectRenderPosition(L, m_RenderContext, dmGameSystem::CompLabelGetTextLayout(label), Point3(0.0f, 0.0f, 0.0f), strcmp(GetParam(), "NW") == 0);
+        EndInlineCollection(m_GameSystem);
         DeleteInstance(m_Collection, go);
     }
     dmResource::Release(m_Factory, resource);
@@ -3502,7 +3770,7 @@ TEST_F(LabelComponentTest, LabelPreparedTextLayoutInvalidation)
     dmRender::TextMetrics initial_metrics = {};
     dmGameSystem::CompLabelGetTextMetrics(label_component, initial_metrics);
     ASSERT_GT(initial_metrics.m_Width, 0.0f);
-    ASSERT_NE((HTextLayout)0, RenderLabelAndGetTextLayout(m_RenderContext, m_Collection));
+    ASSERT_NE((HTextLayout)0, RenderLabelAndGetTextLayout(m_GameSystem, m_Collection));
 
     dmGameObject::PropertyOptions options;
     const char malformed_text[] = "<color=#ff8040>A</size>";
@@ -3517,14 +3785,14 @@ TEST_F(LabelComponentTest, LabelPreparedTextLayoutInvalidation)
     dmRender::TextMetrics text_metrics = {};
     dmGameSystem::CompLabelGetTextMetrics(label_component, text_metrics);
     ASSERT_GT(text_metrics.m_Width, initial_metrics.m_Width);
-    ASSERT_NE((HTextLayout)0, RenderLabelAndGetTextLayout(m_RenderContext, m_Collection));
+    ASSERT_NE((HTextLayout)0, RenderLabelAndGetTextLayout(m_GameSystem, m_Collection));
 
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, label_id, dmHashString64("tracking"), options, dmGameObject::PropertyVar(1.0f)));
 
     dmRender::TextMetrics tracking_metrics = {};
     dmGameSystem::CompLabelGetTextMetrics(label_component, tracking_metrics);
     ASSERT_GT(tracking_metrics.m_Width, text_metrics.m_Width);
-    ASSERT_NE((HTextLayout)0, RenderLabelAndGetTextLayout(m_RenderContext, m_Collection));
+    ASSERT_NE((HTextLayout)0, RenderLabelAndGetTextLayout(m_GameSystem, m_Collection));
 
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, label_id, dmHashString64("line_break"), options, dmGameObject::PropertyVar(true)));
 
@@ -3532,21 +3800,21 @@ TEST_F(LabelComponentTest, LabelPreparedTextLayoutInvalidation)
     dmGameSystem::CompLabelGetTextMetrics(label_component, wrapped_metrics);
     ASSERT_GT(wrapped_metrics.m_LineCount, 1u);
     ASSERT_GT(wrapped_metrics.m_Height, tracking_metrics.m_Height);
-    ASSERT_NE((HTextLayout)0, RenderLabelAndGetTextLayout(m_RenderContext, m_Collection));
+    ASSERT_NE((HTextLayout)0, RenderLabelAndGetTextLayout(m_GameSystem, m_Collection));
 
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, label_id, dmHashString64("leading"), options, dmGameObject::PropertyVar(2.0f)));
 
     dmRender::TextMetrics leading_metrics = {};
     dmGameSystem::CompLabelGetTextMetrics(label_component, leading_metrics);
     ASSERT_GT(leading_metrics.m_Height, wrapped_metrics.m_Height);
-    ASSERT_NE((HTextLayout)0, RenderLabelAndGetTextLayout(m_RenderContext, m_Collection));
+    ASSERT_NE((HTextLayout)0, RenderLabelAndGetTextLayout(m_GameSystem, m_Collection));
 
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, label_id, dmHashString64("size"), options, dmGameObject::PropertyVar(Vector3(1000.0f, 1.0f, 1.0f))));
 
     dmRender::TextMetrics resized_metrics = {};
     dmGameSystem::CompLabelGetTextMetrics(label_component, resized_metrics);
     ASSERT_LT(resized_metrics.m_Height, leading_metrics.m_Height);
-    ASSERT_NE((HTextLayout)0, RenderLabelAndGetTextLayout(m_RenderContext, m_Collection));
+    ASSERT_NE((HTextLayout)0, RenderLabelAndGetTextLayout(m_GameSystem, m_Collection));
 
     dmGameSystem::FontResource* dynamic_font_resource = 0;
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/font/dyn_glyph_bank_test_1.fontc", (void**) &dynamic_font_resource));
@@ -3560,7 +3828,7 @@ TEST_F(LabelComponentTest, LabelPreparedTextLayoutInvalidation)
     dmGameSystem::CompLabelGetTextMetrics(label_component, dynamic_font_metrics);
     ASSERT_GT(dynamic_font_metrics.m_Width, 0.0f);
 
-    HTextLayout dynamic_font_layout = PrepareLabelAndGetTextLayout(m_RenderContext, m_Collection);
+    HTextLayout dynamic_font_layout = PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_NE((HTextLayout)0, dynamic_font_layout);
     ASSERT_EQ(default_dynamic_ttf, GetTextLayoutGlyphFontPathHash(dynamic_font_resource, dynamic_font_layout));
 
@@ -3572,7 +3840,7 @@ TEST_F(LabelComponentTest, LabelPreparedTextLayoutInvalidation)
     dmGameSystem::CompLabelGetTextMetrics(label_component, reloaded_dynamic_font_metrics);
     ASSERT_GT(reloaded_dynamic_font_metrics.m_Width, 0.0f);
 
-    HTextLayout reloaded_dynamic_font_layout = PrepareLabelAndGetTextLayout(m_RenderContext, m_Collection);
+    HTextLayout reloaded_dynamic_font_layout = PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_NE((HTextLayout)0, reloaded_dynamic_font_layout);
     ASSERT_EQ(default_dynamic_ttf, GetTextLayoutGlyphFontPathHash(dynamic_font_resource, reloaded_dynamic_font_layout));
 
@@ -3601,7 +3869,7 @@ TEST_F(LabelComponentTest, LabelPreparedTextLayoutInvalidation)
     dmRender::TextMetrics font_metrics = {};
     dmGameSystem::CompLabelGetTextMetrics(font_label_component, font_metrics);
     ASSERT_GT(font_metrics.m_Width, 0.0f);
-    ASSERT_NE((HTextLayout)0, RenderLabelAndGetTextLayout(m_RenderContext, m_Collection));
+    ASSERT_NE((HTextLayout)0, RenderLabelAndGetTextLayout(m_GameSystem, m_Collection));
 
     dmResource::Release(m_Factory, replacement_font_resource);
 
@@ -3714,7 +3982,7 @@ TEST_F(LabelComponentTest, LabelRichTextLinkHover)
     ASSERT_NE((HFontTextCurve)0, curve);
     dmGameSystem::CompLabelSetCurve(label_component, curve);
     FontTextCurveRelease(curve);
-    layout = QueueLabelAndGetTextLayout(m_RenderContext, m_Collection);
+    layout = QueueLabelAndGetTextLayout(m_GameSystem, m_Collection);
     const dmRender::TestTextEntry entry = dmRender::TestGetQueuedText(m_RenderContext, dmRender::TestGetQueuedTextCount(m_RenderContext) - 1);
     const TextLine&            line = TextLayoutGetLines(layout)[0];
     const TextGlyph&           glyph = TextLayoutGetGlyphs(layout)[line.m_Index];
@@ -3727,7 +3995,8 @@ TEST_F(LabelComponentTest, LabelRichTextLinkHover)
     input_action.m_X = point.getX();
     input_action.m_Y = point.getY();
     ASSERT_EQ(dmGameObject::UPDATE_RESULT_OK, dmGameObject::DispatchInput(m_Collection, &input_action, 1));
-    ASSERT_EQ(0u, TextLayoutGetDecorationCount(layout));
+    ASSERT_EQ(0u, TextLayoutGetDecorationCount(dmGameSystem::CompLabelGetTextLayout(label_component)));
+    EndInlineCollection(m_GameSystem);
 
     DeleteInstance(m_Collection, go);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
@@ -3803,18 +4072,17 @@ TEST_F(LabelComponentTest, LabelPreparedTextLayoutDestroyedBeforeDraw)
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
 
-    // Queue a prepared layout, then invalidate the label before the queued text
-    // is consumed. Without render-queue ownership this used to crash later in
-    // CreateFontVertexDataFromTextLayout()/OutputGlyph() on a freed layout.
-    HTextLayout prepared_layout = QueueLabelAndGetTextLayout(m_RenderContext, m_Collection);
-    ASSERT_NE((HTextLayout)0, prepared_layout);
+    CaptureInlineFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT);
+    HTextLayout layout = dmGameSystem::CompLabelGetTextLayout(GetLabelComponent(go, label_id));
+    ASSERT_NE((HTextLayout)0, layout);
+    HTextLayout captured = layout->m_DrawLayout;
+    ASSERT_NE((HTextLayout)0, captured);
 
     dmGameObject::PropertyOptions options = {};
     ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK,
               dmGameObject::SetProperty(go, label_id, dmHashString64("tracking"), options, dmGameObject::PropertyVar(1.0f)));
 
-    dmRender::DrawRenderList(m_RenderContext, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
-    ASSERT_EQ(dmRender::RESULT_OK, dmRender::ClearRenderObjects(m_RenderContext));
+    DrawTextFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT, captured);
 
     DeleteInstance(m_Collection, go);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
@@ -3828,9 +4096,6 @@ TEST_F(LabelComponentTest, LabelPreparedTextLayoutFallbackMutation)
     const char* extra_ttf_path = "/font/NotoSansArabic-Regular.ttf";
     const dmhash_t extra_ttf_hash = dmHashString64(extra_ttf_path);
     const dmhash_t default_ttf_hash = dmHashString64("/font/valid.ttf");
-#if !defined(FONT_USE_HARFBUZZ) || !defined(FONT_USE_SKRIBIDI)
-    (void)extra_ttf_hash;
-#endif
 
     uint32_t extra_ttf_size = 0;
     uint8_t* extra_ttf_data = dmTestUtil::ReadHostFile("src/gamesys/test/font/NotoSansArabic-Regular.ttf", &extra_ttf_size);
@@ -3869,14 +4134,14 @@ TEST_F(LabelComponentTest, LabelPreparedTextLayoutFallbackMutation)
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
 
-    HTextLayout initial_layout = PrepareLabelAndGetTextLayout(m_RenderContext, m_Collection);
+    HTextLayout initial_layout = PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_NE((HTextLayout)0, initial_layout);
     ASSERT_EQ(default_ttf_hash, GetTextLayoutGlyphFontPathHash(dynamic_font_resource, initial_layout));
 
     lua_State* L = m_Scriptlibcontext.m_LuaState;
     ASSERT_TRUE(RunString(L, "font.add_font(hash(\"/font/dyn_glyph_bank_test_1.fontc\"), \"/font/NotoSansArabic-Regular.ttf\")"));
 
-    HTextLayout added_layout = PrepareLabelAndGetTextLayout(m_RenderContext, m_Collection);
+    HTextLayout added_layout = PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_NE((HTextLayout)0, added_layout);
     dmhash_t added_font_hash = GetTextLayoutGlyphFontPathHash(dynamic_font_resource, added_layout);
 #if defined(FONT_USE_HARFBUZZ) && defined(FONT_USE_SKRIBIDI)
@@ -3885,9 +4150,19 @@ TEST_F(LabelComponentTest, LabelPreparedTextLayoutFallbackMutation)
     ASSERT_EQ(default_ttf_hash, added_font_hash);
 #endif
 
-    ASSERT_TRUE(RunString(L, "font.remove_font(hash(\"/font/dyn_glyph_bank_test_1.fontc\"), \"/font/NotoSansArabic-Regular.ttf\")"));
+    // Removing a fallback after capture drops the font collection's reference.
+    // The frame still needs its own reference until the last draw has finished.
+    uint32_t before = dmResource::GetRefCount(m_Factory, extra_ttf_hash);
+    CaptureInlineFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT);
+    uint32_t captured = dmResource::GetRefCount(m_Factory, extra_ttf_hash);
+    ASSERT_GT(captured, before);
 
-    HTextLayout removed_layout = PrepareLabelAndGetTextLayout(m_RenderContext, m_Collection);
+    ASSERT_TRUE(RunString(L, "font.remove_font(hash(\"/font/dyn_glyph_bank_test_1.fontc\"), \"/font/NotoSansArabic-Regular.ttf\")"));
+    ASSERT_EQ(captured - 1, dmResource::GetRefCount(m_Factory, extra_ttf_hash));
+    DrawTextFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT, added_layout);
+    ASSERT_EQ(captured - 2, dmResource::GetRefCount(m_Factory, extra_ttf_hash));
+
+    HTextLayout removed_layout = PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection);
     ASSERT_NE((HTextLayout)0, removed_layout);
     ASSERT_EQ(default_ttf_hash, GetTextLayoutGlyphFontPathHash(dynamic_font_resource, removed_layout));
 
@@ -3932,11 +4207,7 @@ TEST_F(GuiTest, TextBlendModes)
             dmGui::SetNodeBlendMode(scene, nodes[i], modes[frame_modes[frame][i]]);
         }
 
-        dmRender::ClearRenderObjects(m_RenderContext);
-        dmRender::RenderListBegin(m_RenderContext);
-        ASSERT_TRUE(dmGameObject::Render(m_Collection));
-        dmRender::RenderListEnd(m_RenderContext);
-        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT));
+        DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_BACK_TO_FRONT);
 
         uint32_t expected_batches = frame % 2 == 0 ? 4 : 1;
         ASSERT_EQ(expected_batches, dmRender::TestGetTextRenderObjectCount(context));
@@ -3982,7 +4253,7 @@ TEST_F(GuiTest, SharedVertexBufferUpload)
 
     dmGameSystem::GuiWorld* world = GetGuiComponent(m_Collection)->m_World;
     ASSERT_EQ(scene_count, world->m_Components.Size());
-    dmGraphics::HVertexBuffer buffer = (dmGraphics::HVertexBuffer)world->m_VertexBuffer;
+    dmGameSystem::GuiRenderState* state = 0;
     dmRender::HRenderContext render_context = (dmRender::HRenderContext)m_RenderContext;
     const char* box_ids[] = {"box1", "box2", "box3", "box4"};
     const uint32_t enabled_scenes[] = {4, 2, 0, 4, 4};
@@ -4007,40 +4278,55 @@ TEST_F(GuiTest, SharedVertexBufferUpload)
         uint32_t expected_boxes = boxes_visible ? enabled_scenes[frame] * 4 : 0;
         uint32_t expected_vertices = expected_boxes * 6;
         uint32_t expected_bytes = expected_vertices * sizeof(dmGameSystem::BoxVertex);
-        uint32_t uploads_before = dmGraphics::TestGetVertexBufferUploads(buffer).m_DataSetCount;
-        uint64_t bytes_before = dmGraphics::TestGetVertexBufferUploads(buffer).m_DataSetBytes;
-        dmRender::ClearRenderObjects(m_RenderContext);
+        uint32_t uploads_before = state ? dmGraphics::TestGetVertexBufferUploads(state->m_VertexBuffer).m_DataSetCount : 0;
+        uint64_t bytes_before = state ? dmGraphics::TestGetVertexBufferUploads(state->m_VertexBuffer).m_DataSetBytes : 0;
+
+        // Both passes must share the same upload.
         dmGraphics::ResetDrawCount();
-        dmRender::RenderListBegin(m_RenderContext);
-        ASSERT_TRUE(dmGameObject::Render(m_Collection));
-        dmRender::RenderListEnd(m_RenderContext);
+        DrawInlineCollection(m_GameSystem, m_Collection, 0, 2, dmRender::SORT_BACK_TO_FRONT);
+
+        // Only frames with box geometry submit the GUI dispatch.
+        if (expected_vertices)
+        {
+            state = GetGuiRenderState(m_RenderContext);
+        }
+
+        ASSERT_NE((dmGameSystem::GuiRenderState*)0, state);
+        dmGraphics::HVertexBuffer buffer = state->m_VertexBuffer;
 
         EXPECT_EQ(expected_vertices ? 1U : 0U, dmGraphics::TestGetVertexBufferUploads(buffer).m_DataSetCount - uploads_before);
         EXPECT_EQ((uint64_t)expected_bytes, dmGraphics::TestGetVertexBufferUploads(buffer).m_DataSetBytes - bytes_before);
-        ASSERT_EQ(expected_vertices, world->m_ClientVertexBuffer.Size());
-        ASSERT_EQ(expected_boxes, world->m_GuiRenderObjects.Size());
+        ASSERT_EQ(expected_vertices, state->m_ClientVertexBuffer.Size());
+        ASSERT_EQ(expected_boxes, state->m_GuiRenderObjects.Size());
         if (expected_vertices)
         {
-            ASSERT_EQ(expected_bytes, dmGraphics::GetVertexBufferSize(world->m_VertexBuffer));
-            ASSERT_EQ(0, memcmp(dmGraphics::TestGetVertexBufferData(buffer), world->m_ClientVertexBuffer.Begin(), expected_bytes));
+            ASSERT_EQ(expected_bytes, dmGraphics::GetVertexBufferSize(state->m_VertexBuffer));
+            ASSERT_EQ(0, memcmp(dmGraphics::TestGetVertexBufferData(buffer), state->m_ClientVertexBuffer.Begin(), expected_bytes));
         }
+
         for (uint32_t i = 0; i < expected_boxes; ++i)
         {
-            const dmRender::RenderObject& ro = world->m_GuiRenderObjects[i].m_RenderObject;
-            ASSERT_EQ(world->m_VertexBuffer, ro.m_VertexBuffer);
+            const dmRender::RenderObject& ro = state->m_GuiRenderObjects[i].m_RenderObject;
+            ASSERT_EQ(state->m_VertexBuffer, ro.m_VertexBuffer);
             ASSERT_EQ(i * 6, ro.m_VertexStart);
             ASSERT_EQ(6U, ro.m_VertexCount);
             if (i > 0)
-                ASSERT_LT(world->m_GuiRenderObjects[i - 1].m_SortOrder, world->m_GuiRenderObjects[i].m_SortOrder);
+            {
+                ASSERT_LT(state->m_GuiRenderObjects[i - 1].m_SortOrder, state->m_GuiRenderObjects[i].m_SortOrder);
+            }
         }
 
-        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT));
-        // Retained slots survive disabled frames; count entries selected for this draw.
+        // Retained slots survive disabled frames. Count only the entries selected for this draw.
         ASSERT_EQ(expected_boxes + enabled_scenes[frame] * 5, dmRender::TestGetSortedRenderListCount(render_context));
         if (enabled_scenes[frame])
+        {
             ASSERT_GT(dmGraphics::GetDrawCount(), 0U);
+        }
         else
+        {
             ASSERT_EQ(0U, dmGraphics::GetDrawCount());
+        }
+
         dmGraphics::Flip(m_GraphicsContext);
     }
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
@@ -4093,20 +4379,20 @@ TEST_F(GuiTest, Slice9PivotSizeAndFlips)
     };
     const float expected_u[4] = {0, 0.03125f, 0.4375f, 0.5f};
     const float expected_v[4] = {0.5f, 0.578125f, 0.953125f, 1};
-    const uint32_t component_type = dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("guic"));
-    dmGameSystem::GuiWorld* world = (dmGameSystem::GuiWorld*) dmGameObject::GetWorld(m_Collection, component_type);
     for (uint32_t flip = 0; flip < 4; ++flip)
     {
         animation->m_FlipHorizontal = (flip & 1) != 0;
         animation->m_FlipVertical = (flip & 2) != 0;
-        RenderCollection(m_RenderContext, m_Collection);
-        ASSERT_EQ(dmGameSystem::SLICE9_INDEX_COUNT, world->m_ClientVertexBuffer.Size());
+        DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_BACK_TO_FRONT);
+        dmGameSystem::GuiRenderState* state = GetGuiRenderState(m_RenderContext);
+        ASSERT_NE((dmGameSystem::GuiRenderState*)0, state);
+        ASSERT_EQ(dmGameSystem::SLICE9_INDEX_COUNT, state->m_ClientVertexBuffer.Size());
         const uint16_t* indices = dmGameSystem::GetSlice9Indices();
         for (uint32_t i = 0; i < dmGameSystem::SLICE9_INDEX_COUNT; ++i)
         {
             const uint32_t x = indices[i] % 4;
             const uint32_t y = indices[i] / 4;
-            const dmGameSystem::BoxVertex& vertex = world->m_ClientVertexBuffer[i];
+            const dmGameSystem::BoxVertex& vertex = state->m_ClientVertexBuffer[i];
             ASSERT_NEAR(expected_x[(flip & 1) != 0][x], vertex.m_Position[0], EPSILON);
             ASSERT_NEAR(expected_y[(flip & 2) != 0][y], vertex.m_Position[1], EPSILON);
             ASSERT_NEAR(expected_u[(flip & 1) ? 3 - x : x], vertex.m_UV[0], EPSILON);
@@ -4141,26 +4427,15 @@ TEST_P(BoxRenderTest, BoxRender)
 
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
 
-    // Make the render list that will be used later.
-    dmRender::RenderListBegin(m_RenderContext);
-
-    uint32_t component_type_index = dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("guic"));
-    dmGameSystem::GuiWorld* gui_world = (dmGameSystem::GuiWorld*)dmGameObject::GetWorld(m_Collection, component_type_index);
-
-    // could use dmGameObject::GetWorld() if we had the component index
-    dmGameSystem::GuiWorld* world = gui_world;
-    dmGui::SetSceneAdjustReference(world->m_Components[0]->m_Scene, dmGui::ADJUST_REFERENCE_DISABLED);
-
-    dmGameObject::Render(m_Collection);
-
-    dmRender::RenderListEnd(m_RenderContext);
-    dmRender::DrawRenderList(m_RenderContext, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
-
-    ASSERT_EQ(world->m_ClientVertexBuffer.Size(), (uint32_t)p.m_ExpectedVerticesCount);
+    dmGui::SetSceneAdjustReference(GetGuiComponent(m_Collection)->m_Scene, dmGui::ADJUST_REFERENCE_DISABLED);
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1, dmRender::SORT_BACK_TO_FRONT);
+    dmGameSystem::GuiRenderState* state = GetGuiRenderState(m_RenderContext);
+    ASSERT_NE((dmGameSystem::GuiRenderState*)0, state);
+    ASSERT_EQ(state->m_ClientVertexBuffer.Size(), (uint32_t)p.m_ExpectedVerticesCount);
 
     for (int i = 0; i < p.m_ExpectedVerticesCount; i++)
     {
-        AssertVertexEqual(world->m_ClientVertexBuffer[i], p.m_ExpectedVertices[p.m_ExpectedIndices[i]]);
+        AssertVertexEqual(state->m_ClientVertexBuffer[i], p.m_ExpectedVertices[p.m_ExpectedIndices[i]]);
     }
 
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));

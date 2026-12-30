@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <new>
 #include <stdlib.h>
 #include <string.h>
 
@@ -25,11 +26,11 @@
 #include <dlib/message.h>
 #include <dlib/profile.h>
 #include <dlib/dstrings.h>
-#include <dmsdk/dlib/trig_lookup.h>
 #include <dmsdk/dlib/vmath.h>
 #include <font/text_layout.h>
 #include <graphics/graphics.h>
 #include <render/render.h>
+#include <render/render_command.h>
 #include <render/display_profiles.h>
 #include <render/font/font_renderer.h>
 #include <gameobject/component.h>
@@ -37,14 +38,15 @@
 #include <script/script_instance.h>
 #include <gameobject/gameobject_ddf.h> // dmGameObjectDDF enable/disable
 #include <gamesys/atlas_ddf.h>
-#include <dmsdk/gamesys/resources/res_font.h>
 #include <dmsdk/gamesys/components/comp_gui.h>
 
 #include "comp_gui.h"
-#include "comp_gui_private.h"
+#include "comp_gui_render.h"
+#include "../component_render_state_private.h"
 #include "comp_private.h"
 
 #include "../resources/res_animationset.h"
+#include "../resources/res_font.h"
 #include "../resources/res_gui.h"
 #include "../resources/res_material.h"
 #include "../resources/res_meshset.h"
@@ -52,7 +54,6 @@
 #include "../resources/res_texture.h"
 #include "../resources/res_textureset.h"
 #include "../gamesys.h"
-#include "../geometry.h"
 #include "../gamesys_private.h"
 #include <particle/particle.h>
 #include <gui/gui_script.h>
@@ -61,7 +62,6 @@
 #include <dmsdk/resource/resource.h>
 
 DM_PROPERTY_EXTERN(rmtp_Gui);
-DM_PROPERTY_U32(rmtp_GuiVertexCount, 0, PROFILE_PROPERTY_FRAME_RESET, "#", &rmtp_Gui);
 
 namespace dmGameSystem
 {
@@ -306,20 +306,17 @@ namespace dmGameSystem
         }
     }
 
-    struct RenderGuiContext
+    // Exists only during dmGui::RenderScene on the game owner.
+    struct GuiCaptureContext
     {
-        dmRender::HRenderContext    m_RenderContext;
-        dmRender::HMaterial         m_Material;
-        GuiWorld*                   m_GuiWorld;
-
-        // This order value is increased during rendering for each
-        // render object generated, then used to make sure the final
-        // draw order will follow the order objects are generated in,
-        // and to allow font rendering to be sorted into the right place.
-        uint32_t                    m_NextSortOrder;
-
-        // true if the stencil is the first rendered (per scene)
-        bool                        m_FirstStencil;
+        const ComponentRenderCaptureParams* m_Params;
+        GuiWorld*                           m_GuiWorld;
+        MaterialResource*                   m_Material;
+        dmRender::RenderFrameResult         m_Result;
+        uint32_t                            m_NextSortOrder;
+        uint32_t                            m_RenderedParticlesSize;
+        uint8_t                             m_HasGeometry : 1;
+        uint8_t                             m_FirstStencil : 1;
     };
 
     static inline dmRender::HMaterial GetNodeMaterial(void* material_res)
@@ -328,32 +325,8 @@ namespace dmGameSystem
         return ((MaterialResource*) material_res)->m_Material;
     }
 
-    static inline dmRender::HMaterial GetNodeMaterial(RenderGuiContext* gui_context, dmGui::HScene scene, dmGui::HNode node)
-    {
-        void* node_material_res = dmGui::GetNodeMaterial(scene, node);
-        return node_material_res ? GetNodeMaterial(node_material_res) : gui_context->m_Material;
-    }
-
-    static inline dmRender::HMaterial GetTextNodeMaterial(RenderGuiContext* gui_context, dmGui::HScene scene, dmGui::HNode node, dmRender::HFontMap font_map)
-    {
-        void* node_material_res = dmGui::GetNodeMaterial(scene, node);
-        if (node_material_res)
-        {
-            return GetNodeMaterial(node_material_res);
-        }
-        else if (font_map)
-        {
-            return dmRender::GetFontMapMaterial(font_map);
-        }
-        return 0;
-    }
-
     static inline MaterialResource* GetMaterialResource(GuiComponent* component, GuiSceneResource* resource) {
         return component->m_Material ? component->m_Material : resource->m_Material;
-    }
-
-    static inline dmRender::HMaterial GetMaterial(GuiComponent* component, GuiSceneResource* resource) {
-        return GetMaterialResource(component, resource)->m_Material;
     }
 
     static inline dmRender::HMaterial GetMaterial(GuiComponent* component, GuiSceneResource* resource, dmGui::HScene scene, dmGui::HNode node)
@@ -676,8 +649,6 @@ namespace dmGameSystem
         CompGuiContext* gui_context = (CompGuiContext*)params.m_Context;
         GuiWorld* gui_world = new GuiWorld();
         gui_world->m_Collection = params.m_Collection;
-        gui_world->m_RenderDispatch = 0;
-        gui_world->m_ActiveRenderItemCount = 0;
         if (!gui_context->m_Worlds.Full())
         {
             gui_world->m_RenderOrder = gui_context->m_Worlds.Size();
@@ -694,24 +665,14 @@ namespace dmGameSystem
         uint32_t comp_count = dmMath::Min(params.m_MaxComponentInstances, gui_context->m_MaxGuiComponents);
         gui_world->m_Components.SetCapacity(comp_count);
 
-        dmGraphics::HContext graphics_context = dmRender::GetGraphicsContext(gui_context->m_RenderContext);
-        dmGraphics::HVertexStreamDeclaration stream_declaration = dmGraphics::NewVertexStreamDeclaration(graphics_context);
-        dmGraphics::AddVertexStream(stream_declaration, dmRender::VERTEX_STREAM_POSITION,   3, dmGraphics::TYPE_FLOAT, false);
-        dmGraphics::AddVertexStream(stream_declaration, dmRender::VERTEX_STREAM_TEXCOORD0,  2, dmGraphics::TYPE_FLOAT, false);
-        dmGraphics::AddVertexStream(stream_declaration, dmRender::VERTEX_STREAM_COLOR,      4, dmGraphics::TYPE_FLOAT, true);
-        dmGraphics::AddVertexStream(stream_declaration, dmRender::VERTEX_STREAM_PAGE_INDEX, 1, dmGraphics::TYPE_FLOAT, false);
-
-        gui_world->m_VertexDeclaration = dmGraphics::NewVertexDeclaration(graphics_context, stream_declaration);
-        dmGraphics::DeleteVertexStreamDeclaration(stream_declaration);
-
         gui_world->m_ParticleAttributeInfos.m_Infos = new dmGraphics::VertexAttributeInfo[4];
         FillAttribute((dmGraphics::VertexAttributeInfo&) gui_world->m_ParticleAttributeInfos.m_Infos[0], dmRender::VERTEX_STREAM_POSITION,   dmGraphics::VertexAttribute::SEMANTIC_TYPE_POSITION,   dmGraphics::VertexAttribute::VECTOR_TYPE_VEC3);
         FillAttribute((dmGraphics::VertexAttributeInfo&) gui_world->m_ParticleAttributeInfos.m_Infos[1], dmRender::VERTEX_STREAM_TEXCOORD0,  dmGraphics::VertexAttribute::SEMANTIC_TYPE_TEXCOORD,   dmGraphics::VertexAttribute::VECTOR_TYPE_VEC2);
         FillAttribute((dmGraphics::VertexAttributeInfo&) gui_world->m_ParticleAttributeInfos.m_Infos[2], dmRender::VERTEX_STREAM_COLOR,      dmGraphics::VertexAttribute::SEMANTIC_TYPE_COLOR,      dmGraphics::VertexAttribute::VECTOR_TYPE_VEC4);
         FillAttribute((dmGraphics::VertexAttributeInfo&) gui_world->m_ParticleAttributeInfos.m_Infos[3], dmRender::VERTEX_STREAM_PAGE_INDEX, dmGraphics::VertexAttribute::SEMANTIC_TYPE_PAGE_INDEX, dmGraphics::VertexAttribute::VECTOR_TYPE_SCALAR);
 
-        // Another way would be to use the vertex declaration, but that currently doesn't have an api
-        // and the buffer is well suited for this.
+        // Custom node callbacks need the vertex layout during capture, before
+        // the renderer has created its GPU vertex declaration.
         gui_world->m_BoxVertexStreamDeclarationCount = 4;
         gui_world->m_BoxVertexStreamDeclaration = new dmBuffer::StreamDeclaration[gui_world->m_BoxVertexStreamDeclarationCount];
         gui_world->m_BoxVertexStreamDeclaration[0] = { dmRender::VERTEX_STREAM_POSITION,   dmBuffer::VALUE_TYPE_FLOAT32, 3};
@@ -720,47 +681,12 @@ namespace dmGameSystem
         gui_world->m_BoxVertexStreamDeclaration[3] = { dmRender::VERTEX_STREAM_PAGE_INDEX, dmBuffer::VALUE_TYPE_FLOAT32, 1};
         dmBuffer::CalcStructSize(gui_world->m_BoxVertexStreamDeclarationCount, gui_world->m_BoxVertexStreamDeclaration, &gui_world->m_BoxVertexStructSize, 0);
 
-        gui_world->m_ParticleAttributeInfos.m_VertexStride = dmGraphics::GetVertexDeclarationStride(gui_world->m_VertexDeclaration);
+        gui_world->m_ParticleAttributeInfos.m_VertexStride = sizeof(ParticleGuiVertex);
         gui_world->m_ParticleAttributeInfos.m_NumInfos     = 4;
         gui_world->m_ParticleAttributeInfos.m_StructSize   = sizeof(dmGraphics::VertexAttributeInfos);
         gui_world->m_ParticleAttributeInfos.m_SemanticFlags[dmGraphics::VERTEX_STEP_FUNCTION_VERTEX] =
             dmGraphics::SEMANTIC_FLAG_POSITION | dmGraphics::SEMANTIC_FLAG_TEXCOORD |
             dmGraphics::SEMANTIC_FLAG_COLOR | dmGraphics::SEMANTIC_FLAG_PAGE_INDEX;
-
-        // Grows automatically
-        gui_world->m_ClientVertexBuffer.SetCapacity(512);
-        gui_world->m_VertexBuffer = dmGraphics::NewVertexBuffer(graphics_context, 0, 0, dmGraphics::BUFFER_USAGE_STREAM_DRAW);
-
-        uint8_t white_texture[] = { 0xff, 0xff, 0xff, 0xff,
-                                    0xff, 0xff, 0xff, 0xff,
-                                    0xff, 0xff, 0xff, 0xff,
-                                    0xff, 0xff, 0xff, 0xff };
-
-        dmGraphics::TextureCreationParams tex_create_params;
-        dmGraphics::TextureParams tex_params;
-
-        tex_create_params.m_Width = 2;
-        tex_create_params.m_Height = 2;
-        tex_create_params.m_OriginalWidth = 2;
-        tex_create_params.m_OriginalHeight = 2;
-
-        tex_params.m_Format = dmGraphics::TEXTURE_FORMAT_RGBA;
-        tex_params.m_Data = white_texture;
-        tex_params.m_DataSize = sizeof(white_texture);
-        tex_params.m_Width = 2;
-        tex_params.m_Height = 2;
-        tex_params.m_Depth = 1;
-        tex_params.m_MinFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
-        tex_params.m_MagFilter = dmGraphics::TEXTURE_FILTER_NEAREST;
-
-        gui_world->m_WhiteTexture = dmGraphics::NewTexture(graphics_context, tex_create_params);
-        dmGraphics::SetTexture(graphics_context, gui_world->m_WhiteTexture, tex_params);
-
-        // Grows automatically
-        gui_world->m_GuiRenderObjects.SetCapacity(128);
-        gui_world->m_RenderConstants.SetCapacity(128);
-        gui_world->m_RenderConstants.SetSize(128);
-        memset(gui_world->m_RenderConstants.Begin(), 0, gui_world->m_RenderConstants.Capacity() * sizeof(HComponentRenderConstants));
 
         gui_world->m_MaxParticleFXCount = gui_context->m_MaxParticleFXCount;
         gui_world->m_MaxParticleCount = gui_context->m_MaxParticleCount;
@@ -797,11 +723,6 @@ namespace dmGameSystem
         GuiWorld* gui_world = (GuiWorld*)params.m_World;
         CompGuiContext* gui_context = (CompGuiContext*)params.m_Context;
 
-        for (uint32_t i = 0; i < gui_world->m_RenderItems.Size(); ++i)
-            dmRender::DeleteRenderItem(gui_context->m_RenderContext, gui_world->m_RenderItems[i]);
-        if (gui_world->m_RenderDispatch != 0)
-            dmRender::UnregisterRenderListDispatch(gui_context->m_RenderContext, gui_world->m_RenderDispatch);
-
         if (dLib::IsDebugMode())
         {
             dmResource::UnregisterResourceReloadedCallback(gui_context->m_Factory, GuiResourceReloadedCallback, gui_world);
@@ -823,20 +744,6 @@ namespace dmGameSystem
             }
         }
         dmParticle::DestroyContext(gui_world->m_ParticleContext);
-
-        for (uint32_t i = 0; i < gui_world->m_RenderConstants.Size(); ++i)
-        {
-            gui_world->m_RenderOrder = i;
-            if (gui_world->m_RenderConstants[i])
-            {
-                dmGameSystem::DestroyRenderConstants(gui_world->m_RenderConstants[i]);
-            }
-        }
-
-        dmGraphics::HContext graphics_context = dmRender::GetGraphicsContext(gui_context->m_RenderContext);
-        dmGraphics::DeleteVertexDeclaration(gui_world->m_VertexDeclaration);
-        dmGraphics::DeleteVertexBuffer(gui_world->m_VertexBuffer);
-        dmGraphics::DeleteTexture(graphics_context, gui_world->m_WhiteTexture);
 
         dmScript::DeleteScriptWorld(gui_world->m_ScriptWorld);
 
@@ -1196,11 +1103,10 @@ namespace dmGameSystem
         return 0;
     }
 
-    static bool SetupGuiScene(GuiWorld* gui_world, GuiComponent* gui_component, dmGui::HScene scene, GuiSceneResource* scene_resource)
+    static bool SetupGuiScene(GuiComponent* gui_component, dmGui::HScene scene, GuiSceneResource* scene_resource)
     {
         dmGuiDDF::SceneDesc* scene_desc = scene_resource->m_SceneDesc;
         dmGui::SetSceneScript(scene, scene_resource->m_Script);
-        dmGraphics::HContext graphics_context = dmRender::GetGraphicsContext(gui_world->m_CompGuiContext->m_RenderContext);
 
         bool result = true;
 
@@ -1247,7 +1153,6 @@ namespace dmGameSystem
         for (uint32_t i = 0; i < scene_resource->m_GuiTextureSets.Size(); ++i)
         {
             const char* name             = scene_desc->m_Textures[i].m_Name;
-            dmGraphics::HTexture texture = 0;
             TextureResource* texture_res = 0;
 
             dmGui::HTextureSource texture_source;
@@ -1268,13 +1173,9 @@ namespace dmGameSystem
                 texture_res         = (TextureResource*) scene_resource->m_GuiTextureSets[i].m_Resource;
             }
 
-            texture = texture_res->m_Texture;
-            assert(texture != 0);
-
             dmGui::Result r = dmGui::AddTexture(scene, dmHashString64(name),
                 texture_source, texture_source_type,
-                dmGraphics::GetOriginalTextureWidth(graphics_context, texture),
-                dmGraphics::GetOriginalTextureHeight(graphics_context, texture));
+                texture_res->m_OriginalWidth, texture_res->m_OriginalHeight);
 
             if (r != dmGui::RESULT_OK) {
                 dmLogError("Unable to add texture '%s' to scene: %s", name, dmGui::GetResultLiteral(r));
@@ -1484,7 +1385,7 @@ namespace dmGameSystem
         gui_component->m_Scene = dmGui::NewScene(scene_resource->m_GuiContext, &scene_params);
         dmGui::HScene scene = gui_component->m_Scene;
 
-        if (!SetupGuiScene(gui_world, gui_component, scene, scene_resource))
+        if (!SetupGuiScene(gui_component, scene, scene_resource))
         {
             dmGui::DeleteScene(gui_component->m_Scene);
             delete gui_component;
@@ -1640,8 +1541,10 @@ namespace dmGameSystem
         }
     }
 
-    static void ApplyStencilClipping(RenderGuiContext* gui_context, const dmGui::StencilScope* state, dmRender::StencilTestParams& stp) {
-        if (state != 0x0) {
+    static void ApplyStencilClipping(GuiCaptureContext* gui_context, const dmGui::StencilScope* state, dmRender::StencilTestParams& stp)
+    {
+        if (state != 0x0)
+        {
             stp.m_Front.m_Func = dmGraphics::COMPARE_FUNC_EQUAL;
             stp.m_Front.m_OpSFail = dmGraphics::STENCIL_OP_KEEP;
             stp.m_Front.m_OpDPFail = dmGraphics::STENCIL_OP_REPLACE;
@@ -1660,7 +1563,9 @@ namespace dmGameSystem
                 gui_context->m_FirstStencil = false;
                 stp.m_ClearBuffer = 1;
             }
-        } else {
+        }
+        else
+        {
             stp.m_Front.m_Func = dmGraphics::COMPARE_FUNC_ALWAYS;
             stp.m_Front.m_OpSFail = dmGraphics::STENCIL_OP_KEEP;
             stp.m_Front.m_OpDPFail = dmGraphics::STENCIL_OP_KEEP;
@@ -1671,46 +1576,6 @@ namespace dmGameSystem
             stp.m_ColorBufferMask = 0xf;
             stp.m_SeparateFaceStates = 0;
         }
-    }
-
-    static void ApplyStencilClipping(RenderGuiContext* gui_context, const dmGui::StencilScope* state, dmRender::RenderObject& ro) {
-        ro.m_SetStencilTest = 1;
-        ApplyStencilClipping(gui_context, state, ro.m_StencilTestParams);
-    }
-
-    static void ApplyStencilClipping(RenderGuiContext* gui_context, const dmGui::StencilScope* state, dmRender::DrawTextParams& params) {
-        params.m_StencilTestParamsSet = 1;
-        ApplyStencilClipping(gui_context, state, params.m_StencilTestParams);
-    }
-
-    static inline dmGraphics::HTexture GetNodeTexture(dmGui::HScene scene, dmGui::HNode node)
-    {
-        dmGui::NodeTextureType texture_type;
-        dmGui::HTextureSource texture_source = dmGui::GetNodeTexture(scene, node, &texture_type);
-
-        if (texture_type == dmGui::NODE_TEXTURE_TYPE_TEXTURE_SET)
-        {
-            TextureSetResource* texture_set_res = (TextureSetResource*) texture_source;
-            assert(texture_set_res->m_Texture);
-            return texture_set_res->m_Texture->m_Texture;
-        }
-        else if (texture_type == dmGui::NODE_TEXTURE_TYPE_TEXTURE)
-        {
-            TextureResource* texture_res = (TextureResource*) texture_source;
-            return texture_res->m_Texture;
-        }
-        return 0;
-    }
-
-    static inline dmGameSystemDDF::TextureSet* GetNodeTextureSetDDF(dmGui::HScene scene, dmGui::HNode node)
-    {
-        dmGui::TextureSetAnimDesc* anim_desc = dmGui::GetNodeTextureSet(scene, node);
-        if (anim_desc)
-        {
-            TextureSetResource* texture_set_res = (TextureSetResource*) anim_desc->m_TextureSet;
-            return texture_set_res->m_TextureSet;
-        }
-        return 0;
     }
 
     static uint64_t MakeTextLayoutCacheKey(FontResource* font_resource, uint32_t font_version, uint64_t text_hash, float width, bool line_break, float leading, float tracking, float font_size)
@@ -1936,17 +1801,60 @@ namespace dmGameSystem
         return TextLayoutHitTestText(layout, params);
     }
 
-    static void RenderTextNodes(dmGui::HScene scene,
-                         const dmGui::RenderEntry* entries,
-                         const Matrix4* node_transforms,
-                         const float* node_opacities,
-                         const dmGui::StencilScope** stencil_scopes,
-                         HComponentRenderConstants render_constants,
-                         uint32_t node_count,
-                         RenderGuiContext* gui_context)
+    static const CompGuiNodeType* GetCompGuiCustomType(const CompGuiContext* gui_context, uint32_t custom_type)
+    {
+        CompGuiNodeType* const* type = gui_context->m_CustomNodeTypes.Get(custom_type);
+        if (!type)
+        {
+            dmLogOnceError("Couldn't find gui node type: %u", custom_type);
+            return 0;
+        }
+
+        return *type;
+    }
+
+    static uint32_t GetRenderConstantsHash(dmGui::HScene scene, dmGui::HNode node, HComponentRenderConstants render_constants)
+    {
+        if (!render_constants)
+        {
+            return 0;
+        }
+
+        if (dmGameSystem::AreRenderConstantsUpdated(render_constants))
+        {
+            HashState32 state;
+            dmHashInit32(&state, false);
+            dmGameSystem::HashRenderConstants(render_constants, &state);
+            uint32_t constant_hash = dmHashFinal32(&state);
+            dmGui::SetNodeRenderConstantsHash(scene, node, constant_hash);
+            return constant_hash;
+        }
+
+        return dmGui::GetNodeRenderConstantsHash(scene, node);
+    }
+
+    static dmRender::RenderFrameResult CaptureTextNodes(dmGui::HScene scene,
+                                                        const dmGui::RenderEntry* entries,
+                                                        const Matrix4* node_transforms,
+                                                        const float* node_opacities,
+                                                        const dmGui::StencilScope** stencil_scopes,
+                                                        HComponentRenderConstants render_constants,
+                                                        uint32_t node_count,
+                                                        GuiCaptureContext* gui_context)
     {
         GuiWorld* gui_world = gui_context->m_GuiWorld;
         uint32_t batch_render_order = MakeFinalRenderOrder(gui_world->m_RenderOrder, dmGui::GetRenderOrder(scene), gui_context->m_NextSortOrder++);
+        const ComponentRenderCaptureParams& capture = *gui_context->m_Params;
+        uint32_t table;
+        void* data;
+        dmRender::RenderFrameResult result = dmRender::AllocateRenderFrameTable(capture.m_Frame, GUI_TABLE_TEXT, node_count, sizeof(GuiText), alignof(GuiText), &table, &data);
+        if (result != dmRender::RENDER_FRAME_OK)
+        {
+            return result;
+        }
+
+        GuiText* texts = (GuiText*)data;
+        uint32_t count = 0;
         dmArray<uint32_t> text_codepoints;
         for (uint32_t i = 0; i < node_count; ++i)
         {
@@ -1967,7 +1875,8 @@ namespace dmGameSystem
                 dmGui::SetNodeTextLayout(scene, node, empty_text_layout);
                 continue;
             }
-            dmRender::HMaterial material = GetTextNodeMaterial(gui_context, scene, node, font_map);
+
+            MaterialResource* material = (MaterialResource*)dmGui::GetNodeMaterial(scene, node);
 
             dmRender::DrawTextParams params;
             GetBlendFactors(dmGui::GetNodeBlendMode(scene, node), params.m_SourceBlendFactor, params.m_DestinationBlendFactor);
@@ -1995,6 +1904,7 @@ namespace dmGameSystem
                 {
                     params.m_RenderConstants[i] = dmGameSystem::GetRenderConstant(render_constants, i);
                 }
+
                 params.m_NumRenderConstants = size;
             }
 
@@ -2004,53 +1914,51 @@ namespace dmGameSystem
             params.m_TextLayout = GetOrCreateNodeTextLayout(scene, node, font_resource, font_map, safe_text, params.m_Width, params.m_LineBreak, params.m_Leading, params.m_Tracking, params.m_FontSize, text_codepoints);
             params.m_Text = params.m_TextLayout ? 0 : safe_text;
             if (!params.m_TextLayout && safe_text[0] == '\0')
+            {
                 continue;
-            ApplyStencilClipping(gui_context, stencil_scopes[i], params);
+            }
+
+            params.m_StencilTestParamsSet = 1;
+            ApplyStencilClipping(gui_context, stencil_scopes[i], params.m_StencilTestParams);
             GetGuiTextAlignment(scene, node, &params.m_Align, &params.m_VAlign);
 
-            dmRender::DrawText(gui_context->m_RenderContext,
-                               font_map,
-                               material,
-                               0,
-                               params);
+            result = RetainComponentRenderFont(capture, font_resource);
+            if (result == dmRender::RENDER_FRAME_OK && material)
+            {
+                result = RetainComponentRenderResource(capture, material);
+            }
+
+            if (result != dmRender::RENDER_FRAME_OK)
+            {
+                return result;
+            }
+
+            GuiText* text_input = new (&texts[count++]) GuiText;
+            text_input->m_Font = font_resource;
+            text_input->m_FontMapGeneration = ResFontGetMapGeneration(font_resource);
+            text_input->m_Material = material;
+            text_input->m_Dispatch = ReserveComponentTextDispatch(capture);
+            result = dmRender::CaptureDrawTextParams(capture.m_Frame, font_map, params, &text_input->m_Params);
+            if (result != dmRender::RENDER_FRAME_OK)
+            {
+                return result;
+            }
         }
+
+        return dmRender::TrimRenderFrameTable(capture.m_Frame, table, count);
     }
 
-    static void RenderParticlefxNodes(dmGui::HScene scene,
-                          const dmGui::RenderEntry* entries,
-                          const Matrix4* node_transforms,
-                          const float* node_opacities,
-                          const dmGui::StencilScope** stencil_scopes,
-                          HComponentRenderConstants render_constants,
-                          uint32_t node_count,
-                          RenderGuiContext* gui_context)
+    // GUI particle simulation still owns the emitters. Generate their stream
+    // once during capture so later passes never advance or revisit simulation.
+    static dmRender::RenderFrameResult CaptureParticleNodes(GuiCaptureContext* context, dmGui::HScene scene,
+                                                            const dmGui::RenderEntry* entries, const Matrix4* node_transforms, const float* node_opacities,
+                                                            uint32_t node_count, GuiBatch* batch)
     {
-        GuiWorld* gui_world = gui_context->m_GuiWorld;
-        dmGui::HNode first_node = entries[0].m_Node;
-        dmParticle::EmitterRenderData* first_emitter_render_data = (dmParticle::EmitterRenderData*)entries[0].m_RenderData;
-        dmGui::NodeType node_type = dmGui::GetNodeType(scene, first_node);
-        assert(node_type == dmGui::NODE_TYPE_PARTICLEFX);
-
-        uint32_t vb_max_size = dmParticle::GetVertexBufferSize(gui_world->m_MaxParticleCount, sizeof(ParticleGuiVertex)) - gui_world->m_RenderedParticlesSize;
+        GuiWorld* gui_world = context->m_GuiWorld;
+        const dmParticle::EmitterRenderData* first = (const dmParticle::EmitterRenderData*)entries[0].m_RenderData;
+        uint32_t vb_max_size = dmParticle::GetVertexBufferSize(gui_world->m_MaxParticleCount, sizeof(ParticleGuiVertex)) - context->m_RenderedParticlesSize;
         uint32_t total_vertex_count = 0;
-        uint32_t ro_count = gui_world->m_GuiRenderObjects.Size();
-        gui_world->m_GuiRenderObjects.SetSize(ro_count + 1);
-        GuiRenderObject& gro = gui_world->m_GuiRenderObjects[ro_count];
-        dmRender::RenderObject& ro = gro.m_RenderObject;
-        gro.m_SortOrder = gui_context->m_NextSortOrder++;
-
-        TextureResource* texture_res = (TextureResource*) first_emitter_render_data->m_Texture;
-        dmGraphics::HTexture texture = texture_res ? texture_res->m_Texture : 0;
-
-        ro.Init();
-        ro.m_VertexDeclaration = gui_world->m_VertexDeclaration;
-        ro.m_VertexBuffer      = gui_world->m_VertexBuffer;
-        ro.m_PrimitiveType     = dmGraphics::PRIMITIVE_TRIANGLES;
-        ro.m_VertexStart       = gui_world->m_ClientVertexBuffer.Size();
-        ro.m_Material          = GetNodeMaterial(gui_context, scene, first_node);
-        ro.m_Textures[0]       = texture;
-
-        // Offset capacity to fit vertices for all emitters we are about to render
+        // Count the vertices before reserving space in the frame.
         uint32_t vertex_count = 0;
         for (uint32_t i = 0; i < node_count; ++i)
         {
@@ -2069,123 +1977,105 @@ namespace dmGameSystem
 
         vertex_count = dmMath::Min(vertex_count, vb_max_size / (uint32_t)sizeof(ParticleGuiVertex));
 
-        if (gui_world->m_ClientVertexBuffer.Remaining() < vertex_count) {
-            gui_world->m_ClientVertexBuffer.OffsetCapacity(dmMath::Max(128U, vertex_count));
-        }
-
-        ParticleGuiVertex *vb_begin = gui_world->m_ClientVertexBuffer.End();
-        ParticleGuiVertex *vb_end = vb_begin;
-        // One RO, but generate vertex data for each entry (emitter)
-        for (uint32_t i = 0; i < node_count; ++i)
+        dmRender::HRenderFrameStorage frame = context->m_Params->m_Frame;
+        batch->m_Particles = 0;
+        if (vertex_count)
         {
-            dmGui::HNode node = entries[i].m_Node;
-            const Vector4& nodecolor = dmGui::GetNodeProperty(scene, node, dmGui::PROPERTY_COLOR);
-            float opacity = node_opacities[i];
-            Vector4 color = Vector4(nodecolor.getXYZ(), opacity);
-
-            dmParticle::EmitterRenderData* emitter_render_data = (dmParticle::EmitterRenderData*)entries[i].m_RenderData;
-            uint32_t vb_generate_size = 0;
-            dmParticle::GenerateVertexDataResult res = dmParticle::GenerateVertexData(
-                gui_world->m_ParticleContext,
-                emitter_render_data->m_Instance,
-                emitter_render_data->m_EmitterIndex,
-                gui_world->m_ParticleAttributeInfos,
-                color,
-                (void*) vb_end,
-                vb_max_size,
-                &vb_generate_size);
-
-            if (res != dmParticle::GENERATE_VERTEX_DATA_OK)
+            uint32_t table;
+            void* data;
+            dmRender::RenderFrameResult result = dmRender::AllocateRenderFrameTable(frame, GUI_TABLE_VERTICES, vertex_count,
+                                                                                    sizeof(ParticleGuiVertex), alignof(ParticleGuiVertex), &table, &data);
+            if (result != dmRender::RENDER_FRAME_OK)
             {
-                if (res == dmParticle::GENERATE_VERTEX_DATA_MAX_PARTICLES_EXCEEDED)
-                {
-                    dmLogWarning("Maximum number of GUI particles (%d) exceeded, particles will not be rendered. Change \"gui.max_particle_count\" in the config file.", gui_world->m_MaxParticleCount);
-                }
-                else if (res == dmParticle::GENERATE_VERTEX_DATA_INVALID_INSTANCE)
-                {
-                    dmLogWarning("Cannot generate vertex data for GUI node (%d), particle instance handle is invalid.", i);
-                }
+                return result;
             }
 
-            uint32_t emitter_vertex_count = vb_generate_size / sizeof(ParticleGuiVertex);
-            total_vertex_count += emitter_vertex_count;
-            vb_end += emitter_vertex_count;
-            vb_max_size -= vb_generate_size;
-        }
+            batch->m_Particles = (const ParticleGuiVertex*)data;
+            ParticleGuiVertex* vb_end = (ParticleGuiVertex*)data;
+            vb_max_size = vertex_count * sizeof(ParticleGuiVertex);
 
-        gui_world->m_RenderedParticlesSize += total_vertex_count * sizeof(ParticleGuiVertex);
-
-        ro.m_VertexCount = total_vertex_count;
-        dmGui::BlendMode blend_mode = ddf_blendmode_map.m_Table[first_emitter_render_data->m_BlendMode];
-        GetBlendFactors(blend_mode, ro.m_SourceBlendFactor, ro.m_DestinationBlendFactor);
-        ro.m_SetBlendFactors = 1;
-
-        // If we need new render constants
-        HComponentRenderConstants emitter_render_constants = gui_world->m_RenderConstants[ro_count];
-        if (first_emitter_render_data->m_RenderConstantsSize > 0)
-        {
-            if (!emitter_render_constants)
+            // Emitters in the same batch share one render object.
+            for (uint32_t i = 0; i < node_count; ++i)
             {
-                emitter_render_constants = dmGameSystem::CreateRenderConstants();
-                gui_world->m_RenderConstants[ro_count] = emitter_render_constants;
+                dmGui::HNode node = entries[i].m_Node;
+                const Vector4& nodecolor = dmGui::GetNodeProperty(scene, node, dmGui::PROPERTY_COLOR);
+                float opacity = node_opacities[i];
+                Vector4 color = Vector4(nodecolor.getXYZ(), opacity);
+
+                dmParticle::EmitterRenderData* emitter_render_data = (dmParticle::EmitterRenderData*)entries[i].m_RenderData;
+                uint32_t vb_generate_size = 0;
+                dmParticle::GenerateVertexDataResult res = dmParticle::GenerateVertexData(
+                    gui_world->m_ParticleContext,
+                    emitter_render_data->m_Instance,
+                    emitter_render_data->m_EmitterIndex,
+                    gui_world->m_ParticleAttributeInfos,
+                    color,
+                    (void*) vb_end,
+                    vb_max_size,
+                    &vb_generate_size);
+
+                if (res != dmParticle::GENERATE_VERTEX_DATA_OK)
+                {
+                    if (res == dmParticle::GENERATE_VERTEX_DATA_MAX_PARTICLES_EXCEEDED)
+                    {
+                        dmLogWarning("Maximum number of GUI particles (%d) exceeded, particles will not be rendered. Change \"gui.max_particle_count\" in the config file.", gui_world->m_MaxParticleCount);
+                    }
+                    else if (res == dmParticle::GENERATE_VERTEX_DATA_INVALID_INSTANCE)
+                    {
+                        dmLogWarning("Cannot generate vertex data for GUI node (%d), particle instance handle is invalid.", i);
+                    }
+                }
+
+                uint32_t emitter_vertex_count = vb_generate_size / sizeof(ParticleGuiVertex);
+                total_vertex_count += emitter_vertex_count;
+                vb_end += emitter_vertex_count;
+                vb_max_size -= vb_generate_size;
             }
+
+            context->m_RenderedParticlesSize += total_vertex_count * sizeof(ParticleGuiVertex);
         }
 
-        for (uint32_t i = 0; i < first_emitter_render_data->m_RenderConstantsSize; ++i)
+        batch->m_Count = total_vertex_count;
+
+        // Emitter constants take precedence over constants on the GUI node.
+        if (first->m_RenderConstantsSize)
         {
-            dmParticle::RenderConstant* c = &first_emitter_render_data->m_RenderConstants[i];
-            dmGameSystem::SetRenderConstant(emitter_render_constants, c->m_NameHash, (dmVMath::Vector4*) &c->m_Value, c->m_IsMatrix4 ? 4 : 1);
+            HComponentRenderConstants constants = CreateRenderConstants();
+            for (uint32_t i = 0; i < first->m_RenderConstantsSize; ++i)
+            {
+                dmParticle::RenderConstant* c = &first->m_RenderConstants[i];
+                SetRenderConstant(constants, c->m_NameHash, (Vector4*)&c->m_Value, c->m_IsMatrix4 ? 4 : 1);
+            }
+
+            uint32_t table;
+            dmRender::RenderFrameResult result = dmRender::CopyRenderCommandConstants(frame, UpdateRenderConstantsNamedBuffer(constants), &batch->m_Constants, &table);
+            DestroyRenderConstants(constants);
+            return result;
         }
 
-        // NOTE: This means that if any of the particle FX emitters has render constants, they will take precedence over the render cosntants
-        //       that has been set on the node via go.set.
-        HComponentRenderConstants render_constants_to_use = emitter_render_constants ? emitter_render_constants : render_constants;
-
-        if (render_constants_to_use)
-        {
-            dmGameSystem::EnableRenderObjectConstants(&ro, render_constants_to_use);
-        }
-
-        ApplyStencilClipping(gui_context, stencil_scopes[0], ro);
-        gui_world->m_ClientVertexBuffer.SetSize(vb_end - gui_world->m_ClientVertexBuffer.Begin());
+        return dmRender::RENDER_FRAME_OK;
     }
 
-    static GuiRenderObject* GetRenderObject(RenderGuiContext* gui_context)
+    static dmRender::RenderFrameResult CaptureCustomNodes(GuiCaptureContext* context, dmGui::HScene scene,
+                                                          const dmGui::RenderEntry* entries, const Matrix4* node_transforms, const float* node_opacities,
+                                                          uint32_t node_count, uint32_t custom_type, GuiBatch* batch)
     {
-        GuiWorld* gui_world = gui_context->m_GuiWorld;
+        GuiWorld* gui_world = context->m_GuiWorld;
+        const CompGuiNodeType* type = GetCompGuiCustomType(gui_world->m_CompGuiContext, custom_type);
+        uint32_t table;
+        void* data;
+        dmRender::HRenderFrameStorage frame = context->m_Params->m_Frame;
+        dmRender::RenderFrameResult result = dmRender::AllocateRenderFrameTable(frame, GUI_TABLE_CUSTOM, node_count,
+                                                                                sizeof(GuiCustomNode), alignof(GuiCustomNode), &table, &data);
+        if (result != dmRender::RENDER_FRAME_OK)
+        {
+            return result;
+        }
 
-        uint32_t ro_count = gui_world->m_GuiRenderObjects.Size();
-        gui_world->m_GuiRenderObjects.SetSize(ro_count + 1);
-
-        return &gui_world->m_GuiRenderObjects[ro_count];
-    }
-
-    static void RenderCustomNodes(dmGui::HScene scene,
-                                uint32_t custom_type,
-                                const CompGuiNodeType* type,
-                                const dmGui::RenderEntry* entries,
-                                const Matrix4* node_transforms,
-                                const float* node_opacities,
-                                const dmGui::StencilScope** stencil_scopes,
-                                HComponentRenderConstants render_constants,
-                                uint32_t node_count,
-                                RenderGuiContext* gui_context)
-    {
-        GuiWorld* gui_world = gui_context->m_GuiWorld;
-
-        dmGui::HNode first_node = entries[0].m_Node;
-        dmGui::NodeType node_type = dmGui::GetNodeType(scene, first_node);
-        assert(node_type == dmGui::NODE_TYPE_CUSTOM);
-        assert(custom_type != 0);
-
-        GuiRenderObject* gro = GetRenderObject(gui_context);
-        gro->m_SortOrder = gui_context->m_NextSortOrder++;
-
-        dmRender::RenderObject& ro = gro->m_RenderObject;
-
-        uint32_t vertex_start = gui_world->m_ClientVertexBuffer.Size();
-        uint32_t vertex_count = 0;
-
+        GuiCustomNode* nodes = (GuiCustomNode*)data;
+        batch->m_Custom = nodes;
+        // The extension callback needs the live node. Copy its local vertices
+        // now and leave transformation, tinting and upload to the renderer.
         for (uint32_t i = 0; i < node_count; ++i)
         {
             const dmGui::HNode node = entries[i].m_Node;
@@ -2199,774 +2089,321 @@ namespace dmGameSystem
             nodectx.m_NodeData = custom_node_data;
             nodectx.m_Type = custom_type;
 
-            // Ideally, dmBuffer would support dynamic arrays, but for now this is what we do
             dmArray<uint8_t> node_vertices;
             type->m_GetVertices(&nodectx, gui_world->m_BoxVertexStreamDeclarationCount, gui_world->m_BoxVertexStreamDeclaration, gui_world->m_BoxVertexStructSize, node_vertices);
 
-            uint32_t node_vertex_count = node_vertices.Size() / gui_world->m_BoxVertexStructSize;
-            vertex_count += node_vertex_count;
-
-            // Transform the vertices and modify the colors
-            const Matrix4& transform = node_transforms[i];
-            float opacity = node_opacities[i];
-            Vector4 color = dmGui::GetNodeProperty(scene, node, dmGui::PROPERTY_COLOR);
-            color = Vector4(color.getXYZ(), opacity);
-
-            BoxVertex* vertices = (BoxVertex*)node_vertices.Begin();
-            for (uint32_t v = 0; v < node_vertex_count; ++v)
+            GuiCustomNode& input = nodes[i];
+            input.m_Transform = node_transforms[i];
+            input.m_Color = Vector4(dmGui::GetNodeProperty(scene, node, dmGui::PROPERTY_COLOR).getXYZ(), node_opacities[i]);
+            input.m_Count = node_vertices.Size() / gui_world->m_BoxVertexStructSize;
+            input.m_Vertices = 0;
+            if (input.m_Count)
             {
-                BoxVertex& vertex = vertices[v];
-                Point3 p(vertex.m_Position[0], vertex.m_Position[1], vertex.m_Position[2]);
-                Vector4 wp = transform * p;
-                vertex.m_Position[0] = wp.getX();
-                vertex.m_Position[1] = wp.getY();
-                vertex.m_Position[2] = wp.getZ();
-
-                vertex.m_Color[0] = color.getX() * vertex.m_Color[0];
-                vertex.m_Color[1] = color.getY() * vertex.m_Color[1];
-                vertex.m_Color[2] = color.getZ() * vertex.m_Color[2];
-                vertex.m_Color[3] = color.getW() * vertex.m_Color[3];
-            }
-
-            if (gui_world->m_ClientVertexBuffer.Remaining() < node_vertex_count) {
-                gui_world->m_ClientVertexBuffer.OffsetCapacity(dmMath::Max(128U, node_vertex_count));
-            }
-
-            uint32_t node_vertex_start = gui_world->m_ClientVertexBuffer.Size();
-            gui_world->m_ClientVertexBuffer.SetSize(node_vertex_start + node_vertex_count);
-            memcpy(gui_world->m_ClientVertexBuffer.Begin() + node_vertex_start, node_vertices.Begin(), node_vertex_count * sizeof(BoxVertex));
-        }
-
-        ro.Init();
-        ro.m_VertexDeclaration = gui_world->m_VertexDeclaration;
-        ro.m_VertexBuffer      = gui_world->m_VertexBuffer;
-        ro.m_PrimitiveType     = dmGraphics::PRIMITIVE_TRIANGLES;
-        ro.m_VertexStart       = vertex_start;
-        ro.m_VertexCount       = vertex_count;
-        ro.m_Material          = GetNodeMaterial(gui_context, scene, first_node);
-
-        dmGui::BlendMode blend_mode = dmGui::GetNodeBlendMode(scene, first_node);
-        GetBlendFactors(blend_mode, ro.m_SourceBlendFactor, ro.m_DestinationBlendFactor);
-        ro.m_SetBlendFactors = 1;
-
-        ApplyStencilClipping(gui_context, stencil_scopes[0], ro);
-
-        if (render_constants)
-        {
-            dmGameSystem::EnableRenderObjectConstants(&ro, render_constants);
-        }
-
-        // Set default texture
-        dmGraphics::HTexture texture = dmGameSystem::GetNodeTexture(scene, first_node);
-        if (texture) {
-            ro.m_Textures[0] = texture;
-        } else {
-            ro.m_Textures[0] = gui_world->m_WhiteTexture;
-        }
-    }
-
-    static uint32_t CalcVertexCount(dmGui::HScene scene, GuiWorld* gui_world, dmGraphics::HTexture texture, const dmGui::RenderEntry* entries, uint32_t node_count)
-    {
-        DM_PROFILE("CalcVertexCount");
-
-        uint32_t num_vertices = 0;
-        for (uint32_t i = 0; i < node_count; ++i)
-        {
-            const dmGui::HNode node = entries[i].m_Node;
-
-            dmGameSystemDDF::TextureSet* texture_set_ddf = GetNodeTextureSetDDF(scene, node);
-            bool use_geometries = texture_set_ddf && texture_set_ddf->m_Geometries.m_Count > 0;
-
-            Vector4 slice9 = dmGui::GetNodeSlice9(scene, node);
-            bool use_slice_nine = sum(slice9) != 0;
-
-            // tc equals 0 when texture is set from lua script directly with gui.set_texture(...) method
-            const float* tc = dmGui::GetNodeFlipbookAnimUV(scene, node);
-            bool manually_set_texture = tc == 0;
-
-            if ((!use_slice_nine && manually_set_texture) || !texture) // simple quad
-            {
-                num_vertices += 6;
-            }
-            else if (!use_slice_nine && use_geometries) // Use polygons
-            {
-                uint32_t frame_index = dmGui::GetNodeAnimationFrame(scene, node);
-                frame_index = texture_set_ddf->m_FrameIndices[frame_index];
-
-                const dmGameSystemDDF::SpriteGeometry* geometry = &texture_set_ddf->m_Geometries.m_Data[frame_index];
-
-                num_vertices += geometry->m_Indices.m_Count;
-            }
-            else // slice 9
-            {
-                num_vertices += SLICE9_INDEX_COUNT;
-            }
-        }
-        return num_vertices;
-    }
-
-    static void RenderBoxNodes(dmGui::HScene scene,
-                        const dmGui::RenderEntry* entries,
-                        const Matrix4* node_transforms,
-                        const float* node_opacities,
-                        const dmGui::StencilScope** stencil_scopes,
-                        HComponentRenderConstants render_constants,
-                        uint32_t node_count,
-                        RenderGuiContext* gui_context)
-    {
-        GuiWorld* gui_world = gui_context->m_GuiWorld;
-        dmGraphics::HContext graphics_context = dmRender::GetGraphicsContext(gui_world->m_CompGuiContext->m_RenderContext);
-
-        dmGui::HNode first_node = entries[0].m_Node;
-        dmGui::NodeType node_type = dmGui::GetNodeType(scene, first_node);
-        assert(node_type == dmGui::NODE_TYPE_BOX);
-
-        uint32_t ro_count = gui_world->m_GuiRenderObjects.Size();
-        gui_world->m_GuiRenderObjects.SetSize(ro_count + 1);
-
-        GuiRenderObject& gro = gui_world->m_GuiRenderObjects[ro_count];
-        dmRender::RenderObject& ro = gro.m_RenderObject;
-        gro.m_SortOrder = gui_context->m_NextSortOrder++;
-
-        // NOTE: ro might be uninitialized and we don't want to create a stack allocated temporary
-        // See case 2264
-        ro.Init();
-
-        ApplyStencilClipping(gui_context, stencil_scopes[0], ro);
-
-
-        dmGui::BlendMode blend_mode = dmGui::GetNodeBlendMode(scene, first_node);
-        GetBlendFactors(blend_mode, ro.m_SourceBlendFactor, ro.m_DestinationBlendFactor);
-        ro.m_SetBlendFactors   = 1;
-        ro.m_VertexDeclaration = gui_world->m_VertexDeclaration;
-        ro.m_VertexBuffer      = gui_world->m_VertexBuffer;
-        ro.m_PrimitiveType     = dmGraphics::PRIMITIVE_TRIANGLES;
-        ro.m_VertexStart       = gui_world->m_ClientVertexBuffer.Size();
-        ro.m_Material          = GetNodeMaterial(gui_context, scene, first_node);
-
-        if (render_constants)
-        {
-            dmGameSystem::EnableRenderObjectConstants(&ro, render_constants);
-        }
-
-        // Set default texture
-        dmGraphics::HTexture texture = dmGameSystem::GetNodeTexture(scene, first_node);
-        if (texture)
-            ro.m_Textures[0] = texture;
-        else
-            ro.m_Textures[0] = gui_world->m_WhiteTexture;
-
-        const uint32_t max_total_vertices = CalcVertexCount(scene, gui_world, texture, entries, node_count);
-
-        if (gui_world->m_ClientVertexBuffer.Remaining() < (max_total_vertices)) {
-            gui_world->m_ClientVertexBuffer.OffsetCapacity(dmMath::Max(128U, max_total_vertices));
-        }
-
-        // 9-slice values are specified with reference to the original graphics and not by
-        // the possibly stretched texture.
-        float org_width = (float)dmGraphics::GetOriginalTextureWidth(graphics_context, ro.m_Textures[0]);
-        float org_height = (float)dmGraphics::GetOriginalTextureHeight(graphics_context, ro.m_Textures[0]);
-        assert(org_width > 0 && org_height > 0);
-
-        int rendered_vert_count = 0;
-        for (uint32_t i = 0; i < node_count; ++i)
-        {
-            const dmGui::HNode node = entries[i].m_Node;
-
-            // pre-multiplied alpha
-            const Vector4& color = dmGui::GetNodeProperty(scene, node, dmGui::PROPERTY_COLOR);
-            Vector4 pm_color(color.getXYZ(), node_opacities[i]);
-
-            // default not uv_rotated texture coords
-            const float default_tc[8] = {0, 0, 0, 1, 1, 1, 1, 0};
-            const float* tc = dmGui::GetNodeFlipbookAnimUV(scene, node);
-
-            // tc equals 0 when texture is set from lua script directly with gui.set_texture(...) method
-            bool manually_set_texture = tc == 0;
-            if (manually_set_texture) {
-                tc = default_tc;
-            }
-
-            Vector4 slice9 = dmGui::GetNodeSlice9(scene, node);
-            bool use_slice_nine = sum(slice9) != 0;
-
-            // render simple quad ignoring 9-slicing
-            if ((!use_slice_nine && manually_set_texture) || !texture)
-            {
-                BoxVertex v00;
-                v00.SetColor(pm_color);
-                v00.SetPosition(node_transforms[i] * Point3(0, 0, 0));
-                v00.SetUV(0, 0);
-                v00.SetPageIndex(0);
-
-                BoxVertex v10;
-                v10.SetColor(pm_color);
-                v10.SetPosition(node_transforms[i] * Point3(1, 0, 0));
-                v10.SetUV(1, 0);
-                v10.SetPageIndex(0);
-
-                BoxVertex v01;
-                v01.SetColor(pm_color);
-                v01.SetPosition(node_transforms[i] * Point3(0, 1, 0));
-                v01.SetUV(0, 1);
-                v01.SetPageIndex(0);
-
-                BoxVertex v11;
-                v11.SetColor(pm_color);
-                v11.SetPosition(node_transforms[i] * Point3(1, 1, 0));
-                v11.SetUV(1, 1);
-                v11.SetPageIndex(0);
-
-                gui_world->m_ClientVertexBuffer.Push(v00);
-                gui_world->m_ClientVertexBuffer.Push(v10);
-                gui_world->m_ClientVertexBuffer.Push(v11);
-                gui_world->m_ClientVertexBuffer.Push(v00);
-                gui_world->m_ClientVertexBuffer.Push(v11);
-                gui_world->m_ClientVertexBuffer.Push(v01);
-
-                rendered_vert_count += 6;
-                continue;
-            }
-
-            uint32_t frame_index                         = 0;
-            uint32_t page_index                          = 0;
-
-            dmGameSystemDDF::TextureSet* texture_set_ddf = GetNodeTextureSetDDF(scene, node);
-            if (texture_set_ddf)
-            {
-                frame_index            = dmGui::GetNodeAnimationFrame(scene, node);
-                frame_index            = texture_set_ddf->m_FrameIndices[frame_index];
-                uint32_t* page_indices = texture_set_ddf->m_PageIndices.m_Data;
-                page_index             = page_indices[frame_index];
-            }
-
-            bool use_geometries = texture_set_ddf && texture_set_ddf->m_Geometries.m_Count > 0;
-            bool flip_u = false;
-            bool flip_v = false;
-            if (!manually_set_texture)
-            {
-                GetNodeFlipbookAnimUVFlip(scene, node, flip_u, flip_v);
-            }
-
-            const dmGameSystemDDF::SpriteGeometry* geometry = 0;
-            float pivot_x = 0;
-            float pivot_y = 0;
-
-            if (use_geometries)
-            {
-                geometry = &texture_set_ddf->m_Geometries.m_Data[frame_index];
-                pivot_x = geometry->m_PivotX;
-                pivot_y = geometry->m_PivotY;
-            }
-
-            // render using geometries without 9-slicing
-            if (!use_slice_nine && use_geometries)
-            {
-                const Matrix4& w = node_transforms[i];
-
-                // NOTE: The original rendering code is from the comp_sprite.cpp.
-                // Compare with that one if you do any changes to either.
-                uint32_t num_points = geometry->m_Vertices.m_Count / 2;
-
-                const float* points = geometry->m_Vertices.m_Data;
-                const float* uvs = geometry->m_Uvs.m_Data;
-
-                // Depending on the sprite is flipped or not, we loop the vertices forward or backward
-                // to respect face winding (and backface culling)
-                int reverse = (int)flip_u ^ (int)flip_v;
-
-                float scaleX = flip_u ? -1 : 1;
-                float scaleY = flip_v ? -1 : 1;
-
-                // Since we don't use an index buffer, we duplicate the vertices manually
-                uint32_t index_count = geometry->m_Indices.m_Count;
-                for (uint32_t index = 0; index < index_count; ++index)
+                result = dmRender::CopyRenderFrameTable(frame, GUI_TABLE_VERTICES, input.m_Count, sizeof(BoxVertex), alignof(BoxVertex), node_vertices.Begin(), &table, &data);
+                if (result != dmRender::RENDER_FRAME_OK)
                 {
-                    uint32_t i = geometry->m_Indices.m_Data[index];
-                    i = reverse ? (num_points - i - 1) : i;
-
-                    const float* point = &points[i * 2];
-                    const float* uv = &uvs[i * 2];
-                    // COnvert from range [-0.5,+0.5] to [0.0, 1.0]
-                    float x = (point[0] - pivot_x) * scaleX + 0.5f;
-                    float y = (point[1] - pivot_y) * scaleY + 0.5f;
-
-                    Vector4 p = w * Point3(x, y, 0.0f);
-                    BoxVertex v(p, uv[0], uv[1], pm_color, page_index);
-                    gui_world->m_ClientVertexBuffer.Push(v);
+                    return result;
                 }
 
-                rendered_vert_count += index_count;
-                continue;
+                input.m_Vertices = (const BoxVertex*)data;
             }
+        }
 
+        return dmRender::RENDER_FRAME_OK;
+    }
+
+    static dmRender::RenderFrameResult CaptureShapes(const ComponentRenderCaptureParams& params, dmGui::HScene scene,
+                                                     const dmGui::RenderEntry* entries, const Matrix4* transforms, const float* opacities, GuiBatch* batch)
+    {
+        uint32_t table;
+        void* data;
+        dmRender::RenderFrameResult result = dmRender::AllocateRenderFrameTable(params.m_Frame, GUI_TABLE_SHAPES,
+                                                                                batch->m_Count, sizeof(GuiShape), alignof(GuiShape), &table, &data);
+        if (result != dmRender::RENDER_FRAME_OK)
+        {
+            return result;
+        }
+
+        GuiShape* shapes = (GuiShape*)data;
+        batch->m_Shapes = shapes;
+        for (uint32_t i = 0; i < batch->m_Count; ++i)
+        {
+            dmGui::HNode node = entries[i].m_Node;
+            GuiShape& shape = shapes[i];
             const Point3 size = dmGui::GetNodeSize(scene, node);
-            Slice9Params slice9_params = {};
-            slice9_params.m_Width = size.getX();
-            slice9_params.m_Height = size.getY();
-            slice9_params.m_Slice9[0] = slice9.getX();
-            slice9_params.m_Slice9[1] = slice9.getY();
-            slice9_params.m_Slice9[2] = slice9.getZ();
-            slice9_params.m_Slice9[3] = slice9.getW();
-            slice9_params.m_PivotX = pivot_x;
-            slice9_params.m_PivotY = pivot_y;
-            slice9_params.m_FlipHorizontal = flip_u;
-            slice9_params.m_FlipVertical = flip_v;
-            float positions[SLICE9_VERTEX_COUNT * 2];
-            float uvs[SLICE9_VERTEX_COUNT * 2];
-            GenerateSlice9Positions(slice9_params, positions);
-            GenerateSlice9TexCoords(slice9_params, org_width, org_height, tc, uvs);
-
-            // Node transforms already include size and the GUI node pivot.
-            Vector4 points[SLICE9_VERTEX_COUNT];
-            for (uint32_t vertex = 0; vertex < SLICE9_VERTEX_COUNT; ++vertex)
+            shape.m_Transform = transforms[i];
+            shape.m_Color = Vector4(dmGui::GetNodeProperty(scene, node, dmGui::PROPERTY_COLOR).getXYZ(), opacities[i]);
+            shape.m_Width = size.getX();
+            shape.m_Height = size.getY();
+            if (batch->m_Type == dmGui::NODE_TYPE_BOX)
             {
-                points[vertex] = node_transforms[i] * Point3(positions[vertex * 2], positions[vertex * 2 + 1], 0.0f);
-            }
-
-            const uint16_t* indices = GetSlice9Indices();
-            for (uint32_t index = 0; index < SLICE9_INDEX_COUNT; ++index)
-            {
-                const uint32_t vertex = indices[index];
-                gui_world->m_ClientVertexBuffer.Push(BoxVertex(points[vertex], uvs[vertex * 2], uvs[vertex * 2 + 1], pm_color, page_index));
-            }
-            rendered_vert_count += SLICE9_INDEX_COUNT;
-        }
-
-        ro.m_VertexCount = rendered_vert_count;
-    }
-
-    // Computes max vertices required in the vertex buffer to draw a pie node with a
-    // given number of perimeter vertices in its configuration.
-    inline uint32_t ComputeRequiredVertices(uint32_t perimeter_vertices)
-    {
-        // 1.  Minimum is capped to 4
-        // 2a. There will always be one extra needed to complete a full fill.
-        //     I.e. an 8-gon will need 9 vertices around, where the first and last
-        //     overlap. (+1)
-        // 2b. If the shape has rectangular bounds and pass through all four corners,
-        //     there will be 4 vertices inserted around the loop. (+4)
-        // 3.  Each vertex around the perimeter has its twin along the inside (*2)
-        // 4.  To draw all pie nodes in one draw call as a strip, each pie adds two
-        //     doubled vertices to tie it together (+2)
-        return 2 * (dmMath::Max<uint32_t>(perimeter_vertices, 4) + 5) + 2;
-    }
-
-    static void RenderPieNodes(dmGui::HScene scene,
-                        const dmGui::RenderEntry* entries,
-                        const Matrix4* node_transforms,
-                        const float* node_opacities,
-                        const dmGui::StencilScope** stencil_scopes,
-                        HComponentRenderConstants render_constants,
-                        uint32_t node_count,
-                        RenderGuiContext* gui_context)
-    {
-        GuiWorld* gui_world = gui_context->m_GuiWorld;
-
-        dmGui::HNode first_node = entries[0].m_Node;
-        dmGui::NodeType node_type = dmGui::GetNodeType(scene, first_node);
-        assert(node_type == dmGui::NODE_TYPE_PIE);
-
-        uint32_t ro_count = gui_world->m_GuiRenderObjects.Size();
-        gui_world->m_GuiRenderObjects.SetSize(ro_count + 1);
-
-        GuiRenderObject& gro = gui_world->m_GuiRenderObjects[ro_count];
-        dmRender::RenderObject& ro = gro.m_RenderObject;
-        gro.m_SortOrder = gui_context->m_NextSortOrder++;
-
-        // NOTE: ro might be uninitialized and we don't want to create a stack allocated temporary
-        // See case 2264
-        ro.Init();
-
-        ApplyStencilClipping(gui_context, stencil_scopes[0], ro);
-
-        if (render_constants)
-        {
-            dmGameSystem::EnableRenderObjectConstants(&ro, render_constants);
-        }
-
-        dmGui::BlendMode blend_mode = dmGui::GetNodeBlendMode(scene, first_node);
-        GetBlendFactors(blend_mode, ro.m_SourceBlendFactor, ro.m_DestinationBlendFactor);
-        ro.m_SetBlendFactors   = 1;
-        ro.m_VertexDeclaration = gui_world->m_VertexDeclaration;
-        ro.m_VertexBuffer      = gui_world->m_VertexBuffer;
-        ro.m_PrimitiveType     = dmGraphics::PRIMITIVE_TRIANGLE_STRIP;
-        ro.m_VertexStart       = gui_world->m_ClientVertexBuffer.Size();
-        ro.m_VertexCount       = 0;
-        ro.m_Material          = GetNodeMaterial(gui_context, scene, first_node);
-
-        // Set default texture
-        dmGraphics::HTexture texture = dmGameSystem::GetNodeTexture(scene, first_node);
-        if (texture)
-            ro.m_Textures[0] = texture;
-        else
-            ro.m_Textures[0] = gui_world->m_WhiteTexture;
-
-        uint32_t max_total_vertices = 0;
-        for (uint32_t i = 0; i < node_count; ++i)
-        {
-            max_total_vertices += ComputeRequiredVertices(dmGui::GetNodePerimeterVertices(scene, entries[i].m_Node));
-        }
-
-        if (gui_world->m_ClientVertexBuffer.Remaining() < max_total_vertices) {
-            gui_world->m_ClientVertexBuffer.OffsetCapacity(dmMath::Max(128U, max_total_vertices));
-        }
-
-        for (uint32_t i = 0; i < node_count; ++i)
-        {
-            const dmGui::HNode node = entries[i].m_Node;
-            const Point3 size = dmGui::GetNodeSize(scene, node);
-
-            if (dmMath::Abs(size.getX()) < 0.001f)
-                continue;
-
-            uint32_t page_index = 0;
-            dmGameSystemDDF::TextureSet* texture_set_ddf = GetNodeTextureSetDDF(scene, node);
-
-            if (texture_set_ddf)
-            {
-                uint32_t frame_index   = dmGui::GetNodeAnimationFrame(scene, node);
-                frame_index            = texture_set_ddf->m_FrameIndices[frame_index];
-                uint32_t* page_indices = texture_set_ddf->m_PageIndices.m_Data;
-                page_index             = page_indices[frame_index];
-            }
-
-            const Vector4& color = dmGui::GetNodeProperty(scene, node, dmGui::PROPERTY_COLOR);
-
-            // Pre-multiplied alpha
-            Vector4 pm_color(color.getXYZ(), node_opacities[i]);
-
-            const uint32_t perimeterVertices = dmMath::Max<uint32_t>(4, dmGui::GetNodePerimeterVertices(scene, node));
-            const float innerMultiplier = dmGui::GetNodeInnerRadius(scene, node) / size.getX();
-            const dmGui::PieBounds outerBounds = dmGui::GetNodeOuterBounds(scene, node);
-
-            const float PI = 3.1415926535f;
-            const float ad = PI * 2.0f / (float)perimeterVertices;
-
-            float stopAngle = dmGui::GetNodePieFillAngle(scene, node);
-            bool backwards = false;
-            if (stopAngle < 0)
-            {
-                stopAngle = -stopAngle;
-                backwards = true;
-            }
-
-            stopAngle = dmMath::DegToRad(dmMath::Min(360.0f, stopAngle));
-
-            // 1. Division computes number of cirlce segments needed, and we need 1 more
-            // vertex than that (1 lone segment = 2 perimeter vertices).
-            // 2. Round up because 48 deg fill drawn with 45 deg segmenst should be be rendered
-            // as 45+3. (Set limit to if segment exceeds more than 1/1000 to allow for some
-            // floating point imprecision)
-            const uint32_t generate = floorf(stopAngle / ad + 0.999f) + 1;
-
-            float lastAngle = 0;
-            float nextCorner = 0.25f * PI; // upper right rectangle corner at 45 deg
-            bool first = true;
-
-            float u0,su,v0,sv;
-            bool uv_rotated;
-            const float* tc = dmGui::GetNodeFlipbookAnimUV(scene, node);
-
-            if(tc)
-            {
-                bool flip_u, flip_v;
-                GetNodeFlipbookAnimUVFlip(scene, node, flip_u, flip_v);
-                uv_rotated = tc[0] != tc[2] && tc[3] != tc[5];
-                if(uv_rotated ? flip_v : flip_u)
-                {
-                    su = -(tc[4] - tc[0]);
-                    u0 = tc[0] - su;
-                }
-                else
-                {
-                    u0 = tc[0];
-                    su = tc[4] - u0;
-                }
-                uint32_t v0i = uv_rotated ? 1 : 3;
-                uint32_t v1i = uv_rotated ? 5 : 1;
-                if(uv_rotated ? flip_u : flip_v)
-                {
-                    sv = -(tc[v1i] - tc[v0i]);
-                    v0 = tc[v0i] - sv;
-                }
-                else
-                {
-                    v0 = tc[v0i];
-                    sv = tc[v1i] - v0;
-                }
+                shape.m_Slice9 = dmGui::GetNodeSlice9(scene, node);
             }
             else
             {
-                uv_rotated = false;
-                u0 = 0.0f;
-                su = 1.0f;
-                v0 = 1.0f;
-                sv = -1.0f;
+                shape.m_PerimeterVertices = dmGui::GetNodePerimeterVertices(scene, node);
+                shape.m_InnerRadius = dmGui::GetNodeInnerRadius(scene, node);
+                shape.m_OuterBounds = dmGui::GetNodeOuterBounds(scene, node);
+                shape.m_FillAngle = dmGui::GetNodePieFillAngle(scene, node);
             }
 
-            uint32_t sizeBefore = gui_world->m_ClientVertexBuffer.Size();
-            for (uint32_t j = 0; j != generate; j++)
+            // The flipbook can advance or be replaced before this frame is drawn.
+            const float* uv = dmGui::GetNodeFlipbookAnimUV(scene, node);
+            shape.m_HasUV = uv != 0;
+            shape.m_FlipU = 0;
+            shape.m_FlipV = 0;
+            if (uv)
             {
-                float a;
-                if (j == (generate-1))
-                    a = stopAngle;
-                else
-                    a = ad * j;
+                memcpy(shape.m_TexCoords, uv, sizeof(shape.m_TexCoords));
+                bool flip_u, flip_v;
+                dmGui::GetNodeFlipbookAnimUVFlip(scene, node, flip_u, flip_v);
+                shape.m_FlipU = flip_u;
+                shape.m_FlipV = flip_v;
+            }
 
-                if (outerBounds == dmGui::PIEBOUNDS_RECTANGLE)
+            dmGui::TextureSetAnimDesc* anim = dmGui::GetNodeTextureSet(scene, node);
+            TextureSetResource* texture_set = anim ? (TextureSetResource*)anim->m_TextureSet : 0;
+            shape.m_TextureSet = 0;
+            shape.m_AnimationFrame = 0;
+            shape.m_PageIndex = 0;
+            if (texture_set)
+            {
+                const dmGameSystemDDF::TextureSet* atlas = texture_set->m_TextureSet;
+                shape.m_AnimationFrame = atlas->m_FrameIndices[dmGui::GetNodeAnimationFrame(scene, node)];
+                // Single-page atlases created at runtime can omit the page table.
+                if (shape.m_AnimationFrame < atlas->m_PageIndices.m_Count)
                 {
-                    // insert extra vertex (and ignore == case)
-                    if (lastAngle < nextCorner && a >= nextCorner)
+                    shape.m_PageIndex = atlas->m_PageIndices[shape.m_AnimationFrame];
+                }
+
+                // Only boxes use the atlas geometry and pivot during rendering.
+                if (batch->m_Type == dmGui::NODE_TYPE_BOX && shape.m_AnimationFrame < atlas->m_Geometries.m_Count)
+                {
+                    result = RetainComponentRenderResource(params, texture_set);
+                    if (result != dmRender::RENDER_FRAME_OK)
                     {
-                        a = nextCorner;
-                        nextCorner += 0.50f * PI;
-                        --j;
+                        return result;
                     }
 
-                    lastAngle = a;
+                    shape.m_TextureSet = texture_set;
+                    shape.m_AtlasGeneration = texture_set->m_TexturesGeneration;
                 }
-
-                const float s = dmTrigLookup::Sin(backwards ? -a : a);
-                const float c = dmTrigLookup::Cos(backwards ? -a : a);
-
-                // make inner vertex
-                float u = 0.5f + innerMultiplier * c;
-                float v = 0.5f + innerMultiplier * s;
-                BoxVertex vInner(node_transforms[i] * Point3(u,v,0), u0 + ((uv_rotated ? v : u) * su), v0 + ((uv_rotated ? u : 1-v) * sv), pm_color, page_index);
-
-                // make outer vertex
-                float d;
-                if (outerBounds == dmGui::PIEBOUNDS_RECTANGLE)
-                    d = 0.5f / dmMath::Max(dmMath::Abs(s), dmMath::Abs(c));
-                else
-                    d = 0.5f;
-
-                u = 0.5f + d * c;
-                v = 0.5f + d * s;
-                BoxVertex vOuter(node_transforms[i] * Point3(u,v,0), u0 + ((uv_rotated ? v : u) * su), v0 + ((uv_rotated ? u : 1-v) * sv), pm_color, page_index);
-
-                // both outer & inner are doubled at first / last entry to generate degenerate triangles
-                // for the triangle strip, allowing more than one pie to be chained together in the same
-                // drawcall.
-                // CCW winding order: push outer before inner so front face points toward camera
-                if (first)
-                {
-                    gui_world->m_ClientVertexBuffer.Push(vOuter);
-                    first = false;
-                }
-
-                gui_world->m_ClientVertexBuffer.Push(vOuter);
-                gui_world->m_ClientVertexBuffer.Push(vInner);
-
-                if (j == generate-1)
-                    gui_world->m_ClientVertexBuffer.Push(vInner);
             }
-
-            assert((gui_world->m_ClientVertexBuffer.Size() - sizeBefore) <= ComputeRequiredVertices(dmGui::GetNodePerimeterVertices(scene, entries[i].m_Node)));
         }
 
-        ro.m_VertexCount = gui_world->m_ClientVertexBuffer.Size() - ro.m_VertexStart;
+        return dmRender::RENDER_FRAME_OK;
     }
 
-    static uint64_t GetCombinedNodeType(uint32_t node_type, uint32_t custom_type)
+    // Only used while traversing the live scene. The frame stores the values
+    // of the constants and stencil scope, never pointers to GUI state.
+    struct GuiBatchKey
     {
-        uint64_t combined_type = node_type;
-        if (node_type == (uint32_t)dmGui::NODE_TYPE_CUSTOM)
-        {
-            combined_type |= ((uint64_t)node_type) << 32;
-        }
-        return combined_type;
-    }
+        MaterialResource*           m_Material;
+        TextureResource*            m_Texture;
+        FontResource*               m_Font;
+        HComponentRenderConstants   m_Constants;
+        const dmGui::StencilScope*  m_Stencil;
+        dmGui::NodeType             m_Type;
+        dmGui::BlendMode            m_BlendMode;
+        uint32_t                    m_CustomType;
+        uint32_t                    m_ConstantsHash;
+        uint32_t                    m_EmitterKey;
+    };
 
-    static const CompGuiNodeType* GetCompGuiCustomType(const CompGuiContext* gui_context, uint32_t custom_type)
+    static GuiBatchKey GetBatchKey(GuiCaptureContext* context, dmGui::HScene scene, const dmGui::RenderEntry& entry,
+                                   const dmGui::StencilScope* stencil)
     {
-        CompGuiNodeType* const * type = gui_context->m_CustomNodeTypes.Get(custom_type);
-        if (!type)
+        dmGui::HNode node = entry.m_Node;
+        GuiBatchKey key;
+        key.m_Type = dmGui::GetNodeType(scene, node);
+        key.m_CustomType = dmGui::GetNodeCustomType(scene, node);
+        key.m_BlendMode = dmGui::GetNodeBlendMode(scene, node);
+        key.m_Material = (MaterialResource*)dmGui::GetNodeMaterial(scene, node);
+        if (!key.m_Material && key.m_Type != dmGui::NODE_TYPE_TEXT)
         {
-            dmLogOnceError("Couldn't find gui node type: %u", custom_type);
-            return 0;
-        }
-        return *type;
-    }
-
-    static uint32_t GetRenderConstantsHash(dmGui::HScene scene, dmGui::HNode node, HComponentRenderConstants render_constants)
-    {
-        if (!render_constants)
-            return 0;
-        if (dmGameSystem::AreRenderConstantsUpdated(render_constants))
-        {
-            HashState32 state;
-            dmHashInit32(&state, false);
-            dmGameSystem::HashRenderConstants(render_constants, &state);
-            uint32_t constant_hash = dmHashFinal32(&state);
-            dmGui::SetNodeRenderConstantsHash(scene, node, constant_hash);
-            return constant_hash;
-        }
-        return dmGui::GetNodeRenderConstantsHash(scene, node);
-    }
-
-    // Called from gui.cpp
-    static void RenderNodes(dmGui::HScene scene,
-                    const dmGui::RenderEntry* entries,
-                    const Matrix4* node_transforms,
-                    const float* node_opacities,
-                    const dmGui::StencilScope** stencil_scopes,
-                    uint32_t node_count,
-                    void* context)
-    {
-        DM_PROFILE("RenderNodes");
-
-        if (node_count == 0)
-            return;
-
-        RenderGuiContext* gui_context = (RenderGuiContext*) context;
-        GuiWorld* gui_world = gui_context->m_GuiWorld;
-
-        gui_world->m_RenderedParticlesSize = 0;
-        gui_context->m_FirstStencil = true;
-
-        dmGui::HNode first_node                         = entries[0].m_Node;
-        dmGui::BlendMode prev_blend_mode                = dmGui::GetNodeBlendMode(scene, first_node);
-        dmGui::NodeType prev_node_type                  = dmGui::GetNodeType(scene, first_node);
-        uint32_t prev_custom_type                       = dmGui::GetNodeCustomType(scene, first_node);
-        uint64_t prev_combined_type                     = GetCombinedNodeType(prev_node_type, prev_custom_type);
-        dmGraphics::HTexture prev_texture               = GetNodeTexture(scene, first_node);
-        dmGameSystem::FontResource* prev_font_resource  = (dmGameSystem::FontResource*)dmGui::GetNodeFont(scene, first_node);
-        dmRender::HFontMap          prev_font           = prev_font_resource ? dmGameSystem::ResFontGetHandle(prev_font_resource) : 0;
-        HComponentRenderConstants prev_render_constants = (HComponentRenderConstants) dmGui::GetNodeRenderConstants(scene, first_node);
-        const dmGui::StencilScope* prev_stencil_scope   = stencil_scopes[0];
-        uint32_t prev_emitter_batch_key                 = 0;
-        dmRender::HMaterial prev_material               = 0;
-        uint32_t prev_constants_hash                    = GetRenderConstantsHash(scene, first_node, prev_render_constants);
-
-        if (prev_node_type == dmGui::NODE_TYPE_PARTICLEFX)
-        {
-            dmParticle::EmitterRenderData* emitter_render_data = (dmParticle::EmitterRenderData*)entries[0].m_RenderData;
-            prev_emitter_batch_key = emitter_render_data->m_MixedHashNoMaterial;
+            key.m_Material = context->m_Material;
         }
 
-        if (prev_node_type == dmGui::NODE_TYPE_TEXT)
+        key.m_Font = (FontResource*)dmGui::GetNodeFont(scene, node);
+        key.m_Constants = (HComponentRenderConstants)dmGui::GetNodeRenderConstants(scene, node);
+        key.m_ConstantsHash = GetRenderConstantsHash(scene, node, key.m_Constants);
+        key.m_Stencil = stencil;
+        key.m_EmitterKey = 0;
+        key.m_Texture = 0;
+        if (key.m_Type == dmGui::NODE_TYPE_PARTICLEFX)
         {
-            prev_material = GetTextNodeMaterial(gui_context, scene, first_node, prev_font);
+            const dmParticle::EmitterRenderData* emitter = (const dmParticle::EmitterRenderData*)entry.m_RenderData;
+            key.m_EmitterKey = emitter->m_MixedHashNoMaterial;
+            key.m_BlendMode = ddf_blendmode_map.m_Table[emitter->m_BlendMode];
+            key.m_Texture = (TextureResource*)emitter->m_Texture;
         }
         else
         {
-            prev_material = GetNodeMaterial(gui_context, scene, first_node);
+            dmGui::NodeTextureType type;
+            dmGui::HTextureSource texture = dmGui::GetNodeTexture(scene, node, &type);
+            if (texture && type == dmGui::NODE_TEXTURE_TYPE_TEXTURE_SET)
+            {
+                key.m_Texture = ((TextureSetResource*)texture)->m_Texture;
+            }
+            else if (type == dmGui::NODE_TEXTURE_TYPE_TEXTURE)
+            {
+                key.m_Texture = (TextureResource*)texture;
+            }
         }
 
-        uint32_t i = 0;
-        uint32_t start = 0;
+        return key;
+    }
 
-        while (i < node_count)
+    static bool SameBatch(const GuiBatchKey& a, const GuiBatchKey& b)
+    {
+        return a.m_Type == b.m_Type && a.m_CustomType == b.m_CustomType &&
+               a.m_BlendMode == b.m_BlendMode && a.m_Material == b.m_Material &&
+               a.m_Texture == b.m_Texture && a.m_Font == b.m_Font && a.m_Stencil == b.m_Stencil &&
+               a.m_EmitterKey == b.m_EmitterKey && a.m_ConstantsHash == b.m_ConstantsHash;
+    }
+
+    static dmRender::RenderFrameResult CaptureBatch(GuiCaptureContext* context, dmGui::HScene scene, const GuiBatchKey& key,
+                                                    const dmGui::RenderEntry* entries, const Matrix4* transforms, const float* opacities, const dmGui::StencilScope** stencils, uint32_t count)
+    {
+        if (key.m_Type == dmGui::NODE_TYPE_TEXT)
         {
-            dmGui::HNode node                          = entries[i].m_Node;
-            dmGui::BlendMode blend_mode                = dmGui::GetNodeBlendMode(scene, node);
-            dmGui::NodeType node_type                  = dmGui::GetNodeType(scene, node);
-            uint32_t custom_type                       = dmGui::GetNodeCustomType(scene, node);
-            uint64_t combined_type                     = GetCombinedNodeType(node_type, custom_type);
-            dmGraphics::HTexture texture               = GetNodeTexture(scene, node);
-            dmGameSystem::FontResource* font_resource  = (dmGameSystem::FontResource*)dmGui::GetNodeFont(scene, node);
-            dmRender::HFontMap          font           = font_resource ? dmGameSystem::ResFontGetHandle(font_resource) : 0;
-            const dmGui::StencilScope* stencil_scope   = stencil_scopes[i];
-            uint32_t emitter_batch_key                 = 0;
-            dmRender::HMaterial material               = 0;
-            HComponentRenderConstants render_constants = (HComponentRenderConstants) dmGui::GetNodeRenderConstants(scene, node);
-            uint32_t constants_hash                    = GetRenderConstantsHash(scene, node, render_constants);
+            return CaptureTextNodes(scene, entries, transforms, opacities, stencils, key.m_Constants, count, context);
+        }
 
-            if (node_type == dmGui::NODE_TYPE_PARTICLEFX)
+        const ComponentRenderCaptureParams& params = *context->m_Params;
+        dmRender::RenderFrameResult result = RetainComponentRenderResource(params, key.m_Material);
+        if (result == dmRender::RENDER_FRAME_OK && key.m_Texture)
+        {
+            result = RetainComponentRenderResource(params, key.m_Texture);
+        }
+
+        if (result != dmRender::RENDER_FRAME_OK)
+        {
+            return result;
+        }
+
+        uint32_t table;
+        void* data;
+        result = dmRender::AllocateRenderFrameTable(params.m_Frame, GUI_TABLE_BATCH, 1, sizeof(GuiBatch), alignof(GuiBatch), &table, &data);
+        if (result != dmRender::RENDER_FRAME_OK)
+        {
+            return result;
+        }
+
+        context->m_HasGeometry = 1;
+        GuiBatch* batch = new (data) GuiBatch();
+        batch->m_Material = key.m_Material;
+        batch->m_Texture = key.m_Texture;
+        batch->m_Type = key.m_Type;
+        batch->m_Order = MakeFinalRenderOrder(context->m_GuiWorld->m_RenderOrder, dmGui::GetRenderOrder(scene), context->m_NextSortOrder++);
+        batch->m_Count = count;
+        GetBlendFactors(key.m_BlendMode, batch->m_SourceBlend, batch->m_DestinationBlend);
+        ApplyStencilClipping(context, key.m_Stencil, batch->m_Stencil);
+
+        if (key.m_Constants)
+        {
+            result = dmRender::CopyRenderCommandConstants(params.m_Frame, UpdateRenderConstantsNamedBuffer(key.m_Constants), &batch->m_Constants, &table);
+            if (result != dmRender::RENDER_FRAME_OK)
             {
-                dmParticle::EmitterRenderData* emitter_render_data = (dmParticle::EmitterRenderData*)entries[i].m_RenderData;
-                emitter_batch_key = emitter_render_data->m_MixedHashNoMaterial;
+                return result;
             }
+        }
 
-            if (node_type == dmGui::NODE_TYPE_TEXT)
+        switch (key.m_Type)
+        {
+            case dmGui::NODE_TYPE_BOX:
+            case dmGui::NODE_TYPE_PIE:
             {
-                material = GetTextNodeMaterial(gui_context, scene, node, font);
+                return CaptureShapes(params, scene, entries, transforms, opacities, batch);
             }
-            else
+            case dmGui::NODE_TYPE_PARTICLEFX:
             {
-                material = GetNodeMaterial(gui_context, scene, node);
+                return CaptureParticleNodes(context, scene, entries, transforms, opacities, count, batch);
             }
-
-            bool batch_change = combined_type          != prev_combined_type ||
-                                blend_mode             != prev_blend_mode    ||
-                                texture                != prev_texture       ||
-                                material               != prev_material      ||
-                                font                   != prev_font          ||
-                                prev_stencil_scope     != stencil_scope      ||
-                                prev_emitter_batch_key != emitter_batch_key  ||
-                                prev_constants_hash    != constants_hash;
-
-            bool flush = (i > 0 && batch_change);
-
-            if (flush)
+            case dmGui::NODE_TYPE_CUSTOM:
             {
-                uint32_t n = i - start;
+                return CaptureCustomNodes(context, scene, entries, transforms, opacities, count, key.m_CustomType, batch);
+            }
+            default:
+            {
+                return dmRender::RENDER_FRAME_INVALID_ARGUMENT;
+            }
+        }
+    }
 
-                switch (prev_node_type)
+    static void CaptureGuiNodes(dmGui::HScene scene, const dmGui::RenderEntry* entries, const Matrix4* transforms,
+                                const float* opacities, const dmGui::StencilScope** stencils, uint32_t count, void* user_context)
+    {
+        GuiCaptureContext* context = (GuiCaptureContext*)user_context;
+        if (!count || context->m_Result != dmRender::RENDER_FRAME_OK)
+        {
+            return;
+        }
+
+        // Scene traversal has already sorted nodes and resolved inherited clipping.
+        // Share draw state across adjacent nodes without changing that order.
+        context->m_RenderedParticlesSize = 0;
+        context->m_FirstStencil = 1;
+        uint32_t first = 0;
+        GuiBatchKey key = GetBatchKey(context, scene, entries[0], stencils[0]);
+        while (first < count)
+        {
+            uint32_t end = first + 1;
+            GuiBatchKey next;
+            for (; end < count; ++end)
+            {
+                next = GetBatchKey(context, scene, entries[end], stencils[end]);
+                if (!SameBatch(key, next))
                 {
-                    case dmGui::NODE_TYPE_TEXT:
-                        RenderTextNodes(scene, entries + start, node_transforms + start, node_opacities + start, stencil_scopes + start, prev_render_constants, n, gui_context);
-                        break;
-                    case dmGui::NODE_TYPE_BOX:
-                        RenderBoxNodes(scene, entries + start, node_transforms + start, node_opacities + start, stencil_scopes + start, prev_render_constants, n, gui_context);
-                        break;
-                    case dmGui::NODE_TYPE_PIE:
-                        RenderPieNodes(scene, entries + start, node_transforms + start, node_opacities + start, stencil_scopes + start, prev_render_constants, n, gui_context);
-                        break;
-                    case dmGui::NODE_TYPE_PARTICLEFX:
-                        RenderParticlefxNodes(scene, entries + start, node_transforms + start, node_opacities + start, stencil_scopes + start, prev_render_constants, n, gui_context);
-                        break;
-                    case dmGui::NODE_TYPE_CUSTOM:
-                        RenderCustomNodes(scene, prev_custom_type, GetCompGuiCustomType(gui_world->m_CompGuiContext, prev_custom_type), entries + start, node_transforms + start, node_opacities + start, stencil_scopes + start, prev_render_constants, n, gui_context);
-                        break;
-                    default:
-                        break;
+                    break;
                 }
-
-                start = i;
             }
-            prev_node_type = node_type;
-            prev_custom_type = custom_type;
-            prev_combined_type = combined_type;
-            prev_blend_mode = blend_mode;
-            prev_texture = texture;
-            prev_material = material;
-            prev_font = font;
-            prev_stencil_scope = stencil_scope;
-            prev_emitter_batch_key = emitter_batch_key;
-            prev_render_constants = render_constants;
-            prev_constants_hash = constants_hash;
 
-            ++i;
-        }
-
-        uint32_t n = i - start;
-        if (n > 0) {
-            switch (prev_node_type)
+            context->m_Result = CaptureBatch(context, scene, key, entries + first, transforms + first,
+                                             opacities + first, stencils + first, end - first);
+            if (context->m_Result != dmRender::RENDER_FRAME_OK || end == count)
             {
-                case dmGui::NODE_TYPE_TEXT:
-                    RenderTextNodes(scene, entries + start, node_transforms + start, node_opacities + start, stencil_scopes + start, prev_render_constants, n, gui_context);
-                    break;
-                case dmGui::NODE_TYPE_BOX:
-                    RenderBoxNodes(scene, entries + start, node_transforms + start, node_opacities + start, stencil_scopes + start, prev_render_constants, n, gui_context);
-                    break;
-                case dmGui::NODE_TYPE_PIE:
-                    RenderPieNodes(scene, entries + start, node_transforms + start, node_opacities + start, stencil_scopes + start, prev_render_constants, n, gui_context);
-                    break;
-                case dmGui::NODE_TYPE_PARTICLEFX:
-                    RenderParticlefxNodes(scene, entries + start, node_transforms + start, node_opacities + start, stencil_scopes + start, prev_render_constants, n, gui_context);
-                    break;
-                case dmGui::NODE_TYPE_CUSTOM:
-                    RenderCustomNodes(scene, prev_custom_type, GetCompGuiCustomType(gui_world->m_CompGuiContext, prev_custom_type), entries + start, node_transforms + start, node_opacities + start, stencil_scopes + start, prev_render_constants, n, gui_context);
-                    break;
-                default:
-                    break;
+                return;
+            }
+
+            key = next;
+            first = end;
+        }
+    }
+
+    static dmRender::RenderFrameResult CaptureGui(const ComponentRenderCaptureParams& params)
+    {
+        DM_PROFILE("CaptureGui");
+        GuiWorld* world = (GuiWorld*)params.m_World;
+        GuiCaptureContext context = {};
+        context.m_Params = &params;
+        context.m_GuiWorld = world;
+        context.m_Result = dmRender::RENDER_FRAME_OK;
+
+        dmGui::RenderSceneParams render_params;
+        render_params.m_RenderNodes = CaptureGuiNodes;
+        for (uint32_t i = 0; i < world->m_Components.Size(); ++i)
+        {
+            GuiComponent* component = world->m_Components[i];
+            if (!component->m_Enabled || !component->m_AddedToUpdate)
+            {
+                continue;
+            }
+
+            context.m_Material = GetMaterialResource(component, component->m_Resource);
+            dmGui::RenderScene(component->m_Scene, render_params, &context);
+            if (context.m_Result != dmRender::RENDER_FRAME_OK)
+            {
+                return context.m_Result;
             }
         }
 
-        dmRender::FlushTexts(gui_context->m_RenderContext, dmRender::RENDER_ORDER_AFTER_WORLD, false);
+        if (context.m_HasGeometry)
+        {
+            ReserveComponentRenderDispatch(params);
+        }
+
+        return dmRender::RENDER_FRAME_OK;
     }
 
     static dmGraphics::TextureFormat ToGraphicsFormat(dmImage::Type type)
@@ -3259,114 +2696,6 @@ namespace dmGameSystem
         return dmGameObject::UPDATE_RESULT_OK;
     }
 
-    static void RenderListDispatch(dmRender::RenderListDispatchParams const &params)
-    {
-        if (params.m_Operation == dmRender::RENDER_LIST_OPERATION_BATCH)
-        {
-            for (uint32_t *i=params.m_Begin;i!=params.m_End;i++)
-            {
-                GuiWorld*              world = (GuiWorld*)params.m_UserData;
-                dmRender::RenderObject* ro = &world->m_GuiRenderObjects[params.m_Buf[*i].m_UserData].m_RenderObject;
-                dmRender::AddToRender(params.m_Context, ro);
-            }
-        }
-    }
-
-    static dmGameObject::UpdateResult CompGuiRender(const dmGameObject::ComponentsRenderParams& params)
-    {
-        GuiWorld* gui_world = (GuiWorld*)params.m_World;
-        CompGuiContext* gui_context = (CompGuiContext*)params.m_Context;
-
-        dmGui::RenderSceneParams rp;
-        rp.m_RenderNodes = &RenderNodes;
-
-        RenderGuiContext render_gui_context;
-        render_gui_context.m_RenderContext = gui_context->m_RenderContext;
-        render_gui_context.m_GuiWorld = gui_world;
-        render_gui_context.m_NextSortOrder = 0;
-
-        uint32_t total_node_count = 0;
-        for (uint32_t i = 0; i < gui_world->m_Components.Size(); ++i)
-        {
-            GuiComponent* c = gui_world->m_Components[i];
-            if (!c->m_Enabled || !c->m_AddedToUpdate)
-                continue;
-            total_node_count += dmGui::GetNodeCount(c->m_Scene);
-            total_node_count += dmGui::GetParticlefxCount(c->m_Scene);
-        }
-
-        uint32_t total_gui_render_objects_count = (total_node_count<<1) + (total_node_count>>3);
-        uint32_t old_capacity = gui_world->m_GuiRenderObjects.Capacity();
-        if (old_capacity < total_gui_render_objects_count) {
-            gui_world->m_GuiRenderObjects.SetCapacity(total_gui_render_objects_count);
-
-            uint32_t grow = total_gui_render_objects_count - old_capacity;
-            gui_world->m_RenderConstants.SetCapacity(total_gui_render_objects_count);
-            gui_world->m_RenderConstants.SetSize(total_gui_render_objects_count);
-            memset(&gui_world->m_RenderConstants[old_capacity], 0, grow * sizeof(HComponentRenderConstants));
-        }
-
-        gui_world->m_GuiRenderObjects.SetSize(0);
-        gui_world->m_ClientVertexBuffer.SetSize(0);
-
-        uint32_t lastEnd = 0;
-
-        for (uint32_t i = 0; i < gui_world->m_Components.Size(); ++i)
-        {
-            GuiComponent* c = gui_world->m_Components[i];
-            if (!c->m_Enabled || !c->m_AddedToUpdate)
-                continue;
-
-            // Render scene and see how many render objects it added, then we add those individually.
-            render_gui_context.m_Material = GetMaterial(c, c->m_Resource);
-            dmGui::RenderScene(c->m_Scene, rp, &render_gui_context);
-            const uint32_t count = gui_world->m_GuiRenderObjects.Size() - lastEnd;
-
-            if (count && gui_world->m_RenderDispatch == 0)
-                gui_world->m_RenderDispatch = dmRender::RegisterRenderListDispatch(gui_context->m_RenderContext, RenderListDispatch, 0, gui_world);
-
-            uint32_t render_order = dmGui::GetRenderOrder(c->m_Scene);
-            uint32_t world_order = gui_world->m_RenderOrder;
-            while (lastEnd < gui_world->m_GuiRenderObjects.Size())
-            {
-                const GuiRenderObject& gro = gui_world->m_GuiRenderObjects[lastEnd];
-                if (lastEnd == gui_world->m_RenderItems.Size())
-                {
-                    if (gui_world->m_RenderItems.Full())
-                        gui_world->m_RenderItems.OffsetCapacity(16);
-                    gui_world->m_RenderItems.Push(dmRender::NewRenderItem(gui_context->m_RenderContext, gui_world->m_RenderDispatch, lastEnd));
-                }
-                dmRender::HRenderItem item = gui_world->m_RenderItems[lastEnd];
-                dmRender::SetMaterial(gui_context->m_RenderContext, item, gro.m_RenderObject.m_Material);
-                dmRender::SetOrder(gui_context->m_RenderContext, item, dmRender::RENDER_ORDER_AFTER_WORLD, MakeFinalRenderOrder(world_order, render_order, gro.m_SortOrder));
-                dmRender::SetBatchKey(gui_context->m_RenderContext, item, lastEnd);
-                dmRender::Enable(gui_context->m_RenderContext, item, true);
-                lastEnd++;
-            }
-
-        }
-
-        for (uint32_t i = lastEnd; i < gui_world->m_ActiveRenderItemCount; ++i)
-            dmRender::Enable(gui_context->m_RenderContext, gui_world->m_RenderItems[i], false);
-        gui_world->m_ActiveRenderItemCount = lastEnd;
-        if (lastEnd)
-            dmRender::SubmitRenderListDispatch(gui_context->m_RenderContext, gui_world->m_RenderDispatch);
-
-        // All scenes in this world append to the same buffer. Upload it once after
-        // their render objects have been submitted, before the render list is drawn.
-        const uint32_t vertex_count = gui_world->m_ClientVertexBuffer.Size();
-        if (vertex_count > 0)
-        {
-            dmGraphics::SetVertexBufferData(gui_world->m_VertexBuffer,
-                                           vertex_count * sizeof(BoxVertex),
-                                           gui_world->m_ClientVertexBuffer.Begin(),
-                                           dmGraphics::BUFFER_USAGE_STREAM_DRAW);
-            DM_PROPERTY_ADD_U32(rmtp_GuiVertexCount, vertex_count);
-        }
-
-        return dmGameObject::UPDATE_RESULT_OK;
-    }
-
     static dmGameObject::UpdateResult CompGuiOnMessage(const dmGameObject::ComponentOnMessageParams& params)
     {
         GuiComponent* gui_component = (GuiComponent*)*params.m_UserData;
@@ -3497,7 +2826,6 @@ namespace dmGameSystem
 
     static void CompGuiOnReload(const dmGameObject::ComponentOnReloadParams& params)
     {
-        GuiWorld* gui_world = (GuiWorld*)params.m_World;
         GuiSceneResource* scene_resource = (GuiSceneResource*) params.m_Resource;
         GuiComponent* gui_component = (GuiComponent*)*params.m_UserData;
         dmGui::Result result = FinalGuiScene(gui_component);
@@ -3509,7 +2837,7 @@ namespace dmGameSystem
         dmGui::ClearFonts(gui_component->m_Scene);
         dmGui::ClearNodes(gui_component->m_Scene);
         dmGui::ClearLayouts(gui_component->m_Scene);
-        if (SetupGuiScene(gui_world, gui_component, gui_component->m_Scene, scene_resource))
+        if (SetupGuiScene(gui_component, gui_component->m_Scene, scene_resource))
         {
             result = InitGuiScene(gui_component);
             if (result != dmGui::RESULT_OK)
@@ -4029,7 +3357,6 @@ namespace dmGameSystem
         ComponentTypeSetFinalFn(type, CompGuiFinal);
         ComponentTypeSetAddToUpdateFn(type, CompGuiAddToUpdate);
         ComponentTypeSetUpdateFn(type, CompGuiUpdate);
-        ComponentTypeSetRenderFn(type, CompGuiRender);
         ComponentTypeSetOnMessageFn(type, CompGuiOnMessage);
         ComponentTypeSetOnInputFn(type, CompGuiOnInput);
         ComponentTypeSetOnReloadFn(type, CompGuiOnReload);
@@ -4058,7 +3385,11 @@ namespace dmGameSystem
             dmLogError("Failed to initialize gui component custom node types: %s", dmGameObject::GetResultLiteral(r));
         }
 
-        return dmGameObject::RESULT_OK;
+        ComponentRenderType renderer;
+        renderer.m_Capture = CaptureGui;
+        renderer.m_RenderContext = gui_context->m_RenderContext;
+        GetGuiRenderCallbacks(&renderer.m_RenderCallbacks);
+        return BindComponentRenderType(ctx->m_Register, *type, renderer);
     }
 
     static dmGameObject::Result CompGuiTypeDestroy(const dmGameObject::ComponentTypeCreateCtx* ctx, dmGameObject::ComponentType* type)

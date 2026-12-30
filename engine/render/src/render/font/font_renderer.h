@@ -23,6 +23,7 @@
 #include <graphics/graphics.h>
 
 #include "../render.h"
+#include "../render_frame_storage.h"
 #include "fontmap.h"
 #include <font/text_curve.hpp>
 
@@ -38,6 +39,9 @@ namespace dmRender
     void InitializeTextContext(HRenderContext render_context, uint32_t max_characters, uint32_t max_batches);
     void FinalizeTextContext(HRenderContext render_context);
     void ClearTextEntries(HRenderContext render_context);
+
+    /** Install glyphs that arrived while captured text was being drawn. */
+    void FlushTextGlyphs(HRenderContext render_context);
 
     const int MAX_FONT_RENDER_CONSTANTS = 16;
     /**
@@ -98,6 +102,17 @@ namespace dmRender
     };
 
     /**
+     * Save text, resolved styles, a curve and constant values for all passes of a frame.
+     * The caller keeps the font and material resources alive. Source and output may alias.
+     * @param frame Frame under construction
+     * @param font_map Font used to start jobs for missing dynamic glyphs
+     * @param source Current text parameters
+     * @param out Parameters that can be passed to DrawText until the frame retires
+     * @return RENDER_FRAME_OK on success or the frame capture error
+     */
+    RenderFrameResult CaptureDrawTextParams(HRenderFrameStorage frame, HFontMap font_map, const DrawTextParams& source, DrawTextParams* out);
+
+    /**
      * Draw text
      * @param render_context Context to use when rendering
      * @param font_map Font map handle
@@ -118,6 +133,9 @@ namespace dmRender
      * @param render_context Context to use when rendering
      */
     void FlushTexts(HRenderContext render_context, uint32_t major_order, bool final);
+
+    /** Submit text at the component's reserved position in the inline render list. */
+    void FlushTexts(HRenderContext render_context, uint32_t major_order, bool final, HRenderListDispatch reserved);
 }
 
 #endif // DM_FONT_RENDERER_H

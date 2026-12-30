@@ -26,6 +26,12 @@ namespace dmRender
 
 namespace dmGameSystem
 {
+    struct ComponentRenderType;
+    struct LabelContext;
+
+    /** Set the callbacks that capture label data and submit it to the text renderer. */
+    void GetLabelRenderType(const LabelContext& context, ComponentRenderType* type);
+
     dmGameObject::CreateResult CompLabelNewWorld(const dmGameObject::ComponentNewWorldParams& params);
 
     dmGameObject::CreateResult CompLabelDeleteWorld(const dmGameObject::ComponentDeleteWorldParams& params);
@@ -41,8 +47,6 @@ namespace dmGameSystem
     dmGameObject::UpdateResult CompLabelUpdate(const dmGameObject::ComponentsUpdateParams& params, dmGameObject::ComponentsUpdateResult& update_result);
 
     dmGameObject::UpdateResult CompLabelLateUpdate(const dmGameObject::ComponentsUpdateParams& params, dmGameObject::ComponentsUpdateResult& update_result);
-
-    dmGameObject::UpdateResult CompLabelRender(const dmGameObject::ComponentsRenderParams& params);
 
     dmGameObject::UpdateResult   CompLabelOnMessage(const dmGameObject::ComponentOnMessageParams& params);
 

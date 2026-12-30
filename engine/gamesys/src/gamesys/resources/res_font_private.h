@@ -58,6 +58,7 @@ namespace dmGameSystem
         uint32_t                m_CacheCellPadding;
         uint32_t                m_ResourceSize;         // For correct resource usage reporting
         uint32_t                m_Version;              // Monotonic layout version for label cache invalidation
+        uint32_t                m_MapGeneration;        // Changes only when a reload replaces the font map
         bool                    m_IsDynamic;            // Are the glyphs populated at runtime?
         uint8_t                 m_Padding;              // Extra space for outline + shadow
         uint8_t                 m_Prewarming:1;         // If true, it is currently waiting for glyphs to be prewamed (dynamic fonts only)

@@ -2504,9 +2504,9 @@ void RenderCollection(dmRender::HRenderContext render_context, dmGameObject::HCo
 }
 
 // Record the requested passes into a single frame, so all of them share the
-// same sprite inputs. Tests drive simulation and PostUpdate separately.
-void DrawInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollection collection, const dmRender::FrustumOptions* frustum, uint32_t passes,
-                          dmRender::SortOrder sort_order)
+// same captured inputs. Tests drive simulation and PostUpdate separately.
+static void SubmitInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollection collection, const dmRender::FrustumOptions* frustum, uint32_t passes,
+                                   dmRender::SortOrder sort_order)
 {
     dmRender::HRenderContext renderer = context->m_Params.m_RenderContext;
     dmGameSystem::HComponentRenderContext components = context->m_ComponentRenderContext;
@@ -2524,22 +2524,54 @@ void DrawInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollect
         ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::AppendRenderCommands(frame, &recorded, 1));
     }
     ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmGameSystem::SubmitComponentRenderFrame(components));
-    dmGameSystem::EndComponentRenderFrame(components);
-    dmGameSystem::EndRender(context);
-    ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmGameSystem::GetComponentRenderResult(components));
 }
 
-void* GetSpriteRenderState(dmRender::HRenderContext context)
+// Keep the submitted entries available for inspection until the test clears them.
+void BeginInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollection collection)
+{
+    SubmitInlineCollection(context, collection, 0, 0, dmRender::SORT_BACK_TO_FRONT);
+}
+
+void DrawAndInspectInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollection collection)
+{
+    SubmitInlineCollection(context, collection, 0, 1, dmRender::SORT_BACK_TO_FRONT);
+}
+
+void EndInlineCollection(dmGameSystem::HContext context)
+{
+    dmGameSystem::EndComponentRenderFrame(context->m_ComponentRenderContext);
+    dmGameSystem::EndRender(context);
+    ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmGameSystem::GetComponentRenderResult(context->m_ComponentRenderContext));
+}
+
+void DrawInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollection collection, const dmRender::FrustumOptions* frustum, uint32_t passes,
+                          dmRender::SortOrder sort_order)
+{
+    SubmitInlineCollection(context, collection, frustum, passes, sort_order);
+    EndInlineCollection(context);
+}
+
+static void* FindRenderState(dmRender::HRenderContext context, dmRender::RenderListDispatchFn fn)
 {
     for (uint32_t i = 0; i < dmRender::TestGetRenderListDispatchCount(context); ++i)
     {
         dmRender::TestRenderListDispatch dispatch = dmRender::TestGetRenderListDispatch(context, i);
-        if (dispatch.m_DispatchFn == dmGameSystem::GetSpriteRenderDispatch())
+        if (dispatch.m_DispatchFn == fn)
         {
             return dispatch.m_UserData;
         }
     }
     return 0;
+}
+
+void* GetSpriteRenderState(dmRender::HRenderContext context)
+{
+    return FindRenderState(context, dmGameSystem::GetSpriteRenderDispatch());
+}
+
+dmGameSystem::GuiRenderState* GetGuiRenderState(dmRender::HRenderContext context)
+{
+    return (dmGameSystem::GuiRenderState*)FindRenderState(context, dmGameSystem::GetGuiRenderDispatch());
 }
 
 /* Camera */

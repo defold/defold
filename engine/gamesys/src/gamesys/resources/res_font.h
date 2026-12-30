@@ -17,4 +17,13 @@
 
 #include <dmsdk/gamesys/resources/res_font.h>
 
+namespace dmGameSystem
+{
+    /**
+     * Identify the font map used by a captured layout. Unlike the layout version,
+     * this stays the same when glyphs finish loading or fallback fonts change.
+     */
+    uint32_t ResFontGetMapGeneration(FontResource* resource);
+}
+
 #endif // DM_GAMESYS_RES_FONT_H

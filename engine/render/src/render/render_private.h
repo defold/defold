@@ -222,6 +222,7 @@ namespace dmRender
         dmArray<char>                           m_TextBuffer;
         // Map from batch id (hash of font-map etc) to index into m_TextEntries
         dmArray<TextEntry>                      m_TextEntries;
+        dmArray<HFontMap>                       m_ActiveFontMaps;
         HBufferedRenderBuffer                   m_VertexBuffer;
         dmGraphics::HVertexDeclaration          m_VertexDecl;
         uint32_t                                m_RenderObjectIndex;
@@ -229,6 +230,7 @@ namespace dmRender
         uint32_t                                m_MaxVertexCount;
         uint32_t                                m_VerticesFlushed;
         uint32_t                                m_TextEntriesFlushed;
+        uint32_t                                m_DeferredTextCount;
         uint32_t                                m_Frame;
         uint32_t                                m_PreviousFrame;
     };

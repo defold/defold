@@ -75,6 +75,13 @@ namespace dmGameSystem
     dmGameObject::Result RegisterComponentRenderType(HComponentRenderContext context, uint32_t component_index, const ComponentRenderType& type);
 
     /**
+     * Bind a component declared with DM_DECLARE_COMPONENT_TYPE during its type creation.
+     * Gameobject has assigned the next index but has yet to publish the type.
+     * Registers without a gamesys renderer only create the game side.
+     */
+    dmGameObject::Result BindComponentRenderType(dmGameObject::HRegister regist, const dmGameObject::ComponentType& component, const ComponentRenderType& type);
+
+    /**
      * Acquire a frame before simulation. The renderer handles backpressure and any wait.
      * Component-only contexts without registered render types need no storage.
      * @param context Component rendering bridge

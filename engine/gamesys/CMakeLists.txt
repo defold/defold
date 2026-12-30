@@ -168,7 +168,7 @@ file(GLOB GS_TOP_LEVEL CONFIGURE_DEPENDS
     "${GS_SRC_DIR}/*.cpp"
     "${GS_SRC_DIR}/scripts/*.cpp")
 file(GLOB_RECURSE GS_RESOURCES "${GS_SRC_DIR}/resources/*.cpp")
-file(GLOB_RECURSE GS_COMPONENTS "${GS_SRC_DIR}/components/*.cpp")
+file(GLOB_RECURSE GS_COMPONENTS CONFIGURE_DEPENDS "${GS_SRC_DIR}/components/*.cpp")
 set(GS_SOURCES ${GS_TOP_LEVEL} ${GS_RESOURCES} ${GS_COMPONENTS})
 
 # Exclude model/rig sources (built as separate libs) using explicit paths for reliability
@@ -177,6 +177,7 @@ list(FILTER GS_SOURCES EXCLUDE REGEX "/comp_model\\.cpp$")
 list(FILTER GS_SOURCES EXCLUDE REGEX "/comp_model_pbr\\.cpp$")
 list(FILTER GS_SOURCES EXCLUDE REGEX "/comp_model_null\\.cpp$")
 list(FILTER GS_SOURCES EXCLUDE REGEX "/comp_gui\\.cpp$")
+list(FILTER GS_SOURCES EXCLUDE REGEX "/comp_gui_render\\.cpp$")
 list(FILTER GS_SOURCES EXCLUDE REGEX "/res_model\\.cpp$")
 list(FILTER GS_SOURCES EXCLUDE REGEX "/res_model_null\\.cpp$")
 list(FILTER GS_SOURCES EXCLUDE REGEX "/res_gui\\.cpp$")
@@ -234,7 +235,8 @@ defold_target_link_libraries(gamesys "${TARGET_PLATFORM}" SCOPE PUBLIC ${GAMESYS
 defold_add_library(gamesys_gui STATIC
     "${GS_SRC_DIR}/resources/res_gui.cpp"
     "${GS_SRC_DIR}/resources/res_gui_script.cpp"
-    "${GS_SRC_DIR}/components/comp_gui.cpp")
+    "${GS_SRC_DIR}/components/comp_gui.cpp"
+    "${GS_SRC_DIR}/components/comp_gui_render.cpp")
 target_include_directories(gamesys_gui PUBLIC "${GS_SRC_DIR}" "${GS_DMSDK_SRC_DIR}" "${GS_ROOT}/proto" "${CMAKE_CURRENT_BINARY_DIR}")
 foreach(_gamesys_gui_dependency IN ITEMS
     gamesys_proto_headers

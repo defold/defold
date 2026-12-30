@@ -1156,18 +1156,96 @@ static bool ComputeHasAnimatedEffects(HTextLayout layout)
     return false;
 }
 
+static void DestroyDrawLayout(HTextLayout layout)
+{
+    delete layout;
+}
+
+static void InvalidateDrawLayout(HTextLayout layout)
+{
+    if (layout->m_DrawLayout)
+    {
+        TextLayoutRelease(layout->m_DrawLayout);
+        layout->m_DrawLayout = 0;
+    }
+}
+
 bool TextLayoutRefreshObjectStyles(HTextLayout layout)
 {
+    // Draw layouts already contain the styles selected at capture time.
+    if (layout->m_IsDrawLayout)
+    {
+        return false;
+    }
+
     const bool changed = RefreshObjectStyles(layout, true);
 
     if (changed)
     {
+        InvalidateDrawLayout(layout);
         layout->m_HasAnimatedEffects = ComputeHasAnimatedEffects(layout);
         RefreshDecorations(layout);
         TextLayoutInitializeDecorationGeometry(layout, false);
     }
 
     return changed;
+}
+
+template <typename T>
+static bool CopyDrawArray(dmArray<T>& dst, const dmArray<T>& src)
+{
+    dst.SetCapacity(src.Size());
+    if (dst.Capacity() != src.Size())
+    {
+        return false;
+    }
+
+    dst.PushArray(src.Begin(), src.Size());
+    return true;
+}
+
+HTextLayout TextLayoutAcquireDrawLayout(HTextLayout layout)
+{
+    TextLayoutRefreshObjectStyles(layout);
+    if (!layout->m_DrawLayout)
+    {
+        // Keep a resolved copy until styles or animation change. Only the renderer
+        // uses its gradient and decoration scratch. Hit testing and object callbacks
+        // stay on the original layout.
+        HTextLayout draw = new TextLayout();
+        draw->m_Destroy = DestroyDrawLayout;
+        draw->m_IsDrawLayout = 1;
+        draw->m_RefCount = 1;
+        draw->m_FontCollection = layout->m_FontCollection;
+        draw->m_UseRichText = layout->m_UseRichText;
+        draw->m_HasAnimatedEffects = layout->m_HasAnimatedEffects;
+        draw->m_NumValidGlyphs = layout->m_NumValidGlyphs;
+        draw->m_Width = layout->m_Width;
+        draw->m_Height = layout->m_Height;
+        draw->m_MonospacePadding = layout->m_MonospacePadding;
+        draw->m_ElapsedTime = layout->m_ElapsedTime;
+        if (!CopyDrawArray(draw->m_Glyphs, layout->m_Glyphs) ||
+            !CopyDrawArray(draw->m_Lines, layout->m_Lines) ||
+            !CopyDrawArray(draw->m_LineOrigins, layout->m_LineOrigins) ||
+            !CopyDrawArray(draw->m_Paragraphs, layout->m_Paragraphs) ||
+            !CopyDrawArray(draw->m_Styles, layout->m_Styles) ||
+            !CopyDrawArray(draw->m_StyleOverrideFlags, layout->m_StyleOverrideFlags) ||
+            !CopyDrawArray(draw->m_Effects, layout->m_Effects) ||
+            !CopyDrawArray(draw->m_SpanEffects, layout->m_SpanEffects) ||
+            !CopyDrawArray(draw->m_ResolvedSpans, layout->m_ResolvedSpans) ||
+            !CopyDrawArray(draw->m_Decorations, layout->m_Decorations) ||
+            !CopyDrawArray(draw->m_DecorationGeometry, layout->m_DecorationGeometry) ||
+            !CopyDrawArray(draw->m_DecorationGeometryOffsets, layout->m_DecorationGeometryOffsets))
+        {
+            delete draw;
+            return 0;
+        }
+
+        layout->m_DrawLayout = draw;
+    }
+
+    TextLayoutAcquire(layout->m_DrawLayout);
+    return layout->m_DrawLayout;
 }
 
 void TextLayoutInitializeObjectStyles(HTextLayout layout)
@@ -1636,16 +1714,15 @@ uint32_t TextLayoutHitTestObject(HTextLayout layout, const TextLayoutHitTestPara
 void TextLayoutAcquire(HTextLayout layout)
 {
     assert(layout);
-    assert(layout->m_RefCount > 0);
-    ++layout->m_RefCount;
+    dmAtomicIncrement32(&layout->m_RefCount);
 }
 
 void TextLayoutRelease(HTextLayout layout)
 {
     assert(layout);
-    assert(layout->m_RefCount > 0);
-    if (--layout->m_RefCount == 0)
+    if (dmAtomicDecrement32(&layout->m_RefCount) == 1)
     {
+        InvalidateDrawLayout(layout);
         layout->m_Destroy(layout);
     }
 }
@@ -1658,6 +1735,19 @@ void TextLayoutUpdate(HTextLayout layout, float delta_time)
     if (delta_time > 0.0f && isfinite(delta_time))
     {
         layout->m_ElapsedTime += delta_time;
+        if (layout->m_DrawLayout && layout->m_HasAnimatedEffects)
+        {
+            // Once the last frame has retired, only this cache holds a reference.
+            // Reuse the resolved glyphs and update just the animation time.
+            if (dmAtomicGet32(&layout->m_DrawLayout->m_RefCount) == 1)
+            {
+                layout->m_DrawLayout->m_ElapsedTime = layout->m_ElapsedTime;
+            }
+            else
+            {
+                InvalidateDrawLayout(layout);
+            }
+        }
     }
 }
 

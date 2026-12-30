@@ -57,6 +57,7 @@ namespace dmGameSystem
         // Counts active resource mutations. A reload can trigger another reload,
         // so frame capture stays paused until the outermost mutation ends.
         uint32_t                                  m_ResourceMutationDepth;
+        dmRender::HRenderListDispatch             m_TextDispatch;
         uint8_t                                   m_BeginningResourceMutation : 1;
     };
 
@@ -342,14 +343,10 @@ namespace dmGameSystem
         return dmGameObject::RESULT_OK;
     }
 
-    dmGameObject::Result RegisterComponentRenderType(HComponentRenderContext context,
+    static dmGameObject::Result BindRenderType(HComponentRenderContext context,
         uint32_t component_index, const ComponentRenderType& type)
     {
         assert(dmRender::IsRenderExecutionOwner(context->m_Execution, dmRender::EXECUTION_OWNER_GAME));
-        if (component_index >= dmGameObject::GetNumComponentTypes(context->m_Register) || dmGameObject::HasComponentWorldCreationStarted(context->m_Register))
-        {
-            return dmGameObject::RESULT_INVALID_OPERATION;
-        }
         if (GetRenderType(context, component_index))
             return dmGameObject::RESULT_ALREADY_REGISTERED;
 
@@ -362,6 +359,22 @@ namespace dmGameSystem
 
         ReserveTypeSlot(context, component_index);
         return FinishComponentRenderRegistration(context, component_index, type, created_queue, dmGameObject::RESULT_OK);
+    }
+
+    dmGameObject::Result RegisterComponentRenderType(HComponentRenderContext context,
+        uint32_t component_index, const ComponentRenderType& type)
+    {
+        if (component_index >= dmGameObject::GetNumComponentTypes(context->m_Register) || dmGameObject::HasComponentWorldCreationStarted(context->m_Register))
+        {
+            return dmGameObject::RESULT_INVALID_OPERATION;
+        }
+        return BindRenderType(context, component_index, type);
+    }
+
+    dmGameObject::Result BindComponentRenderType(dmGameObject::HRegister regist, const dmGameObject::ComponentType& component, const ComponentRenderType& type)
+    {
+        HComponentRenderContext context = (HComponentRenderContext)dmGameObject::GetComponentWorldContext(regist, RenderWorld);
+        return context ? BindRenderType(context, component.m_TypeIndex, type) : dmGameObject::RESULT_OK;
     }
 
     dmGameObject::Result RegisterComponentType(HComponentRenderContext context,
@@ -397,6 +410,7 @@ namespace dmGameSystem
         // Collection proxies recurse through gameobject's Render dispatcher and inherit
         // this scope. Only the root call owns submission; gameobject never sees a frame.
         context->m_RetainedResources.Clear();
+        context->m_TextDispatch = dmRender::RENDERLIST_INVALID_DISPATCH;
         context->m_ActiveFrame = frame;
         bool result = dmGameObject::Render(collection);
         context->m_ActiveFrame = 0;
@@ -619,6 +633,17 @@ namespace dmGameSystem
         {
             ReserveInlineDispatch(context->m_StateContext, context->m_RenderContext, context->m_Capture.m_FrameId);
         }
+    }
+
+    dmRender::HRenderListDispatch ReserveComponentTextDispatch(const ComponentRenderCaptureParams& params)
+    {
+        ComponentRenderContext* context = params.m_CaptureContext;
+        if (context->m_TextDispatch == dmRender::RENDERLIST_INVALID_DISPATCH &&
+            context->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_LEGACY && context->m_RenderContext)
+        {
+            context->m_TextDispatch = dmRender::ReserveRenderListDispatch(context->m_RenderContext);
+        }
+        return context->m_TextDispatch;
     }
 
     dmRender::RenderFrameResult RetainComponentRenderResource(const ComponentRenderCaptureParams& params, void* resource)

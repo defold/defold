@@ -15,6 +15,7 @@
 #include <assert.h>                 // for assert
 #include <float.h>                  // for FLT_MAX
 #include <math.h>
+#include <new>
 #include <stdint.h>                 // for UINT32_MAX, uint64_t
 #include <string.h>                 // for memcpy
 
@@ -93,17 +94,61 @@ namespace dmRender
         return count;
     }
 
+    static void ReleaseTextEntry(const TextEntry& entry)
+    {
+        FontTextCurveRelease(entry.m_Curve);
+        if (entry.m_TextLayout)
+        {
+            TextLayoutRelease(entry.m_TextLayout);
+        }
+    }
+
+    static void ReverseTextEntries(TextEntry* entries, uint32_t count)
+    {
+        for (uint32_t i = 0; i < count / 2; ++i)
+        {
+            uint32_t j = count - 1 - i;
+            TextEntry temp = entries[i];
+            entries[i] = entries[j];
+            entries[j] = temp;
+        }
+    }
+
+    void DeferUnflushedTexts(TextContext& context)
+    {
+        dmArray<TextEntry>& entries = context.m_TextEntries;
+        uint32_t count = entries.Size() - context.m_TextEntriesFlushed;
+        if (count)
+        {
+            // Store messages backwards at the end of the fixed buffer. If the
+            // two groups meet, the next component replaces the last message.
+            memmove(entries.Begin() + entries.Capacity() - count, entries.End() - count, count * sizeof(TextEntry));
+            ReverseTextEntries(entries.Begin() + entries.Capacity() - count, count);
+            entries.SetSize(context.m_TextEntriesFlushed);
+            context.m_DeferredTextCount = count;
+        }
+    }
+
+    void RestoreDeferredTexts(TextContext& context)
+    {
+        uint32_t count = context.m_DeferredTextCount;
+        if (count)
+        {
+            dmArray<TextEntry>& entries = context.m_TextEntries;
+            memmove(entries.End(), entries.Begin() + entries.Capacity() - count, count * sizeof(TextEntry));
+            ReverseTextEntries(entries.End(), count);
+            entries.SetSize(entries.Size() + count);
+            context.m_DeferredTextCount = 0;
+        }
+    }
+
     static void ReleaseTextEntries(TextContext& text_context)
     {
+        RestoreDeferredTexts(text_context);
         uint32_t entry_count = text_context.m_TextEntries.Size();
         for (uint32_t i = 0; i < entry_count; ++i)
         {
-            HTextLayout text_layout = text_context.m_TextEntries[i].m_TextLayout;
-            FontTextCurveRelease(text_context.m_TextEntries[i].m_Curve);
-            if (text_layout)
-            {
-                TextLayoutRelease(text_layout);
-            }
+            ReleaseTextEntry(text_context.m_TextEntries[i]);
         }
     }
 
@@ -123,6 +168,7 @@ namespace dmRender
         text_context.m_Frame = 0;
         text_context.m_PreviousFrame = ~0;
         text_context.m_TextEntriesFlushed = 0;
+        text_context.m_DeferredTextCount = 0;
         text_context.m_RenderDispatch = 0;
         text_context.m_ActiveRenderItemCount = 0;
 
@@ -185,6 +231,17 @@ namespace dmRender
         ReleaseTextEntries(text_context);
         text_context.m_TextEntries.SetSize(0);
         text_context.m_TextEntriesFlushed = 0;
+    }
+
+    void FlushTextGlyphs(HRenderContext render_context)
+    {
+        dmArray<HFontMap>& maps = render_context->m_TextContext.m_ActiveFontMaps;
+        for (uint32_t i = 0; i < maps.Size(); ++i)
+        {
+            FlushPendingGlyphs(maps[i]);
+        }
+
+        maps.SetSize(0);
     }
 
     DrawTextParams::DrawTextParams()
@@ -294,6 +351,155 @@ namespace dmRender
         return center_point;
     }
 
+    static void ReleaseDrawLayout(void*, void* layout)
+    {
+        TextLayoutRelease((HTextLayout)layout);
+    }
+
+    static void ReleaseDrawCurve(void*, void* curve)
+    {
+        FontTextCurveRelease((HFontTextCurve)curve);
+    }
+
+    static HTextLayout CreatePlainTextLayout(HFontMap font_map, const char* text, float width, float leading, float tracking, bool line_break)
+    {
+        dmArray<uint32_t> codepoints;
+        TextToCodePoints(text, codepoints);
+        TextLayoutSettings settings = {};
+        settings.m_Size = GetFontMapSize(font_map);
+        settings.m_LineBreak = line_break;
+        settings.m_Width = width;
+        settings.m_Tracking = tracking;
+        settings.m_Leading = leading;
+        settings.m_Monospace = GetFontMapMonospaced(font_map);
+        settings.m_Padding = GetFontMapPadding(font_map);
+
+        HTextLayout layout = 0;
+        TextLayoutCreate(font_map->m_FontCollection, codepoints.Begin(), codepoints.Size(), &settings, &layout);
+        return layout;
+    }
+
+    static bool UsesGlyphJobs(HFontMap font_map)
+    {
+        return font_map->m_OnGlyphCacheMiss && !GetFontMapIsVector(font_map);
+    }
+
+    static void RequestTextGlyphs(HFontMap font_map, HTextLayout layout)
+    {
+        // A cache miss starts a job and retains font resources through the factory.
+        // Do this on the game owner. Pending jobs already have a placeholder glyph.
+        DM_MUTEX_SCOPED_LOCK(font_map->m_Mutex);
+        for (uint32_t i = 0; i < layout->m_Glyphs.Size(); ++i)
+        {
+            const TextGlyph& glyph = layout->m_Glyphs[i];
+            if ((glyph.m_Flags & TEXT_GLYPH_FLAG_OBJECT) || dmUtf8::IsWhiteSpace(glyph.m_Codepoint))
+            {
+                continue;
+            }
+
+            FontGlyph* bitmap;
+            if (GetOrCreateGlyphByIndex(font_map, glyph.m_Font, glyph.m_GlyphIndex, &bitmap) != FONT_RESULT_OK)
+            {
+                GetOrCreateGlyphByIndex(font_map, glyph.m_Font, FontGetGlyphIndex(glyph.m_Font, FALLBACK_CODEPOINT), &bitmap);
+            }
+        }
+    }
+
+    RenderFrameResult CaptureDrawTextParams(HRenderFrameStorage frame, HFontMap font_map, const DrawTextParams& source, DrawTextParams* out)
+    {
+        *out = source;
+        bool request_glyphs = UsesGlyphJobs(font_map);
+        if (source.m_TextLayout || (request_glyphs && source.m_Text))
+        {
+            HTextLayout layout;
+            if (source.m_TextLayout)
+            {
+                layout = TextLayoutAcquireDrawLayout(source.m_TextLayout);
+            }
+            else
+            {
+                layout = CreatePlainTextLayout(font_map, source.m_Text, source.m_Width, source.m_Leading, source.m_Tracking, source.m_LineBreak);
+                if (layout)
+                {
+                    layout->m_IsDrawLayout = 1;
+                }
+            }
+
+            if (!layout)
+            {
+                return FailRenderFrame(frame, RENDER_FRAME_OUT_OF_MEMORY);
+            }
+
+            RenderFrameResult result = AddRenderFrameReference(frame, layout, ReleaseDrawLayout, 0);
+            if (result != RENDER_FRAME_OK)
+            {
+                TextLayoutRelease(layout);
+                return result;
+            }
+
+            out->m_TextLayout = layout;
+            out->m_Text = 0;
+            if (request_glyphs)
+            {
+                RequestTextGlyphs(font_map, layout);
+            }
+        }
+
+        if (source.m_Curve)
+        {
+            FontTextCurveRetain(source.m_Curve);
+            RenderFrameResult result = AddRenderFrameReference(frame, source.m_Curve, ReleaseDrawCurve, 0);
+            if (result != RENDER_FRAME_OK)
+            {
+                FontTextCurveRelease(source.m_Curve);
+                return result;
+            }
+        }
+
+        // Pack constants, their vector values and any unshaped string into one table.
+        uint32_t count = source.m_NumRenderConstants;
+        uint32_t text_size = out->m_Text ? (uint32_t)strlen(out->m_Text) + 1 : 0;
+        if (!count && !text_size)
+        {
+            return RENDER_FRAME_OK;
+        }
+
+        uint32_t values_offset = DM_ALIGN(count * sizeof(Constant), 16);
+        uint32_t bytes = values_offset + text_size;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            bytes += source.m_RenderConstants[i]->m_NumValues * sizeof(Vector4);
+        }
+
+        const uint32_t text_table_type = 0x54455854; // TEXT
+        uint32_t index;
+        void* storage;
+        RenderFrameResult result = AllocateRenderFrameTable(frame, text_table_type, bytes, 1, 16, &index, &storage);
+        if (result != RENDER_FRAME_OK)
+        {
+            return result;
+        }
+
+        Vector4* values = (Vector4*)((uint8_t*)storage + values_offset);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            Constant* constant = new ((Constant*)storage + i) Constant(*source.m_RenderConstants[i]);
+            CopyRenderFrameData(frame, values, constant->m_Values, constant->m_NumValues * sizeof(Vector4));
+            constant->m_Values = values;
+            constant->m_AllocatedValues = 0;
+            values += constant->m_NumValues;
+            out->m_RenderConstants[i] = constant;
+        }
+
+        if (text_size)
+        {
+            CopyRenderFrameData(frame, values, out->m_Text, text_size);
+            out->m_Text = (const char*)values;
+        }
+
+        return RENDER_FRAME_OK;
+    }
+
     void DrawText(HRenderContext render_context, HFontMap font_map, HMaterial material, uint64_t batch_key, const DrawTextParams& params)
     {
         DM_PROFILE("DrawText");
@@ -346,7 +552,24 @@ namespace dmRender
         if (text_layout)
         {
             TextLayoutAcquire(text_layout);
+            // Only captured text keeps the font map alive until the frame ends.
+            // Debug text and direct DrawText calls do not own their maps.
+            if (text_layout->m_IsDrawLayout && font_map->m_OnGlyphCacheMiss)
+            {
+                DM_MUTEX_SCOPED_LOCK(font_map->m_Mutex);
+                if (!font_map->m_DeferGlyphs)
+                {
+                    if (text_context->m_ActiveFontMaps.Full())
+                    {
+                        text_context->m_ActiveFontMaps.OffsetCapacity(4);
+                    }
+
+                    text_context->m_ActiveFontMaps.Push(font_map);
+                    font_map->m_DeferGlyphs = 1;
+                }
+            }
         }
+
         TextEntry te;
         te.m_Transform = params.m_WorldTransform;
         te.m_StringOffset = offset;
@@ -423,7 +646,7 @@ namespace dmRender
             te.m_FrustumCullingRadiusSq = radius * radius * (LengthSqr(te.m_Transform.getCol0()) + LengthSqr(te.m_Transform.getCol1()) + LengthSqr(te.m_Transform.getCol2()));
         }
         else if (text_layout && FontPrepareTextArc(text_layout, te.m_Width, te.m_Height, te.m_Align, te.m_VAlign,
-                                                   font_map->m_IsMonospaced ? font_map->m_Padding : 0.0f,
+                                                   settings.m_Monospace ? settings.m_Padding : 0.0f,
                                                    te.m_ArcRadius, te.m_ArcAngle, &arc))
         {
             // Include the circle, baseline offsets and glyph extents so curved
@@ -433,9 +656,18 @@ namespace dmRender
             te.m_FrustumCullingRadiusSq = radius * radius * (LengthSqr(te.m_Transform.getCol0()) + LengthSqr(te.m_Transform.getCol1()));
         }
 
-        assert( params.m_NumRenderConstants <= dmRender::MAX_FONT_RENDER_CONSTANTS );
+        assert(params.m_NumRenderConstants <= dmRender::MAX_FONT_RENDER_CONSTANTS);
         te.m_NumRenderConstants = params.m_NumRenderConstants;
-        memcpy( te.m_RenderConstants, params.m_RenderConstants, params.m_NumRenderConstants * sizeof(dmRender::HConstant));
+        memcpy(te.m_RenderConstants, params.m_RenderConstants, params.m_NumRenderConstants * sizeof(dmRender::HConstant));
+
+        // Components used to submit before script messages. Keep that priority
+        // at the entry limit and release the displaced message's references.
+        if (text_context->m_TextEntries.Remaining() == text_context->m_DeferredTextCount)
+        {
+            dmLogWarning("Out of text-render entries: %u", text_context->m_TextEntries.Capacity());
+            ReleaseTextEntry(*text_context->m_TextEntries.End());
+            --text_context->m_DeferredTextCount;
+        }
 
         text_context->m_TextEntries.Push(te);
     }
@@ -444,19 +676,34 @@ namespace dmRender
     {
         HFontMap m_FontMap;
         uint32_t m_Frame;
+        uint8_t  m_UsePreparedGlyphs : 1;
     };
+
+    static FontResult GetLayoutGlyph(const LayoutGlyphContext* context, HFont font, uint32_t index, FontGlyph** glyph)
+    {
+        if (context->m_UsePreparedGlyphs)
+        {
+            // The game owner already requested these glyphs. Retry failed requests
+            // at the next capture, outside the render thread.
+            FontGlyph** found = context->m_FontMap->m_Glyphs.Get(MakeGlyphIndexKey(font, index));
+            *glyph = found ? *found : 0;
+            return found ? FONT_RESULT_OK : FONT_RESULT_ERROR;
+        }
+
+        return GetOrCreateGlyphByIndex(context->m_FontMap, font, index, glyph);
+    }
 
     static bool ResolveLayoutGlyph(void* context, const TextGlyph& text_glyph, FontLayoutCachedGlyph* output)
     {
         LayoutGlyphContext* glyph_context = (LayoutGlyphContext*)context;
         uint32_t glyph_index = text_glyph.m_GlyphIndex;
         FontGlyph* glyph = 0;
-        FontResult result = dmRender::GetOrCreateGlyphByIndex(glyph_context->m_FontMap, text_glyph.m_Font, glyph_index, &glyph);
+        FontResult result = GetLayoutGlyph(glyph_context, text_glyph.m_Font, glyph_index, &glyph);
 
         if (result != FONT_RESULT_OK)
         {
             glyph_index = FontGetGlyphIndex(text_glyph.m_Font, FALLBACK_CODEPOINT);
-            result = dmRender::GetOrCreateGlyphByIndex(glyph_context->m_FontMap, text_glyph.m_Font, glyph_index, &glyph);
+            result = GetLayoutGlyph(glyph_context, text_glyph.m_Font, glyph_index, &glyph);
         }
 
         if (result != FONT_RESULT_OK || !glyph || glyph->m_Bitmap.m_Width == 0)
@@ -496,7 +743,10 @@ namespace dmRender
         TextLayoutRefreshObjectStyles(layout);
 
         const Vector4 face_color = dmGraphics::UnpackRGBA(te.m_FaceColor);
-        LayoutGlyphContext glyph_context = { font_map, frame };
+        LayoutGlyphContext glyph_context;
+        glyph_context.m_FontMap = font_map;
+        glyph_context.m_Frame = frame;
+        glyph_context.m_UsePreparedGlyphs = layout->m_IsDrawLayout && UsesGlyphJobs(font_map);
         CacheGlyph* decoration_cache = GetDecorationQuadCount(layout) > 0 ? GetDecorationCacheGlyph(font_map, frame) : 0;
 
         FontLayoutVertexConfig config = {};
@@ -580,29 +830,22 @@ namespace dmRender
     {
         DM_PROFILE(__FUNCTION__);
         if (te.m_TextLayout)
+        {
             return CreateFontVertexDataFromTextLayout(font_map, frame, te.m_TextLayout, te, sdf_scale, recip_w, recip_h, vertices, max_vertices);
+        }
 
-        dmArray<uint32_t> codepoints;
-        TextToCodePoints(text, codepoints);
-        TextLayoutSettings layout_settings = {};
-        layout_settings.m_Size = dmRender::GetFontMapSize(font_map);
-        layout_settings.m_LineBreak = te.m_LineBreak;
-        layout_settings.m_Width = te.m_Width;
-        layout_settings.m_Tracking = te.m_Tracking;
-        layout_settings.m_Leading = te.m_Leading;
-        layout_settings.m_Monospace = dmRender::GetFontMapMonospaced(font_map);
-        layout_settings.m_Padding = dmRender::GetFontMapPadding(font_map);
-
-        HTextLayout layout = 0;
-        const TextResult result = TextLayoutCreate(font_map->m_FontCollection, codepoints.Begin(), codepoints.Size(), &layout_settings, &layout);
-        if (result != TEXT_RESULT_OK)
+        HTextLayout layout = CreatePlainTextLayout(font_map, text, te.m_Width, te.m_Leading, te.m_Tracking, te.m_LineBreak);
+        if (!layout)
+        {
             return 0;
+        }
+
         const uint32_t vertex_count = CreateFontVertexDataFromTextLayout(font_map, frame, layout, te, sdf_scale, recip_w, recip_h, vertices, max_vertices);
         TextLayoutRelease(layout);
         return vertex_count;
     }
 
-    static void CreateFontRenderBatch(HRenderContext render_context, dmRender::RenderListEntry *buf, uint32_t* begin, uint32_t* end)
+    static void CreateFontRenderBatch(HRenderContext render_context, dmRender::RenderListEntry* buf, uint32_t* begin, uint32_t* end)
     {
         DM_PROFILE("FontRenderBatch");
         TextContext& text_context = render_context->m_TextContext;
@@ -610,8 +853,14 @@ namespace dmRender
         const TextEntry& first_te = text_context.m_TextEntries[buf[*begin].m_UserData];
 
         HFontMap font_map = first_te.m_FontMap;
+        // Keep glyph pointers and atlas dimensions stable while generating a batch.
+        // Completed glyph jobs can replace placeholders on the game owner.
+        DM_MUTEX_SCOPED_LOCK(font_map->m_Mutex);
         if (!font_map->m_IsVector)
+        {
             UpdateCacheTexture(font_map);
+        }
+
         HMaterial material = first_te.m_Material;
         if (!material)
         {
@@ -781,16 +1030,22 @@ namespace dmRender
         switch (params.m_Operation)
         {
             case dmRender::RENDER_LIST_OPERATION_BEGIN:
+            {
                 // Vector glyphs are generated synchronously while making vertices.
                 // Apply pending growth and overflow resets before any batch captures texture handles.
                 for (uint32_t i = 0; i < text_context.m_TextEntries.Size(); ++i)
                 {
                     HFontMap font_map = text_context.m_TextEntries[i].m_FontMap;
-                    if (font_map->m_IsVector)
+                    if (GetFontMapIsVector(font_map))
+                    {
                         PrepareVectorCache(font_map, text_context.m_Frame);
+                    }
                 }
+
                 break;
+            }
             case dmRender::RENDER_LIST_OPERATION_END:
+            {
                 // A selected text batch can produce no glyph vertices.
                 if (text_context.m_VerticesFlushed != text_context.m_VertexIndex)
                 {
@@ -805,21 +1060,34 @@ namespace dmRender
                     DM_PROPERTY_ADD_U32(rmtp_FontVertexSize, num_vertices * vertex_size);
                 }
                 break;
+            }
             case dmRender::RENDER_LIST_OPERATION_BATCH:
+            {
                 SortRenderListBatchByUserData(params);
                 CreateFontRenderBatch(render_context, params.m_Buf, params.m_Begin, params.m_End);
                 break;
+            }
             default:
+            {
                 break;
+            }
         }
     }
 
     void FlushTexts(HRenderContext render_context, uint32_t major_order, bool final)
     {
+        FlushTexts(render_context, major_order, final, RENDERLIST_INVALID_DISPATCH);
+    }
+
+    void FlushTexts(HRenderContext render_context, uint32_t major_order, bool final, HRenderListDispatch reserved)
+    {
         DM_PROFILE("FlushTexts");
 
-        (void)final;
         TextContext& text_context = render_context->m_TextContext;
+        if (final)
+        {
+            RestoreDeferredTexts(text_context);
+        }
 
         if (text_context.m_TextEntries.Size() > 0)
         {
@@ -864,7 +1132,7 @@ namespace dmRender
                     Enable(render_context, item, true);
                 }
                 text_context.m_ActiveRenderItemCount = text_context.m_TextEntries.Size();
-                SubmitRenderListDispatch(render_context, text_context.m_RenderDispatch);
+                SubmitRenderListDispatchWithOrder(render_context, text_context.m_RenderDispatch, reserved, false);
             }
         }
 

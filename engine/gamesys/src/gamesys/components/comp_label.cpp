@@ -13,11 +13,13 @@
 // specific language governing permissions and limitations under the License.
 
 #include "comp_label.h"
+#include "comp_label_render.h"
 
 #include <stdlib.h>
 #include <string.h>
 #include <float.h>
 #include <algorithm>
+#include <new>
 
 #include <dlib/array.h>
 #include <dlib/hash.h>
@@ -39,7 +41,9 @@
 #include <gameobject/gameobject_props.h>
 #include <dmsdk/gameobject/script.h>
 
+#include "../resources/res_font.h"
 #include "../resources/res_label.h"
+#include "../component_render.h"
 #include "../gamesys.h"
 #include "../gamesys_private.h"
 #include "comp_private.h"
@@ -48,7 +52,6 @@
 #include <gamesys/gamesys_ddf.h>
 #include <dmsdk/gamesys/render_constants.h>
 #include <dmsdk/gamesys/resources/res_material.h>
-#include <dmsdk/gamesys/resources/res_font.h>
 
 DM_PROPERTY_EXTERN(rmtp_Components);
 DM_PROPERTY_U32(rmtp_Label, 0, PROFILE_PROPERTY_FRAME_RESET, "# components", &rmtp_Components);
@@ -310,23 +313,24 @@ namespace dmGameSystem
 
     void ReHash(LabelComponent* component)
     {
-        // Hash resource-ptr, material-handle, blend mode and render constants
+        // The frame retains these resources even when a reload replaces their handles.
         HashState32 state;
         bool reverse = false;
         LabelResource* resource = component->m_Resource;
         dmGameSystemDDF::LabelDesc* ddf = resource->m_DDF;
-        dmRender::HMaterial material = GetMaterial(component, resource);
+        MaterialResource* material = GetMaterialResource(component, resource);
         FontResource* font = GetFontResource(component, resource);
 
         dmHashInit32(&state, reverse);
         dmHashUpdateBuffer32(&state, &material, sizeof(material));
-        dmHashUpdateBuffer32(&state, font, sizeof(font));
+        dmHashUpdateBuffer32(&state, &font, sizeof(font));
         dmHashUpdateBuffer32(&state, &ddf->m_BlendMode, sizeof(ddf->m_BlendMode));
         dmHashUpdateBuffer32(&state, &ddf->m_Color, sizeof(ddf->m_Color));
         dmHashUpdateBuffer32(&state, &ddf->m_Outline, sizeof(ddf->m_Outline));
         dmHashUpdateBuffer32(&state, &ddf->m_Shadow, sizeof(ddf->m_Shadow));
 
-        if (component->m_RenderConstants) {
+        if (component->m_RenderConstants)
+        {
             dmGameSystem::HashRenderConstants(component->m_RenderConstants, &state);
         }
 
@@ -481,18 +485,22 @@ namespace dmGameSystem
         );
     }
 
-    static void UpdateTransforms(LabelWorld* world, bool sub_pixels)
+    // Count the labels that need a frame record while updating their final transforms.
+    static uint32_t UpdateTransforms(LabelWorld* world, bool sub_pixels)
     {
         DM_PROFILE("UpdateTransforms");
 
         dmArray<LabelComponent>& components = world->m_Components.GetRawObjects();
         uint32_t n = components.Size();
+        uint32_t count = 0;
         for (uint32_t i = 0; i < n; ++i)
         {
             LabelComponent* c = &components[i];
 
             if (!c->m_Enabled || !c->m_AddedToUpdate)
+            {
                 continue;
+            }
 
             const Vector3 size = c->m_Curve || c->m_ArcAngle != 0.0f ? Vector3(0.0f) : c->m_Size;
             Matrix4 local = CompLabelLocalTransform(c->m_Position, c->m_Rotation, c->m_Scale, size, c->m_Pivot);
@@ -506,9 +514,13 @@ namespace dmGameSystem
                 position.setX((int) position.getX());
                 position.setY((int) position.getY());
             }
+
             w.setCol3(position);
             c->m_World = w;
+            ++count;
         }
+
+        return count;
     }
 
     dmGameObject::CreateResult CompLabelAddToUpdate(const dmGameObject::ComponentAddToUpdateParams& params)
@@ -533,6 +545,14 @@ namespace dmGameSystem
 
             if (!component->m_Enabled || !component->m_AddedToUpdate || !component->m_TextLayout)
             {
+                continue;
+            }
+
+            // A font reload can destroy the collection used by the last layout.
+            // Discard it before animation tries to read its styles.
+            if (component->m_TextLayoutFontVersion != ResFontGetVersion(GetFontResource(component, component->m_Resource)))
+            {
+                InvalidateTextLayout(component);
                 continue;
             }
 
@@ -648,59 +668,97 @@ namespace dmGameSystem
         }
     }
 
-    dmGameObject::UpdateResult CompLabelRender(const dmGameObject::ComponentsRenderParams& params)
+    static dmRender::RenderFrameResult CaptureLabels(const ComponentRenderCaptureParams& params)
     {
-        DM_PROFILE("Render");
+        DM_PROFILE("CaptureLabels");
         LabelContext* label_context = (LabelContext*)params.m_Context;
         LabelWorld* world = (LabelWorld*)params.m_World;
-        dmRender::HRenderContext render_context = label_context->m_RenderContext;
-
         dmArray<LabelComponent>& components = world->m_Components.GetRawObjects();
-        uint32_t component_count = components.Size();
+        DM_PROPERTY_ADD_U32(rmtp_Label, components.Size());
 
-        DM_PROPERTY_ADD_U32(rmtp_Label, component_count);
+        uint32_t count = UpdateTransforms(world, label_context->m_Subpixels);
+        if (!count)
+        {
+            return dmRender::RENDER_FRAME_OK;
+        }
 
-        if (!component_count)
-            return dmGameObject::UPDATE_RESULT_OK;
+        // The first table contains all labels in draw order. Text capture may
+        // append more tables for the data referenced by each draw.
+        uint32_t table;
+        void* data;
+        dmRender::RenderFrameResult result = dmRender::AllocateRenderFrameTable(params.m_Frame, LABEL_TABLE_DRAWS, count,
+                                                                                sizeof(LabelRenderData), alignof(LabelRenderData), &table, &data);
+        if (result != dmRender::RENDER_FRAME_OK)
+        {
+            return result;
+        }
 
-        UpdateTransforms(world, label_context->m_Subpixels);
-
-        for (uint32_t i = 0; i < component_count; ++i)
+        LabelRenderData* labels = (LabelRenderData*)data;
+        dmRender::HRenderListDispatch text_dispatch = ReserveComponentTextDispatch(params);
+        uint32_t index = 0;
+        for (uint32_t i = 0; i < components.Size(); ++i)
         {
             LabelComponent* component = &components[i];
             if (!component->m_Enabled || !component->m_AddedToUpdate)
+            {
                 continue;
+            }
 
             if (component->m_ReHash || (component->m_RenderConstants && dmGameSystem::AreRenderConstantsUpdated(component->m_RenderConstants)))
             {
                 ReHash(component);
             }
 
-            dmRender::DrawTextParams text_params;
+            // Hold the selected resources directly. The component can be deleted
+            // or assigned a different font or material before the renderer draws.
+            LabelRenderData* label = new (&labels[index++]) LabelRenderData;
+            label->m_Font = GetFontResource(component, component->m_Resource);
+            label->m_FontMapGeneration = ResFontGetMapGeneration(label->m_Font);
+            label->m_Material = GetMaterialResource(component, component->m_Resource);
+            label->m_BatchKey = component->m_MixedHash;
+            label->m_TextDispatch = text_dispatch;
+            result = RetainComponentRenderFont(params, label->m_Font);
+            if (result != dmRender::RENDER_FRAME_OK)
+            {
+                return result;
+            }
+
+            result = RetainComponentRenderResource(params, label->m_Material);
+            if (result != dmRender::RENDER_FRAME_OK)
+            {
+                return result;
+            }
+
+            dmRender::DrawTextParams& text_params = label->m_Params;
             CreateDrawTextParams(component, text_params);
 
             if (component->m_RenderConstants)
             {
                 uint32_t size = dmGameSystem::GetRenderConstantCount(component->m_RenderConstants);
                 size = dmMath::Min<uint32_t>(size, dmRender::MAX_FONT_RENDER_CONSTANTS);
-                for (uint32_t i = 0; i < size; ++i)
+                for (uint32_t j = 0; j < size; ++j)
                 {
-                    text_params.m_RenderConstants[i] = dmGameSystem::GetRenderConstant(component->m_RenderConstants, i);
+                    text_params.m_RenderConstants[j] = dmGameSystem::GetRenderConstant(component->m_RenderConstants, j);
                 }
+
                 text_params.m_NumRenderConstants = size;
             }
 
-            LabelResource* resource = component->m_Resource;
-            FontResource* font_resource = GetFontResource(component, resource);
-            dmRender::DrawText(render_context,
-                               dmGameSystem::ResFontGetHandle(font_resource),
-                               GetMaterial(component, resource),
-                               component->m_MixedHash,
-                               text_params);
+            result = dmRender::CaptureDrawTextParams(params.m_Frame, ResFontGetHandle(label->m_Font), text_params, &text_params);
+            if (result != dmRender::RENDER_FRAME_OK)
+            {
+                return result;
+            }
         }
 
-        dmRender::FlushTexts(render_context, dmRender::RENDER_ORDER_WORLD, false);
-        return dmGameObject::UPDATE_RESULT_OK;
+        return dmRender::RENDER_FRAME_OK;
+    }
+
+    void GetLabelRenderType(const LabelContext& context, ComponentRenderType* type)
+    {
+        type->m_Capture = CaptureLabels;
+        type->m_RenderContext = context.m_RenderContext;
+        GetLabelRenderCallbacks(&type->m_RenderCallbacks);
     }
 
     static bool CompLabelGetConstantCallback(void* user_data, dmhash_t name_hash, dmRender::Constant** out_constant)

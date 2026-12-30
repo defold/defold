@@ -182,6 +182,7 @@ namespace dmGameSystem
     {
         SwapVar(m_DDF, src->m_DDF);
         SwapVar(m_FontMap, src->m_FontMap);
+        ++m_MapGeneration;
         SwapVar(m_PathHash, src->m_PathHash);
         SwapVar(m_MaterialResource, src->m_MaterialResource);
         SwapVar(m_GlyphBankResource, src->m_GlyphBankResource);
@@ -1056,6 +1057,11 @@ namespace dmGameSystem
     uint32_t ResFontGetVersion(FontResource* resource)
     {
         return resource->m_Version;
+    }
+
+    uint32_t ResFontGetMapGeneration(FontResource* resource)
+    {
+        return resource->m_MapGeneration;
     }
 
     dmResource::Result ResFontGetInfo(FontResource* resource, FontInfo* desc)
