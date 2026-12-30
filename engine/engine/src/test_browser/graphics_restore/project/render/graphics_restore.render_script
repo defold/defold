@@ -1,0 +1,287 @@
+-- Fixed orthographic world and GUI projection over the 1120x640 display. Extra passes:
+--   * "rt_src" content drawn into the render target resource ("offscreen" in graphics_restore.render)
+--     and into a runtime render.render_target, then shown through "rt_show_res" and "rt_show_rt" quads.
+--   * "cb_quad" drawn with a render.constant_buffer.
+--   * "shadow_caster" drawn with the "shadow" material (render.enable_material) before the model
+--     pass, with color and depth writes off. It draws nothing visible; a program that isn't
+--     restored shows up only as graphics errors.
+--
+-- render.set_listener reports the loss and the restore. On restore, render.reload_resources() is
+-- started; its finish callback runs the reload hooks of the scene (runtime texture re-upload).
+
+local telemetry = require "modules.telemetry"
+
+local RT_SIZE = 128
+local CLEAR_COLOR = vmath.vector4(0.10, 0.10, 0.12, 1.0)
+
+local function make_runtime_render_target()
+    local color = {
+        format = graphics.TEXTURE_FORMAT_RGBA,
+        width = RT_SIZE,
+        height = RT_SIZE,
+        min_filter = graphics.TEXTURE_FILTER_NEAREST,
+        mag_filter = graphics.TEXTURE_FILTER_NEAREST,
+        u_wrap = graphics.TEXTURE_WRAP_CLAMP_TO_EDGE,
+        v_wrap = graphics.TEXTURE_WRAP_CLAMP_TO_EDGE,
+    }
+    local depth = {
+        format = graphics.TEXTURE_FORMAT_DEPTH,
+        width = RT_SIZE,
+        height = RT_SIZE,
+    }
+    return render.render_target("restore_test_runtime_rt", {
+        [graphics.BUFFER_TYPE_COLOR0_BIT] = color,
+        [graphics.BUFFER_TYPE_DEPTH_BIT] = depth,
+    })
+end
+
+local function publish_state(self)
+    telemetry.publish("render", {
+        context_lost = self.context_lost,
+        losses = self.losses,
+        restores = self.restores,
+        reloads_started = self.reloads_started,
+        reloads_finished = self.reloads_finished,
+        reloads_cancelled = self.reloads_cancelled,
+        reload_errors = self.reload_errors,
+        in_flight = self.current_reload and self.current_reload.id or nil,
+    })
+end
+
+local function on_progress(self, info, done, total)
+    info.progress_calls = info.progress_calls + 1
+    info.total = total
+    if done < info.done or done > total then
+        info.ordered = false
+    end
+    info.done = done
+    -- Loses the context from inside a reload; the page defines testbed.loseContext
+    if self.lose_at_progress and done >= self.lose_at_progress and done < total then
+        self.lose_at_progress = nil
+        telemetry.emit("reload.lose_requested", { id = info.id, done = done, total = total })
+        html5.run("window.testbed.loseContext()")
+    end
+end
+
+local function on_finish(self, info)
+    self.current_reload = nil
+    self.reloads_finished = self.reloads_finished + 1
+    telemetry.reload_generation = (telemetry.reload_generation or 0) + 1
+    -- Application work that belongs in the finish callback (re-uploading runtime textures)
+    local hook_errors = {}
+    for name, hook in pairs(telemetry.reload_hooks or {}) do
+        local ok, err = pcall(hook, telemetry.reload_generation)
+        if not ok then
+            hook_errors[#hook_errors + 1] = name .. ": " .. tostring(err)
+        end
+    end
+    telemetry.emit("reload.finish", {
+        id = info.id,
+        source = info.source,
+        done = info.done,
+        total = info.total,
+        progress_calls = info.progress_calls,
+        ordered = info.ordered,
+        frames = telemetry.frame - info.start_frame,
+        generation = telemetry.reload_generation,
+        hook_errors = table.concat(hook_errors, "; "),
+    })
+    publish_state(self)
+end
+
+local function start_reload(self, source)
+    local info = { id = self.next_reload_id, source = source, start_frame = telemetry.frame, progress_calls = 0, done = -1, ordered = true }
+    local ok, err = pcall(render.reload_resources,
+        function(self) on_finish(self, info) end,
+        function(self, done, total) on_progress(self, info, done, total) end)
+    if not ok then
+        self.reload_errors = self.reload_errors + 1
+        telemetry.emit("reload.error", { source = source, error = tostring(err), context_lost = self.context_lost })
+        publish_state(self)
+        return { ok = false, error = tostring(err) }
+    end
+    self.next_reload_id = self.next_reload_id + 1
+    self.reloads_started = self.reloads_started + 1
+    self.current_reload = info
+    telemetry.emit("reload.start", { id = info.id, source = source })
+    publish_state(self)
+    return { ok = true, id = info.id }
+end
+
+local function on_context_event(self, event_type)
+    if event_type == render.CONTEXT_EVENT_CONTEXT_LOST then
+        self.context_lost = true
+        self.losses = self.losses + 1
+        local cancelled = self.current_reload
+        telemetry.emit("context.lost", { count = self.losses, reload_in_flight = cancelled and cancelled.id or nil })
+        if cancelled then
+            -- The engine drops the callbacks of a reload in flight
+            self.current_reload = nil
+            self.reloads_cancelled = self.reloads_cancelled + 1
+            telemetry.emit("reload.cancelled", { id = cancelled.id, done = cancelled.done, total = cancelled.total })
+        end
+        if self.reload_while_lost then
+            self.reload_while_lost = false
+            telemetry.emit("reload.while_lost", start_reload(self, "while_lost"))
+        end
+    elseif event_type == render.CONTEXT_EVENT_CONTEXT_RESTORED then
+        self.context_lost = false
+        self.restores = self.restores + 1
+        telemetry.emit("context.restored", { count = self.restores })
+        if self.hold_reload then
+            -- What a game can do before it reloads the resources, e.g. while it mounts its archives
+            render.set_render_target_size(self.runtime_rt, RT_SIZE, RT_SIZE)
+            self.float_rt = render.render_target("float_rt", {
+                [graphics.BUFFER_TYPE_COLOR0_BIT] = { format = graphics.TEXTURE_FORMAT_RGBA16F, width = 64, height = 64 }
+            })
+        else
+            start_reload(self, "restored")
+        end
+    end
+    publish_state(self)
+end
+
+local function register_commands(self)
+    telemetry.command("reload", function(data)
+        return start_reload(self, data.source or "command")
+    end, "render")
+
+    telemetry.command("render.config", function(data)
+        if data.reload_while_lost ~= nil then
+            self.reload_while_lost = data.reload_while_lost
+        end
+        if data.hold_reload ~= nil then
+            self.hold_reload = data.hold_reload
+        end
+        if data.lose_at_progress ~= nil then
+            self.lose_at_progress = data.lose_at_progress > 0 and data.lose_at_progress or nil
+        end
+        return { ok = true }
+    end, "render")
+end
+
+function init(self)
+    self.pred = {
+        model = render.predicate({ "model" }),
+        tile = render.predicate({ "tile" }),
+        particle = render.predicate({ "particle" }),
+        gui = render.predicate({ "gui" }),
+        text = render.predicate({ "text" }),
+        rt_src = render.predicate({ "rt_src" }),
+        rt_show_res = render.predicate({ "rt_show_res" }),
+        rt_show_rt = render.predicate({ "rt_show_rt" }),
+        cb_quad = render.predicate({ "cb_quad" }),
+        shadow_caster = render.predicate({ "shadow_caster" }),
+    }
+
+    self.view = vmath.matrix4()
+    local W, H = render.get_width(), render.get_height()
+    self.proj = vmath.matrix4_orthographic(0, W, 0, H, -1000, 1000)
+    self.gui_proj = vmath.matrix4_orthographic(0, W, 0, H, -1, 1)
+    -- rt_src content lives in the world rect x 1000..1128, y 0..128 and is only drawn into the render targets
+    self.rt_proj = vmath.matrix4_orthographic(1000, 1000 + RT_SIZE, 0, RT_SIZE, -1000, 1000)
+
+    self.runtime_rt = make_runtime_render_target()
+
+    self.cb = render.constant_buffer()
+    self.cb.cb_color = vmath.vector4(0.95, 0.55, 0.10, 1.0)
+
+    self.clear = {
+        [graphics.BUFFER_TYPE_COLOR0_BIT] = CLEAR_COLOR,
+        [graphics.BUFFER_TYPE_DEPTH_BIT] = 1,
+        [graphics.BUFFER_TYPE_STENCIL_BIT] = 0,
+    }
+    self.rt_clear = {
+        [graphics.BUFFER_TYPE_COLOR0_BIT] = vmath.vector4(0.05, 0.25, 0.45, 1.0),
+        [graphics.BUFFER_TYPE_DEPTH_BIT] = 1,
+    }
+
+    self.context_lost = false
+    self.losses = 0
+    self.restores = 0
+    self.next_reload_id = 1
+    self.reloads_started = 0
+    self.reloads_finished = 0
+    self.reloads_cancelled = 0
+    self.reload_errors = 0
+
+    render.set_listener(function(self, event_type)
+        on_context_event(self, event_type)
+    end)
+
+    register_commands(self)
+    telemetry.emit("render.init", {})
+    publish_state(self)
+end
+
+local function draw_rt_pass(self, target)
+    render.set_render_target(target)
+    render.set_viewport(0, 0, RT_SIZE, RT_SIZE)
+    render.clear(self.rt_clear)
+    render.set_view(self.view)
+    render.set_projection(self.rt_proj)
+    render.enable_state(graphics.STATE_BLEND)
+    render.draw(self.pred.rt_src)
+    render.disable_state(graphics.STATE_BLEND)
+    render.set_render_target(render.RENDER_TARGET_DEFAULT)
+end
+
+function update(self)
+    telemetry.poll_commands("render")
+
+    render.set_blend_func(graphics.BLEND_FACTOR_SRC_ALPHA, graphics.BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+    render.set_depth_mask(true)
+    render.set_stencil_mask(0xff)
+
+    draw_rt_pass(self, "offscreen")
+    draw_rt_pass(self, self.runtime_rt)
+
+    render.set_viewport(0, 0, render.get_window_width(), render.get_window_height())
+    render.clear(self.clear)
+    render.set_view(self.view)
+    render.set_projection(self.proj)
+
+    render.set_color_mask(false, false, false, false)
+    render.set_depth_mask(false)
+    render.enable_material("shadow")
+    render.draw(self.pred.shadow_caster)
+    render.disable_material()
+    render.set_color_mask(true, true, true, true)
+    render.set_depth_mask(true)
+
+    render.enable_state(graphics.STATE_DEPTH_TEST)
+    render.enable_state(graphics.STATE_CULL_FACE)
+    render.draw(self.pred.model, { frustum = self.proj * self.view })
+    render.disable_state(graphics.STATE_CULL_FACE)
+    render.set_depth_mask(false)
+
+    render.enable_state(graphics.STATE_BLEND)
+    render.draw(self.pred.tile)
+    render.draw(self.pred.particle)
+
+    render.enable_texture("rt_tex", "offscreen", graphics.BUFFER_TYPE_COLOR0_BIT)
+    render.draw(self.pred.rt_show_res)
+    render.disable_texture("rt_tex")
+    render.enable_texture("rt_tex", self.runtime_rt, graphics.BUFFER_TYPE_COLOR0_BIT)
+    render.draw(self.pred.rt_show_rt)
+    render.disable_texture("rt_tex")
+
+    render.draw(self.pred.cb_quad, { constants = self.cb })
+    render.disable_state(graphics.STATE_DEPTH_TEST)
+
+    render.draw_debug3d()
+
+    render.set_view(vmath.matrix4())
+    render.set_projection(self.gui_proj)
+    render.enable_state(graphics.STATE_STENCIL_TEST)
+    render.draw(self.pred.gui)
+    render.draw(self.pred.text)
+    render.disable_state(graphics.STATE_STENCIL_TEST)
+    render.disable_state(graphics.STATE_BLEND)
+end
+
+function on_message(self, message_id, message)
+    if message_id == hash("release_reload") then
+        start_reload(self, "restored")
+    end
+end

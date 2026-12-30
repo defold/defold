@@ -1,0 +1,16 @@
+name: "late"
+scale_along_z: 1
+instances {
+  id: "own"
+  prototype: "/scenes/go/late_own.go"
+  position { x: 1000 y: 80 z: 0.0 }
+  rotation { x: 0 y: 0 z: 0 w: 1 }
+  scale3 { x: 60 y: 60 z: 1 }
+}
+instances {
+  id: "shared"
+  prototype: "/scenes/go/late_shared.go"
+  position { x: 1080 y: 80 z: 0.0 }
+  rotation { x: 0 y: 0 z: 0 w: 1 }
+  scale3 { x: 60 y: 60 z: 1 }
+}

@@ -23,6 +23,7 @@ runs:
       env:
         APT_SETUP: |
           npm ci
+          npm ci --prefix ../../../../engine/src/test_browser/graphics_restore
           npx playwright install --with-deps --no-shell chromium
       run: bash "$GITHUB_WORKSPACE/.github/actions/retry-apt.sh"
     - name: Save updated APT downloads

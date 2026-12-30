@@ -1,0 +1,31 @@
+size {
+  x: 150
+  y: 40
+  z: 0.0
+}
+color {
+  x: 1
+  y: 1
+  z: 1
+  w: 1
+}
+outline {
+  x: 0.0
+  y: 0.0
+  z: 0.0
+  w: 1.0
+}
+shadow {
+  x: 0.0
+  y: 0.0
+  z: 0.0
+  w: 1.0
+}
+leading: 1.0
+tracking: 0.0
+pivot: PIVOT_CENTER
+blend_mode: BLEND_MODE_ALPHA
+line_break: false
+text: "Dyn42"
+font: "/fonts/dynamic.font"
+material: "/builtins/fonts/label-df.material"

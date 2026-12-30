@@ -1,0 +1,8 @@
+mesh: "/builtins/assets/gltf/cube.gltf"
+name: "model_static"
+default_animation: ""
+materials {
+  name: "default"
+  material: "/builtins/materials/gltf.material"
+}
+create_go_bones: false

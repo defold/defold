@@ -1,0 +1,25 @@
+#version 140
+
+in highp vec4 position;
+in mediump vec2 texcoord0;
+in mediump vec3 normal;
+in mediump vec4 tint_attr;
+
+out mediump vec2 var_texcoord0;
+out mediump vec4 var_tint;
+out mediump vec3 var_normal;
+
+uniform vs_uniforms
+{
+    highp mat4 mtx_worldview;
+    highp mat4 mtx_proj;
+    highp mat4 mtx_normal;
+};
+
+void main()
+{
+    var_texcoord0 = texcoord0;
+    var_tint = tint_attr;
+    var_normal = normalize((mtx_normal * vec4(normal, 0.0)).xyz);
+    gl_Position = mtx_proj * mtx_worldview * vec4(position.xyz, 1.0);
+}

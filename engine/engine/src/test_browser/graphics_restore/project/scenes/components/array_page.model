@@ -1,0 +1,8 @@
+mesh: "/builtins/assets/gltf/quad.gltf"
+name: "array_page"
+default_animation: ""
+materials {
+  name: "default"
+  material: "/materials/array_page.material"
+}
+create_go_bones: false

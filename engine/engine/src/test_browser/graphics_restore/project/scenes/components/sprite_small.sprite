@@ -1,0 +1,13 @@
+default_animation: "checker"
+material: "/builtins/materials/sprite.material"
+blend_mode: BLEND_MODE_ALPHA
+size {
+  x: 60
+  y: 60
+  z: 0.0
+}
+size_mode: SIZE_MODE_MANUAL
+textures {
+  sampler: "texture_sampler"
+  texture: "/images/main.atlas"
+}

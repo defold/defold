@@ -1,0 +1,174 @@
+script: "/gui/scene.gui_script"
+fonts {
+  name: "bitmap"
+  font: "/fonts/bitmap.font"
+}
+fonts {
+  name: "dynamic"
+  font: "/fonts/dynamic.font"
+}
+textures {
+  name: "main"
+  texture: "/images/main.atlas"
+}
+nodes {
+  position {
+    x: 150.0
+    y: 150.0
+  }
+  size {
+    x: 16
+    y: 16
+  }
+  color {
+    x: 1.0
+    y: 0.5
+    z: 0.0
+  }
+  type: TYPE_BOX
+  id: "box_white"
+  inherit_alpha: true
+  size_mode: SIZE_MODE_MANUAL
+}
+nodes {
+  position {
+    x: 80.0
+    y: 80.0
+  }
+  size {
+    x: 120
+    y: 120
+  }
+  type: TYPE_BOX
+  id: "box"
+  inherit_alpha: true
+  texture: "main/checker"
+  size_mode: SIZE_MODE_MANUAL
+}
+nodes {
+  position {
+    x: 240.0
+    y: 80.0
+  }
+  size {
+    x: 150
+    y: 80
+  }
+  type: TYPE_TEXT
+  id: "text"
+  inherit_alpha: true
+  text: "GUI 7\nqwe!"
+  font: "bitmap"
+  pivot: PIVOT_CENTER
+  line_break: false
+  color {
+    x: 0.6
+    y: 1.0
+    z: 0.6
+  }
+}
+nodes {
+  position {
+    x: 400.0
+    y: 80.0
+  }
+  size {
+    x: 120
+    y: 120
+  }
+  type: TYPE_PIE
+  id: "pie"
+  inherit_alpha: true
+  texture: "main/stripes"
+  size_mode: SIZE_MODE_MANUAL
+  innerRadius: 20.0
+  outerBounds: PIEBOUNDS_ELLIPSE
+  perimeterVertices: 48
+  pieFillAngle: 270.0
+}
+nodes {
+  position {
+    x: 560.0
+    y: 80.0
+  }
+  size {
+    x: 1
+    y: 1
+  }
+  type: TYPE_PARTICLEFX
+  id: "fx"
+  inherit_alpha: true
+  particlefx: "fx"
+}
+nodes {
+  position {
+    x: 720.0
+    y: 116.0
+  }
+  size {
+    x: 128
+    y: 64
+  }
+  type: TYPE_BOX
+  id: "new_texture_reupload"
+  inherit_alpha: true
+  size_mode: SIZE_MODE_MANUAL
+}
+nodes {
+  position {
+    x: 720.0
+    y: 44.0
+  }
+  size {
+    x: 128
+    y: 64
+  }
+  type: TYPE_BOX
+  id: "new_texture_control"
+  inherit_alpha: true
+  size_mode: SIZE_MODE_MANUAL
+}
+nodes {
+  position {
+    x: 880.0
+    y: 110.0
+  }
+  size {
+    x: 150
+    y: 40
+  }
+  type: TYPE_TEXT
+  id: "text_dynamic"
+  inherit_alpha: true
+  text: "Gui88"
+  font: "dynamic"
+  pivot: PIVOT_CENTER
+}
+nodes {
+  position {
+    x: 880.0
+    y: 50.0
+  }
+  size {
+    x: 150
+    y: 40
+  }
+  type: TYPE_TEXT
+  id: "text_dynamic_new"
+  inherit_alpha: true
+  text: ""
+  font: "dynamic"
+  pivot: PIVOT_CENTER
+  color {
+    x: 0.4
+    y: 0.85
+    z: 1.0
+  }
+}
+material: "/builtins/materials/gui.material"
+adjust_reference: ADJUST_REFERENCE_DISABLED
+max_nodes: 512
+particlefxs {
+  name: "fx"
+  particlefx: "/scenes/components/fx.particlefx"
+}

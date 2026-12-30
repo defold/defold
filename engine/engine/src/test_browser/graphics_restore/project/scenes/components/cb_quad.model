@@ -1,0 +1,12 @@
+mesh: "/builtins/assets/gltf/quad.gltf"
+name: "cb_quad"
+default_animation: ""
+materials {
+  name: "default"
+  material: "/materials/cb_quad.material"
+  textures {
+    sampler: "tex0"
+    texture: "/images/pattern8.png"
+  }
+}
+create_go_bones: false

@@ -1,0 +1,12 @@
+mesh: "/builtins/assets/gltf/quad.gltf"
+name: "tex_quad_linear"
+default_animation: ""
+materials {
+  name: "default"
+  material: "/materials/unlit_linear.material"
+  textures {
+    sampler: "tex0"
+    texture: "/images/model_tex.png"
+  }
+}
+create_go_bones: false

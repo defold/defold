@@ -1,0 +1,18 @@
+images {
+  image: "/images/atlas/checker.png"
+}
+images {
+  image: "/images/atlas/stripes.png"
+}
+images {
+  image: "/images/atlas/disc.png"
+}
+images {
+  image: "/images/atlas/arrow.png"
+}
+images {
+  image: "/images/atlas/rt_src.png"
+}
+margin: 0
+extrude_borders: 2
+inner_padding: 0

@@ -1,0 +1,14 @@
+mesh: "/models/bend2bones.gltf"
+name: "model_skinned"
+skeleton: "/models/bend2bones.gltf"
+animations: "/models/bend2bones.gltf"
+default_animation: "Bend90"
+materials {
+  name: "Material"
+  material: "/builtins/materials/model_skinned.material"
+  textures {
+    sampler: "tex0"
+    texture: "/images/model_tex.png"
+  }
+}
+create_go_bones: false

@@ -1,0 +1,12 @@
+mesh: "/builtins/assets/gltf/sphere.gltf"
+name: "model_attr"
+default_animation: ""
+materials {
+  name: "default"
+  material: "/materials/attr.material"
+  textures {
+    sampler: "tex0"
+    texture: "/images/model_tex.png"
+  }
+}
+create_go_bones: false
