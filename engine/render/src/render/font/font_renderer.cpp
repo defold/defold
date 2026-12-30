@@ -588,8 +588,7 @@ namespace dmRender
         te.m_Curve = params.m_Curve;
         FontTextCurveRetain(te.m_Curve);
         te.m_BatchKey = batch_key;
-        te.m_Next = -1;
-        te.m_Tail = -1;
+        te.m_VertexBatch = UINT32_MAX;
 
         te.m_FaceColor = dmGraphics::PackRGBA(Vector4(params.m_FaceColor.getXYZ(), params.m_FaceColor.getW() * font_map->m_Alpha));
         te.m_OutlineAlpha = params.m_OutlineColor.getW() * (text_layout && text_layout->m_UseRichText ? 1.0f : font_map->m_OutlineAlpha);
@@ -876,6 +875,42 @@ namespace dmRender
         return has_position;
     }
 
+    static bool ReuseGlyphVertices(TextContext& context, const RenderListEntry* buf, const uint32_t* begin, const uint32_t* end,
+                                   const Matrix4& view_proj, float half_w, float half_h, RenderObject* ro)
+    {
+        const TextEntry& first = context.m_TextEntries[buf[*begin].m_UserData];
+        if (first.m_VertexBatch == UINT32_MAX || first.m_AtlasVersion != first.m_FontMap->m_AtlasVersion)
+        {
+            return false;
+        }
+
+        // Culling and sorting can change the members or the order of a batch.
+        // SDF smoothing also depends on the projected size of each entry.
+        for (const uint32_t* i = begin; i != end; ++i)
+        {
+            const TextEntry& te = context.m_TextEntries[buf[*i].m_UserData];
+            if (te.m_VertexBatch != first.m_VertexBatch || te.m_BatchOffset != (uint32_t)(i - begin) ||
+                te.m_LastInBatch != (i + 1 == end))
+            {
+                return false;
+            }
+
+            const float scale = half_w ? CalcSdfScale(view_proj, half_w, half_h, te.m_Transform) : 0.0f;
+            if (scale != te.m_SdfScale)
+            {
+                return false;
+            }
+        }
+
+        // Keep this pass's material, constants, textures and stencil state.
+        const RenderObject& cached = context.m_RenderObjects[first.m_VertexBatch];
+        ro->m_VertexBuffer = cached.m_VertexBuffer;
+        ro->m_VertexBufferOffsets[0] = cached.m_VertexBufferOffsets[0];
+        ro->m_VertexStart = cached.m_VertexStart;
+        ro->m_VertexCount = cached.m_VertexCount;
+        return true;
+    }
+
     static void CreateFontRenderBatch(HRenderContext render_context, dmRender::RenderListEntry* buf, uint32_t* begin, uint32_t* end)
     {
         DM_PROFILE("FontRenderBatch");
@@ -999,35 +1034,38 @@ namespace dmRender
 
         ro->m_ConstantBuffer = constants_buffer;
 
-        bool calc_sdf_scale = font_map->m_IsSdf;
-        Matrix4 sdf_view_proj;
-        float sdf_half_w = 0.0f;
-        float sdf_half_h = 0.0f;
-        if (calc_sdf_scale)
+        const bool calc_sdf_scale = font_map->m_IsSdf && vp_w && vp_h;
+        const float sdf_half_w = calc_sdf_scale ? 0.5f * vp_w : 0.0f;
+        const float sdf_half_h = calc_sdf_scale ? 0.5f * vp_h : 0.0f;
+
+        // Job results for captured text are deferred until the end of the frame.
+        // Live layouts and glyphs can change between draws.
+        bool reusable = compact && (!font_map->m_OnGlyphCacheMiss || font_map->m_DeferGlyphs);
+        if (reusable && ReuseGlyphVertices(text_context, buf, begin, end, render_context->m_ViewProj, sdf_half_w, sdf_half_h, ro))
         {
-            if (vp_w == 0 || vp_h == 0)
-            {
-                calc_sdf_scale = false;
-            }
-            else
-            {
-                sdf_view_proj = render_context->m_ViewProj;
-                sdf_half_w = 0.5f * (float)vp_w;
-                sdf_half_h = 0.5f * (float)vp_h;
-            }
+            ++text_context.m_RenderObjectIndex;
+            AddToRender(render_context, ro);
+            return;
         }
 
         uint8_t* dst = (uint8_t*)text_context.m_ClientBuffer + text_context.m_VertexBytes;
         for (uint32_t* i = begin; i != end; ++i)
         {
-            const TextEntry& te = text_context.m_TextEntries[buf[*i].m_UserData];
+            TextEntry& te = text_context.m_TextEntries[buf[*i].m_UserData];
             const char* text = te.m_TextLayout ? "" : &text_context.m_TextBuffer[te.m_StringOffset];
 
-            float sdf_scale = 0.0f;
-            if (calc_sdf_scale)
+            const float sdf_scale = calc_sdf_scale ? CalcSdfScale(render_context->m_ViewProj, sdf_half_w, sdf_half_h, te.m_Transform) : 0.0f;
+            if (reusable)
             {
-                sdf_scale = CalcSdfScale(sdf_view_proj, sdf_half_w, sdf_half_h, te.m_Transform);
+                reusable = (!te.m_TextLayout || te.m_TextLayout->m_IsFrozen) &&
+                           (!font_map->m_OnGlyphCacheMiss || te.m_UsePreparedGlyphs);
+                te.m_VertexBatch = reusable ? text_context.m_RenderObjectIndex : UINT32_MAX;
+                te.m_BatchOffset = (uint32_t)(i - begin);
+                te.m_LastInBatch = i + 1 == end;
+                te.m_AtlasVersion = font_map->m_AtlasVersion;
+                te.m_SdfScale = sdf_scale;
             }
+
             const uint32_t remaining = text_context.m_MaxVertexCount - text_context.m_VertexIndex;
             uint32_t num_vertices = compact
                 ? CreateFontVertexData(font_map, text_context.m_Frame, text, te, sdf_scale, im_recip, ih_recip, (FontGlyphVertex*)dst, remaining)
@@ -1041,8 +1079,31 @@ namespace dmRender
             FontUploadEffects(font_map->m_EffectCache);
         }
         ro->m_VertexCount = text_context.m_VertexIndex - first_vertex;
+        if (!ro->m_VertexCount && compact)
+        {
+            // An empty batch leaves its render object slot available to the next batch.
+            for (uint32_t* i = begin; i != end; ++i)
+            {
+                text_context.m_TextEntries[buf[*i].m_UserData].m_VertexBatch = UINT32_MAX;
+            }
+        }
+
         if (ro->m_VertexCount > 0)
         {
+            if (first_vertex == text_context.m_VerticesFlushed && first_vertex != 0)
+            {
+                // Advance only on the first new geometry of a pass. Reused batches
+                // continue to draw from the buffer where they were first uploaded.
+                AddRenderBuffer(render_context, text_context.m_VertexBuffer);
+            }
+
+            if (reusable)
+            {
+                text_context.m_VertexBuffer->m_PreserveContents = 1;
+            }
+
+            ro->m_VertexBuffer = (dmGraphics::HVertexBuffer)GetBuffer(render_context, text_context.m_VertexBuffer);
+
             // Start a new byte range when the stride changes. Consecutive batches
             // of the same format share a binding and draw at different vertex indices.
             ro->m_VertexBufferOffsets[0] = text_context.m_VertexBytes - text_context.m_VertexBytesFlushed;
@@ -1050,21 +1111,15 @@ namespace dmRender
             if (first_vertex != text_context.m_VerticesFlushed)
             {
                 const RenderObject& previous = text_context.m_RenderObjects[text_context.m_RenderObjectIndex - 1];
-                if (previous.m_VertexDeclaration == ro->m_VertexDeclaration)
+                if (previous.m_VertexBuffer == ro->m_VertexBuffer && previous.m_VertexDeclaration == ro->m_VertexDeclaration)
                 {
                     ro->m_VertexBufferOffsets[0] = previous.m_VertexBufferOffsets[0];
                     ro->m_VertexStart = previous.m_VertexStart + previous.m_VertexCount;
                 }
             }
-            else if (first_vertex != 0)
-            {
-                // Only advance the buffer for the first nonempty batch of a later pass.
-                AddRenderBuffer(render_context, text_context.m_VertexBuffer);
-            }
 
             text_context.m_VertexBytes += ro->m_VertexCount * vertex_stride;
             ++text_context.m_RenderObjectIndex;
-            ro->m_VertexBuffer = (dmGraphics::HVertexBuffer)GetBuffer(render_context, text_context.m_VertexBuffer);
             dmRender::AddToRender(render_context, ro);
         }
     }

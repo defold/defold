@@ -6962,8 +6962,149 @@ TEST_F(dmRenderTextUploadTest, MixedFontVertexFormatsShareOneUpload)
     }
 }
 
-// The same captured text may use a different shader on each render-script pass.
-// The override needs its own declaration and the upload must start at byte zero.
+// Four draws share one upload, but keep their own constant buffers. A new
+// frame must replace the data even when it uses the same text entry indices.
+TEST_F(dmRenderTextUploadTest, ReuseGlyphVerticesWithinFrame)
+{
+    m_SystemFontMap->m_IsSdf = false;
+    for (uint32_t multi_buffering = 0; multi_buffering < 2; ++multi_buffering)
+    {
+        for (uint32_t frame = 0; frame < 2; ++frame)
+        {
+            BeginFrame(multi_buffering);
+            QueueText(2, "A", (float)frame);
+            QueueText(2, "AA", 1.0f);
+            EndFrame();
+
+            uint64_t initial_count, initial_bytes;
+            GetUploadTotals(&initial_count, &initial_bytes);
+            dmRender::HNamedConstantBuffer previous = 0;
+            for (uint32_t pass = 0; pass < 4; ++pass)
+            {
+                DrawPredicate(2);
+                ASSERT_EQ(1U, m_Context->m_RenderObjects.Size());
+                const dmRender::RenderObject& ro = *m_Context->m_RenderObjects[0];
+                ASSERT_EQ(18U, ro.m_VertexCount);
+                ASSERT_EQ(18U, m_Context->m_TextContext.m_VertexIndex);
+                const FontGlyphVertex* vertices = (const FontGlyphVertex*)dmGraphics::TestGetVertexBufferData(ro.m_VertexBuffer);
+                ASSERT_EQ(frame * 255, vertices[0].m_FaceColor[0]);
+
+                ASSERT_NE(previous, ro.m_ConstantBuffer);
+                previous = ro.m_ConstantBuffer;
+            }
+
+            uint64_t count, bytes;
+            GetUploadTotals(&count, &bytes);
+            ASSERT_EQ(initial_count + 1, count);
+            ASSERT_EQ(initial_bytes + 18 * sizeof(FontGlyphVertex), bytes);
+        }
+    }
+}
+
+// An empty batch cannot reuse the render object slot filled by the next batch.
+TEST_F(dmRenderTextUploadTest, EmptyTextDoesNotReuseNextBatch)
+{
+    BeginFrame(0);
+    QueueText(2, "", 0.0f, 0);
+    QueueText(2, "A", 1.0f, 1);
+    EndFrame();
+
+    DrawPredicate(2);
+    DrawPredicate(2);
+    ASSERT_EQ(1U, m_Context->m_RenderObjects.Size());
+    ASSERT_EQ(6U, m_Context->m_TextContext.m_VertexIndex);
+}
+
+// A pass with new batches on either side of a reused batch must preserve
+// the old buffer and calculate offsets relative to the new upload.
+TEST_F(dmRenderTextUploadTest, ReusedBatchBetweenNewBatches)
+{
+    m_Context->m_RenderObjects.SetCapacity(3);
+    for (uint32_t multi_buffering = 0; multi_buffering < 2; ++multi_buffering)
+    {
+        BeginFrame(multi_buffering);
+        QueueText(0, "A", 0.0f, 0);
+        QueueText(2, "AA", 1.0f, 1);
+        QueueText(0, "A", 0.0f, 2);
+        EndFrame();
+
+        DrawPredicate(2);
+        ASSERT_EQ(1U, m_Context->m_RenderObjects.Size());
+        dmGraphics::HVertexBuffer cached = m_Context->m_RenderObjects[0]->m_VertexBuffer;
+        m_Context->m_Material = m_Materials[2];
+        ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT));
+        m_Context->m_Material = 0;
+        ASSERT_EQ(3U, m_Context->m_RenderObjects.Size());
+        const dmRender::RenderObject& first = *m_Context->m_RenderObjects[0];
+        const dmRender::RenderObject& middle = *m_Context->m_RenderObjects[1];
+        const dmRender::RenderObject& last = *m_Context->m_RenderObjects[2];
+        ASSERT_NE(cached, first.m_VertexBuffer);
+        ASSERT_EQ(cached, middle.m_VertexBuffer);
+        ASSERT_EQ(first.m_VertexBuffer, last.m_VertexBuffer);
+        ASSERT_EQ(6 * sizeof(FontGlyphVertex), last.m_VertexBufferOffsets[0]);
+        ASSERT_EQ(0U, last.m_VertexStart);
+        ASSERT_EQ(24U, m_Context->m_TextContext.m_VertexIndex);
+        const FontGlyphVertex* vertices = (const FontGlyphVertex*)dmGraphics::TestGetVertexBufferData(cached);
+        ASSERT_EQ(255, vertices[0].m_FaceColor[0]);
+    }
+}
+
+// The same first entry and batch size are insufficient when a different
+// frustum selects another text entry for the second half of a batch.
+TEST_F(dmRenderTextUploadTest, GlyphReuseChecksVisibleEntries)
+{
+    BeginFrame(0);
+    const float positions[] = { 0, -100, 100 };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(positions); ++i)
+    {
+        dmRender::DrawTextParams params;
+        params.m_WorldTransform = Matrix4::translation(Vector3(positions[i], 0, 0));
+        params.m_Text = i == 2 ? "AA" : "A";
+        dmRender::DrawText(m_Context, m_SystemFontMap, m_Materials[2], 0, params);
+    }
+
+    EndFrame();
+
+    dmRender::FrustumOptions options;
+    options.m_NumPlanes = dmRender::FRUSTUM_PLANES_ALL;
+    options.m_Matrix = Matrix4::orthographic(-150, 50, -100, 100, -10, 10);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_BACK_TO_FRONT));
+    ASSERT_EQ(1U, m_Context->m_RenderObjects.Size());
+    ASSERT_EQ(12U, m_Context->m_RenderObjects[0]->m_VertexCount);
+
+    options.m_Matrix = Matrix4::orthographic(-50, 150, -100, 100, -10, 10);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_Context, 0, 0, &options, dmRender::SORT_BACK_TO_FRONT));
+    ASSERT_EQ(1U, m_Context->m_RenderObjects.Size());
+    ASSERT_EQ(18U, m_Context->m_RenderObjects[0]->m_VertexCount);
+    ASSERT_EQ(30U, m_Context->m_TextContext.m_VertexIndex);
+}
+
+// Projected size changes SDF smoothing. Rebuilding the atlas can also move
+// glyphs without changing its texture dimensions.
+TEST_F(dmRenderTextUploadTest, SdfScaleAndAtlasChangesRegenerateVertices)
+{
+    BeginFrame(0);
+    m_SystemFontMap->m_IsSdf = true;
+    m_SystemFontMap->m_SdfSpread = 4.0f;
+    QueueText(2, "A", 1.0f);
+    EndFrame();
+
+    DrawPredicate(2);
+    DrawPredicate(2);
+    ASSERT_EQ(6U, m_Context->m_TextContext.m_VertexIndex);
+    dmRender::SetProjectionMatrix(m_Context, Matrix4::scale(Vector3(2, 2, 1)));
+    DrawPredicate(2);
+    ASSERT_EQ(12U, m_Context->m_TextContext.m_VertexIndex);
+    const FontGlyphVertex* vertices = (const FontGlyphVertex*)m_Context->m_TextContext.m_ClientBuffer;
+    ASSERT_NE(vertices[0].m_SdfParams[2], vertices[6].m_SdfParams[2]);
+
+    m_SystemFontMap->m_IsCacheSizeDirty = true;
+    DrawPredicate(2);
+    ASSERT_EQ(18U, m_Context->m_TextContext.m_VertexIndex);
+}
+
+// A shader override needs the full declaration. Switching back must still
+// find the original compact upload, including its second batch.
 TEST_F(dmRenderTextUploadTest, FontMaterialOverrideSelectsVertexFormatPerPass)
 {
     for (uint32_t multi_buffering = 0; multi_buffering < 2; ++multi_buffering)
@@ -6973,7 +7114,6 @@ TEST_F(dmRenderTextUploadTest, FontMaterialOverrideSelectsVertexFormatPerPass)
         QueueText(2, "AA", 0.0f, 1);
         EndFrame();
 
-        uint32_t byte_offset = 0;
         for (uint32_t pass = 0; pass < 3; ++pass)
         {
             m_Context->m_Material = pass == 1 ? m_Materials[0] : 0;
@@ -6990,9 +7130,10 @@ TEST_F(dmRenderTextUploadTest, FontMaterialOverrideSelectsVertexFormatPerPass)
             ASSERT_EQ(0U, first.m_VertexStart);
             ASSERT_EQ(6U, second.m_VertexStart);
             ASSERT_EQ(18 * stride, dmGraphics::GetVertexBufferSize(first.m_VertexBuffer));
+            const uint32_t byte_offset = pass == 1 ? 18 * sizeof(FontGlyphVertex) : 0;
             const uint8_t* src = (const uint8_t*)m_Context->m_TextContext.m_ClientBuffer + byte_offset;
             ASSERT_EQ(0, memcmp(dmGraphics::TestGetVertexBufferData(first.m_VertexBuffer), src, 18 * stride));
-            byte_offset += 18 * stride;
+            ASSERT_EQ(pass == 0 ? 18U : 36U, m_Context->m_TextContext.m_VertexIndex);
         }
     }
 }

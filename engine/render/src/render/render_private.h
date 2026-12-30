@@ -183,8 +183,9 @@ namespace dmRender
         uint64_t                m_BatchKey;
 
         StencilTestParams       m_StencilTestParams;
-        dmGraphics::BlendFactor m_SourceBlendFactor;
-        dmGraphics::BlendFactor m_DestinationBlendFactor;
+        // Pack the blend factors together to leave room for the vertex reuse data.
+        dmGraphics::BlendFactor m_SourceBlendFactor : 16;
+        dmGraphics::BlendFactor m_DestinationBlendFactor : 16;
         uint32_t                m_FaceColor;
         uint32_t                m_StringOffset;
         uint32_t                m_OutlineColor;
@@ -200,13 +201,17 @@ namespace dmRender
         float                   m_FontSize;
         float                   m_ArcRadius;
         float                   m_ArcAngle;
-        int32_t                 m_Next;
-        int32_t                 m_Tail;
+        // Identify the exact sequence of entries that generated a batch this frame.
+        uint32_t                m_VertexBatch;
+        uint32_t                m_BatchOffset;
+        uint32_t                m_AtlasVersion;
+        float                   m_SdfScale;
         float                   m_FrustumCullingRadiusSq;
         uint32_t                m_Align : 2;
         uint32_t                m_VAlign : 2;
         uint32_t                m_StencilTestParamsSet : 1;
         uint32_t                m_UsePreparedGlyphs : 1;
+        uint32_t                m_LastInBatch : 1;
 
         uint8_t                 m_NumRenderConstants;
         bool                    m_LineBreak;
@@ -711,6 +716,8 @@ namespace dmRender
         dmArray<HRenderBuffer> m_Buffers;
         RenderBufferType       m_Type;
         uint16_t               m_BufferIndex;
+        // Later draws in this frame may still need the current buffer's contents.
+        uint8_t                m_PreserveContents : 1;
     };
 
     void RenderTypeTextBegin(HRenderContext rendercontext, void* user_context);

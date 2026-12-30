@@ -79,8 +79,9 @@ namespace dmRender
         if (!buffer)
             return 0;
 
-        if (render_context->m_MultiBufferingRequired)
+        if (render_context->m_MultiBufferingRequired || buffer->m_PreserveContents)
         {
+            buffer->m_PreserveContents = 0;
             buffer->m_BufferIndex++;
 
             // Reuse buffers from previous frames after rewinding; only grow the pool
@@ -166,5 +167,6 @@ namespace dmRender
         if (!buffer)
             return;
         buffer->m_BufferIndex = 0;
+        buffer->m_PreserveContents = 0;
     }
 }

@@ -116,6 +116,7 @@ namespace dmRender
             font_map->m_GlyphCache.Clear();
         }
 
+        ++font_map->m_AtlasVersion;
         font_map->m_CacheCellWidth = cell_width;
         font_map->m_CacheCellHeight = cell_height;
         font_map->m_CacheCellMaxAscent = max_ascent;
@@ -1135,6 +1136,7 @@ namespace dmRender
 
     static void ResetVectorCache(HFontMap font_map)
     {
+        ++font_map->m_AtlasVersion;
         font_map->m_GlyphCache.Clear();
         font_map->m_CacheCursor = 0;
 

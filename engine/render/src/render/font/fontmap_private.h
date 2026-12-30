@@ -116,6 +116,7 @@ namespace dmRender
         CacheGlyph*                 m_Cache;        // The data (i.e. the pool)
         uint16_t*                   m_CacheIndices; // Indices into the cache array
         uint32_t                    m_CacheCursor;
+        uint32_t                    m_AtlasVersion; // Changes when existing glyph coordinates become invalid.
 
         FGlyphCacheMiss         m_OnGlyphCacheMiss;
         void*                   m_OnGlyphCacheMissContext;
