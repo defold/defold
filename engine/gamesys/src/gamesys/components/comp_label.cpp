@@ -119,18 +119,18 @@ namespace dmGameSystem
         return &world->m_Components.Get((uint32_t)user_data);
     }
 
-    static const uint8_t INVALIDATE_LAYOUT = 1;
+    static const uint8_t INVALIDATE_TEXT_LAYOUT = 1;
 
     static const ComponentPropertyDesc LABEL_PROPERTY_DESCS[] = {
         DM_COMPONENT_VECTOR3("scale", offsetof(LabelComponent, m_Scale), 0),
-        DM_COMPONENT_VECTOR3("size", offsetof(LabelComponent, m_Size), INVALIDATE_LAYOUT),
+        DM_COMPONENT_VECTOR3("size", offsetof(LabelComponent, m_Size), INVALIDATE_TEXT_LAYOUT),
         DM_COMPONENT_VECTOR4("color", offsetof(LabelComponent, m_Color), 0),
         DM_COMPONENT_VECTOR4("outline", offsetof(LabelComponent, m_Outline), 0),
         DM_COMPONENT_VECTOR4("shadow", offsetof(LabelComponent, m_Shadow), 0),
-        DM_COMPONENT_NUMBER("leading", offsetof(LabelComponent, m_Leading), INVALIDATE_LAYOUT),
-        DM_COMPONENT_NUMBER("tracking", offsetof(LabelComponent, m_Tracking), INVALIDATE_LAYOUT),
+        DM_COMPONENT_NUMBER("leading", offsetof(LabelComponent, m_Leading), INVALIDATE_TEXT_LAYOUT),
+        DM_COMPONENT_NUMBER("tracking", offsetof(LabelComponent, m_Tracking), INVALIDATE_TEXT_LAYOUT),
     };
-    static const ComponentProperties<DM_ARRAY_SIZE(LABEL_PROPERTY_DESCS)> LABEL_PROPERTIES(LABEL_PROPERTY_DESCS);
+    DM_REGISTER_COMPONENT_PROPERTIES(LABEL_PROPERTIES, LABEL_PROPERTY_DESCS);
 
     static const dmhash_t LABEL_PROP_ARC_RADIUS = dmHashString64("arc_radius");
     static const dmhash_t LABEL_PROP_ARC_ANGLE = dmHashString64("arc_angle");
@@ -969,7 +969,7 @@ namespace dmGameSystem
         LabelComponent* component = GetLabelComponent(world, *params.m_UserData);
         dmhash_t get_property = params.m_PropertyId;
 
-        const ComponentProperty* property = LABEL_PROPERTIES.Get(get_property);
+        const ComponentProperty* property = GameSystemFindComponentProperty(&LABEL_PROPERTIES, get_property);
         if (property)
         {
             return GetComponentProperty(component, property, out_value);
@@ -1016,11 +1016,11 @@ namespace dmGameSystem
         LabelComponent* component = GetLabelComponent(world, *params.m_UserData);
         dmhash_t set_property = params.m_PropertyId;
 
-        const ComponentProperty* property = LABEL_PROPERTIES.Get(set_property);
+        const ComponentProperty* property = GameSystemFindComponentProperty(&LABEL_PROPERTIES, set_property);
         if (property)
         {
             dmGameObject::PropertyResult result = SetComponentProperty(component, property, params.m_Value);
-            if (result == dmGameObject::PROPERTY_RESULT_OK && (property->m_Flags & INVALIDATE_LAYOUT))
+            if (result == dmGameObject::PROPERTY_RESULT_OK && (property->m_Flags & INVALIDATE_TEXT_LAYOUT))
             {
                 InvalidateTextLayout(component);
             }

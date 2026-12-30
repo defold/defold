@@ -14,39 +14,57 @@
 
 #include "comp_private.h"
 #include "resources/res_textureset.h"
+#include <dlib/array.h>
+#include <dlib/hashtable.h>
 #include <dlib/log.h>
 #include <dmsdk/dlib/vmath.h>
 #include <render/render.h>
 #include <dmsdk/resource/resource.h>
 
-namespace dmGameSystem
+static void RegisterProperty(ComponentPropertyTable* table, ComponentProperty* property, dmhash_t id,
+                             const ComponentProperty* elements, uint16_t offset, uint8_t flags, uint8_t count)
 {
+    uint32_t bucket = id % table->m_BucketCount;
+    ComponentProperty value = { table->m_Buckets[bucket], id, elements, offset, flags, count };
+    *property = value;
+    table->m_Buckets[bucket] = property;
+}
 
-using namespace dmVMath;
-
-void RegisterComponentProperties(ComponentPropertyTable& table, const ComponentPropertyDesc* properties, uint32_t count)
+ComponentPropertyTable GameSystemRegisterComponentProperties(uint32_t count, const ComponentPropertyDesc* descs, ComponentProperty* entries,
+                                                             uint32_t bucket_count, const ComponentProperty** buckets)
 {
+    ComponentPropertyTable table = { buckets, bucket_count };
+    memset(buckets, 0, sizeof(*buckets) * bucket_count);
     for (uint32_t i = 0; i < count; ++i)
     {
-        const ComponentPropertyDesc& p = properties[i];
-        table.Put(p.m_Id, { p.m_Elements, p.m_Offset, p.m_Flags, p.m_Count });
-        if (p.m_Count == 1)
+        const ComponentPropertyDesc* desc = &descs[i];
+        ComponentProperty* elements = desc->m_Count == 1 ? 0 : entries + 1;
+        RegisterProperty(&table, entries++, dmHashString64(desc->m_Name), elements, desc->m_Offset, desc->m_Flags, desc->m_Count);
+        if (!elements)
         {
             continue;
         }
 
-        for (uint32_t j = 0; j < p.m_Count; ++j)
+        // A vector3 has a .xy alias in place of the fourth axis.
+        static const char* const suffixes[] = { ".x", ".y", ".z", ".w" };
+        for (uint32_t j = 0; j < DM_ARRAY_SIZE(suffixes); ++j)
         {
-            uint16_t offset = p.m_Offset + j * sizeof(float);
-            table.Put(p.m_Elements[j], { 0, offset, p.m_Flags, 1 });
-        }
-
-        if (p.m_Count == 3)
-        {
-            table.Put(p.m_Elements[3], { p.m_Elements, p.m_Offset, p.m_Flags, 2 });
+            bool xy = j == 3 && desc->m_Count == 3;
+            const char* suffix = xy ? ".xy" : suffixes[j];
+            HashState64 state;
+            dmHashInit64(&state, true);
+            dmHashUpdateBuffer64(&state, desc->m_Name, strlen(desc->m_Name));
+            dmHashUpdateBuffer64(&state, suffix, strlen(suffix));
+            uint16_t offset = desc->m_Offset + (xy ? 0 : j * sizeof(float));
+            RegisterProperty(&table, entries++, dmHashFinal64(&state), xy ? elements : 0, offset, desc->m_Flags, xy ? 2 : 1);
         }
     }
+
+    return table;
 }
+
+namespace dmGameSystem
+{
 
 dmGameObject::PropertyResult GetComponentProperty(const void* component, const ComponentProperty* property, dmGameObject::PropertyDesc& out)
 {
@@ -66,10 +84,12 @@ dmGameObject::PropertyResult GetComponentProperty(const void* component, const C
         bool vector4 = property->m_Count == 4;
         out.m_Variant.m_Type = vector4 ? dmGameObject::PROPERTY_TYPE_VECTOR4 : dmGameObject::PROPERTY_TYPE_VECTOR3;
         memcpy(out.m_Variant.m_V4, field, vector4 ? 4 * sizeof(float) : 3 * sizeof(float));
-        memcpy(out.m_ElementIds, property->m_Elements, sizeof(dmhash_t) * property->m_Count);
-        if (property->m_Count == 2)
+        out.m_ElementIds[0] = property->m_Elements[0].m_Id;
+        out.m_ElementIds[1] = property->m_Elements[1].m_Id;
+        out.m_ElementIds[2] = property->m_Count == 2 ? 1 : property->m_Elements[2].m_Id; // Preserve the existing .xy descriptor.
+        if (vector4)
         {
-            out.m_ElementIds[2] = 1; // Preserve the existing .xy descriptor.
+            out.m_ElementIds[3] = property->m_Elements[3].m_Id;
         }
     }
 
@@ -348,9 +368,13 @@ void SetRenderConstant(HComponentRenderConstants constants, dmRender::HMaterial 
     else
     {
         if (element_index == 0x0)
-            *v = Vector4(var.m_V4[0], var.m_V4[1], var.m_V4[2], var.m_V4[3]);
+        {
+            *v = dmVMath::Vector4(var.m_V4[0], var.m_V4[1], var.m_V4[2], var.m_V4[3]);
+        }
         else
+        {
             v->setElem(*element_index, (float)var.m_Number);
+        }
     }
 
     UpdateChecksums(constants, name_hash, values, num_values);

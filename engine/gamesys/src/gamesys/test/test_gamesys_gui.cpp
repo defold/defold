@@ -3203,6 +3203,10 @@ TEST_F(LabelComponentTest, VectorProperties)
     ASSERT_EQ(3.0f, desc.m_Variant.m_V4[2]);
     ASSERT_EQ(dmHashString64("scale.z"), desc.m_ElementIds[2]);
     ASSERT_EQ((float*)0, desc.m_ValuePtr);
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, label, dmHashString64("color.w"), options, dmGameObject::PropertyVar(0.5f)));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::GetProperty(go, label, dmHashString64("color"), options, desc));
+    ASSERT_EQ(0.5f, desc.m_Variant.m_V4[3]);
+    ASSERT_EQ(dmHashString64("color.w"), desc.m_ElementIds[3]);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
@@ -3608,6 +3612,13 @@ TEST_F(LabelComponentTest, LabelPreparedTextLayoutInvalidation)
     dmGameSystem::CompLabelGetTextMetrics(label_component, resized_metrics);
     ASSERT_LT(resized_metrics.m_Height, leading_metrics.m_Height);
     ASSERT_NE((HTextLayout)0, RenderLabelAndGetTextLayout(m_RenderContext, m_Collection));
+
+    // Writing the width alone must also invalidate the prepared text layout.
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, label_id, dmHashString64("size.x"), options, dmGameObject::PropertyVar(128.0f)));
+    dmRender::TextMetrics restored_metrics = {};
+    dmGameSystem::CompLabelGetTextMetrics(label_component, restored_metrics);
+    ASSERT_EQ(leading_metrics.m_LineCount, restored_metrics.m_LineCount);
+    ASSERT_GT(restored_metrics.m_LineCount, resized_metrics.m_LineCount);
 
     dmGameSystem::FontResource* dynamic_font_resource = 0;
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/font/dyn_glyph_bank_test_1.fontc", (void**) &dynamic_font_resource));
