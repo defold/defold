@@ -15,7 +15,9 @@
 #ifndef DM_GAMESYS_COMP_PRIVATE_H
 #define DM_GAMESYS_COMP_PRIVATE_H
 
+#include <dlib/array.h>
 #include <dlib/hash.h>
+#include <dlib/hashtable.h>
 #include <gameobject/gameobject.h>
 #include <dmsdk/gameobject/component.h>
 #include <dmsdk/dlib/vmath.h>
@@ -23,9 +25,32 @@
 #include <dmsdk/gamesys/render_constants.h>
 #include "comp_properties.h"
 
+struct ComponentProperties
+{
+    dmHashTable64<ComponentProperty> m_Table;
+    dmArray<dmhash_t>                m_Elements;
+};
+
 namespace dmGameSystem
 {
     struct MaterialResource;
+
+    // Built-in component types own their registrations for the life of the module.
+    struct ComponentPropertyRegistration
+    {
+        HComponentProperties m_Handle;
+
+        ~ComponentPropertyRegistration()
+        {
+            GameSystemUnregisterComponentProperties(m_Handle);
+        }
+
+    };
+
+    inline const ComponentProperty* FindComponentProperty(HComponentProperties properties, dmhash_t id)
+    {
+        return properties ? properties->m_Table.Get(id) : 0;
+    }
 
     dmGameObject::PropertyResult GetComponentProperty(const void* component, const ComponentProperty* property, dmGameObject::PropertyDesc& out);
     dmGameObject::PropertyResult SetComponentProperty(void* component, const ComponentProperty* property, const dmGameObject::PropertyVar& value);

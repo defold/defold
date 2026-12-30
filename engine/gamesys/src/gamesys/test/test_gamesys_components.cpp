@@ -1708,6 +1708,29 @@ TEST_F(ThreadedSpriteTest, ConsumeAfterCollectionDeletion)
 }
 #endif
 
+// Reusing the descriptor and releasing one registration must leave the other type's fields and animation ids intact.
+TEST(ComponentPropertiesTest, IndependentRegistrations)
+{
+    ComponentPropertyDesc desc = DM_COMPONENT_VECTOR3("size", 0, 1);
+    HComponentProperties first = GameSystemRegisterComponentProperties(1, &desc);
+    desc.m_Offset = 16;
+    desc.m_Flags = 2;
+    HComponentProperties second = GameSystemRegisterComponentProperties(1, &desc);
+    const dmhash_t y = dmHashString64("size.y");
+    const ComponentProperty* property = GameSystemFindComponentProperty(first, y);
+    ASSERT_NE((const ComponentProperty*)0, property);
+    ASSERT_EQ(4u, property->m_Offset);
+    ASSERT_EQ(1u, property->m_Flags);
+    GameSystemUnregisterComponentProperties(first);
+
+    property = GameSystemFindComponentProperty(second, dmHashString64("size.xy"));
+    ASSERT_NE((const ComponentProperty*)0, property);
+    ASSERT_EQ(16u, property->m_Offset);
+    ASSERT_EQ(2u, property->m_Flags);
+    ASSERT_EQ(y, property->m_Elements[1]);
+    GameSystemUnregisterComponentProperties(second);
+}
+
 // An unknown sampler key or an array index still selects the first atlas and texture.
 TEST_F(SpriteTest, SamplerReadFallback)
 {

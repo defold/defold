@@ -36,45 +36,25 @@ typedef struct ComponentPropertyDesc
 #define DM_COMPONENT_VECTOR3(name, offset, flags) { name, offset, flags, 3 }
 #define DM_COMPONENT_VECTOR4(name, offset, flags) { name, offset, flags, 4 }
 
+typedef struct ComponentProperties* HComponentProperties;
+
 typedef struct ComponentProperty
 {
-    dmhash_t                        m_Id;
-    const struct ComponentProperty* m_Next;
-    const struct ComponentProperty* m_Elements;
-    uint16_t                        m_Offset;
-    uint8_t                         m_Flags;
-    uint8_t                         m_Count;
+    const dmhash_t* m_Elements;
+    uint16_t        m_Offset;
+    uint8_t         m_Flags;
+    uint8_t         m_Count;
 } ComponentProperty;
 
-typedef struct ComponentPropertyTable
-{
-    const ComponentProperty** m_Buckets;
-    uint32_t                  m_BucketCount;
-} ComponentPropertyTable;
+// Register once per component type. The descriptors are only needed during this
+// call. The caller owns the returned handle, or gets null if allocation fails.
+HComponentProperties GameSystemRegisterComponentProperties(uint32_t count, const ComponentPropertyDesc* descs);
 
-// Register once per type. Provide five entries per field (the field, its vector
-// elements and .xy) and a non-empty bucket array. The caller owns both arrays
-// for the lifetime of the table. Descriptors are only used during registration.
-ComponentPropertyTable GameSystemRegisterComponentProperties(uint32_t count, const ComponentPropertyDesc* descs, ComponentProperty* entries,
-                                                             uint32_t bucket_count, const ComponentProperty** buckets);
+// Releases the table and invalidates all borrowed entries.
+void GameSystemUnregisterComponentProperties(HComponentProperties properties);
 
-// Reserve two buckets per possible name. In C, call this in the type's setup function.
-#define DM_REGISTER_COMPONENT_PROPERTIES(name, descs) \
-    enum { name##_COUNT = sizeof(descs) / sizeof((descs)[0]), name##_CAPACITY = 5 * name##_COUNT }; \
-    static ComponentProperty name##_ENTRIES[name##_CAPACITY]; \
-    static const ComponentProperty* name##_BUCKETS[2 * name##_CAPACITY]; \
-    const ComponentPropertyTable name = GameSystemRegisterComponentProperties(name##_COUNT, descs, name##_ENTRIES, 2 * name##_CAPACITY, name##_BUCKETS)
-
-static inline const ComponentProperty* GameSystemFindComponentProperty(const ComponentPropertyTable* table, dmhash_t id)
-{
-    const ComponentProperty* property = table->m_Buckets[id % table->m_BucketCount];
-    while (property && property->m_Id != id)
-    {
-        property = property->m_Next;
-    }
-
-    return property;
-}
+// Returns a borrowed entry valid until the table is unregistered, or null on a miss.
+const ComponentProperty* GameSystemFindComponentProperty(HComponentProperties properties, dmhash_t id);
 
 #ifdef __cplusplus
 }

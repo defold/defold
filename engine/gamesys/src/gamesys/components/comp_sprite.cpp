@@ -132,7 +132,9 @@ namespace dmGameSystem
         DM_COMPONENT_VECTOR4("slice", offsetof(SpriteComponent, m_Slice9), MANUAL_SIZE | UPDATE_SLICE),
         DM_COMPONENT_NUMBER("playback_rate", offsetof(SpriteComponent, m_PlaybackRate), 0),
     };
-    DM_REGISTER_COMPONENT_PROPERTIES(SPRITE_PROPERTIES, SPRITE_PROPERTY_DESCS);
+    static const ComponentPropertyRegistration SPRITE_PROPERTIES = {
+        GameSystemRegisterComponentProperties(DM_ARRAY_SIZE(SPRITE_PROPERTY_DESCS), SPRITE_PROPERTY_DESCS)
+    };
 
     static const dmhash_t SPRITE_PROP_CURSOR        = dmHashString64("cursor");
     static const dmhash_t SPRITE_PROP_FRAME_COUNT   = dmHashString64("frame_count");
@@ -1336,7 +1338,7 @@ namespace dmGameSystem
         SpriteComponent* component = &sprite_world->m_Components.Get(*params.m_UserData);
         dmhash_t get_property = params.m_PropertyId;
 
-        const ComponentProperty* property = GameSystemFindComponentProperty(&SPRITE_PROPERTIES, get_property);
+        const ComponentProperty* property = FindComponentProperty(SPRITE_PROPERTIES.m_Handle, get_property);
         if (property)
         {
             return GetComponentProperty(component, property, out_value);
@@ -1400,7 +1402,7 @@ namespace dmGameSystem
         SpriteComponent* component = &sprite_world->m_Components.Get(*params.m_UserData);
         dmhash_t set_property = params.m_PropertyId;
 
-        const ComponentProperty* property = GameSystemFindComponentProperty(&SPRITE_PROPERTIES, set_property);
+        const ComponentProperty* property = FindComponentProperty(SPRITE_PROPERTIES.m_Handle, set_property);
         if (property)
         {
             if ((property->m_Flags & MANUAL_SIZE) && component->m_Resource->m_DDF->m_SizeMode == dmGameSystemDDF::SpriteDesc::SIZE_MODE_AUTO)

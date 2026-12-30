@@ -130,7 +130,9 @@ namespace dmGameSystem
         DM_COMPONENT_NUMBER("leading", offsetof(LabelComponent, m_Leading), INVALIDATE_TEXT_LAYOUT),
         DM_COMPONENT_NUMBER("tracking", offsetof(LabelComponent, m_Tracking), INVALIDATE_TEXT_LAYOUT),
     };
-    DM_REGISTER_COMPONENT_PROPERTIES(LABEL_PROPERTIES, LABEL_PROPERTY_DESCS);
+    static const ComponentPropertyRegistration LABEL_PROPERTIES = {
+        GameSystemRegisterComponentProperties(DM_ARRAY_SIZE(LABEL_PROPERTY_DESCS), LABEL_PROPERTY_DESCS)
+    };
 
     static const dmhash_t LABEL_PROP_ARC_RADIUS = dmHashString64("arc_radius");
     static const dmhash_t LABEL_PROP_ARC_ANGLE = dmHashString64("arc_angle");
@@ -969,7 +971,7 @@ namespace dmGameSystem
         LabelComponent* component = GetLabelComponent(world, *params.m_UserData);
         dmhash_t get_property = params.m_PropertyId;
 
-        const ComponentProperty* property = GameSystemFindComponentProperty(&LABEL_PROPERTIES, get_property);
+        const ComponentProperty* property = FindComponentProperty(LABEL_PROPERTIES.m_Handle, get_property);
         if (property)
         {
             return GetComponentProperty(component, property, out_value);
@@ -1016,7 +1018,7 @@ namespace dmGameSystem
         LabelComponent* component = GetLabelComponent(world, *params.m_UserData);
         dmhash_t set_property = params.m_PropertyId;
 
-        const ComponentProperty* property = GameSystemFindComponentProperty(&LABEL_PROPERTIES, set_property);
+        const ComponentProperty* property = FindComponentProperty(LABEL_PROPERTIES.m_Handle, set_property);
         if (property)
         {
             dmGameObject::PropertyResult result = SetComponentProperty(component, property, params.m_Value);

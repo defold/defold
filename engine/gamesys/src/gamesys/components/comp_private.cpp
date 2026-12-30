@@ -14,53 +14,82 @@
 
 #include "comp_private.h"
 #include "resources/res_textureset.h"
-#include <dlib/array.h>
-#include <dlib/hashtable.h>
+#include <new>
 #include <dlib/log.h>
 #include <dmsdk/dlib/vmath.h>
 #include <render/render.h>
 #include <dmsdk/resource/resource.h>
 
-static void RegisterProperty(ComponentPropertyTable* table, ComponentProperty* property, dmhash_t id,
-                             const ComponentProperty* elements, uint16_t offset, uint8_t flags, uint8_t count)
+HComponentProperties GameSystemRegisterComponentProperties(uint32_t count, const ComponentPropertyDesc* descs)
 {
-    uint32_t bucket = id % table->m_BucketCount;
-    ComponentProperty value = { id, table->m_Buckets[bucket], elements, offset, flags, count };
-    *property = value;
-    table->m_Buckets[bucket] = property;
-}
-
-ComponentPropertyTable GameSystemRegisterComponentProperties(uint32_t count, const ComponentPropertyDesc* descs, ComponentProperty* entries,
-                                                             uint32_t bucket_count, const ComponentProperty** buckets)
-{
-    ComponentPropertyTable table = { buckets, bucket_count };
-    memset(buckets, 0, sizeof(*buckets) * bucket_count);
+    // Each vector has four additional names. For vector3, the last one is .xy.
+    uint32_t element_count = 0;
     for (uint32_t i = 0; i < count; ++i)
     {
-        const ComponentPropertyDesc* desc = &descs[i];
-        ComponentProperty* elements = desc->m_Count == 1 ? 0 : entries + 1;
-        RegisterProperty(&table, entries++, dmHashString64(desc->m_Name), elements, desc->m_Offset, desc->m_Flags, desc->m_Count);
+        if (descs[i].m_Count > 1)
+        {
+            element_count += 4;
+        }
+    }
+
+    HComponentProperties properties = new (std::nothrow) ComponentProperties;
+    if (!properties)
+    {
+        return 0;
+    }
+
+    // The table borrows pointers into m_Elements, so reserve all ids up front.
+    uint32_t capacity = count + element_count;
+    if (capacity)
+    {
+        properties->m_Table.SetCapacity(2 * capacity, capacity);
+    }
+
+    properties->m_Elements.SetCapacity(element_count);
+    if (properties->m_Table.Capacity() != capacity || properties->m_Elements.Capacity() != element_count)
+    {
+        delete properties;
+        return 0;
+    }
+
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const ComponentPropertyDesc& desc = descs[i];
+        const dmhash_t* elements = desc.m_Count == 1 ? 0 : properties->m_Elements.End();
+        properties->m_Table.Put(dmHashString64(desc.m_Name), { elements, desc.m_Offset, desc.m_Flags, desc.m_Count });
         if (!elements)
         {
             continue;
         }
 
-        // A vector3 has a .xy alias in place of the fourth axis.
         static const char* const suffixes[] = { ".x", ".y", ".z", ".w" };
         for (uint32_t j = 0; j < DM_ARRAY_SIZE(suffixes); ++j)
         {
-            bool xy = j == 3 && desc->m_Count == 3;
+            bool xy = j == 3 && desc.m_Count == 3;
             const char* suffix = xy ? ".xy" : suffixes[j];
             HashState64 state;
             dmHashInit64(&state, true);
-            dmHashUpdateBuffer64(&state, desc->m_Name, strlen(desc->m_Name));
+            dmHashUpdateBuffer64(&state, desc.m_Name, strlen(desc.m_Name));
             dmHashUpdateBuffer64(&state, suffix, strlen(suffix));
-            uint16_t offset = desc->m_Offset + (xy ? 0 : j * sizeof(float));
-            RegisterProperty(&table, entries++, dmHashFinal64(&state), xy ? elements : 0, offset, desc->m_Flags, xy ? 2 : 1);
+            dmhash_t id = dmHashFinal64(&state);
+            properties->m_Elements.Push(id);
+            uint16_t offset = desc.m_Offset + (xy ? 0 : j * sizeof(float));
+            uint8_t width = xy ? 2 : 1;
+            properties->m_Table.Put(id, { xy ? elements : 0, offset, desc.m_Flags, width });
         }
     }
 
-    return table;
+    return properties;
+}
+
+void GameSystemUnregisterComponentProperties(HComponentProperties properties)
+{
+    delete properties;
+}
+
+const ComponentProperty* GameSystemFindComponentProperty(HComponentProperties properties, dmhash_t id)
+{
+    return dmGameSystem::FindComponentProperty(properties, id);
 }
 
 namespace dmGameSystem
@@ -84,12 +113,10 @@ dmGameObject::PropertyResult GetComponentProperty(const void* component, const C
         bool vector4 = property->m_Count == 4;
         out.m_Variant.m_Type = vector4 ? dmGameObject::PROPERTY_TYPE_VECTOR4 : dmGameObject::PROPERTY_TYPE_VECTOR3;
         memcpy(out.m_Variant.m_V4, field, vector4 ? 4 * sizeof(float) : 3 * sizeof(float));
-        out.m_ElementIds[0] = property->m_Elements[0].m_Id;
-        out.m_ElementIds[1] = property->m_Elements[1].m_Id;
-        out.m_ElementIds[2] = property->m_Count == 2 ? 1 : property->m_Elements[2].m_Id; // Preserve the existing .xy descriptor.
-        if (vector4)
+        memcpy(out.m_ElementIds, property->m_Elements, sizeof(dmhash_t) * property->m_Count);
+        if (property->m_Count == 2)
         {
-            out.m_ElementIds[3] = property->m_Elements[3].m_Id;
+            out.m_ElementIds[2] = 1; // Preserve the existing .xy descriptor.
         }
     }
 
