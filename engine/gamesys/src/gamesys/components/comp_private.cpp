@@ -123,35 +123,6 @@ dmGameObject::PropertyResult GetComponentProperty(const void* component, const C
     return dmGameObject::PROPERTY_RESULT_OK;
 }
 
-dmGameObject::PropertyResult SetComponentProperty(void* component, const ComponentProperty* property, const dmGameObject::PropertyVar& value)
-{
-    char* field = (char*)component + property->m_Offset;
-    uint32_t count = property->m_Count;
-    if (value.m_Type == dmGameObject::PROPERTY_TYPE_NUMBER && count <= 2)
-    {
-        float number = value.m_Number;
-        memcpy(field, &number, sizeof(number));
-        if (count == 2)
-        {
-            memcpy(field + sizeof(float), &number, sizeof(number));
-        }
-    }
-    else if (value.m_Type == dmGameObject::PROPERTY_TYPE_VECTOR3 && (count == 2 || count == 3))
-    {
-        memcpy(field, value.m_V4, count * sizeof(float));
-    }
-    else if (value.m_Type == dmGameObject::PROPERTY_TYPE_VECTOR4 && count == 4)
-    {
-        memcpy(field, value.m_V4, sizeof(value.m_V4));
-    }
-    else
-    {
-        return dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
-    }
-
-    return dmGameObject::PROPERTY_RESULT_OK;
-}
-
 dmGameObject::PropertyResult GetResourceProperty(dmResource::HFactory factory, void* resource, dmGameObject::PropertyDesc& out_value)
 {
     dmhash_t path;

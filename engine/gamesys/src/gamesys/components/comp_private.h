@@ -15,6 +15,8 @@
 #ifndef DM_GAMESYS_COMP_PRIVATE_H
 #define DM_GAMESYS_COMP_PRIVATE_H
 
+#include <string.h>
+
 #include <dlib/array.h>
 #include <dlib/hash.h>
 #include <dlib/hashtable.h>
@@ -53,7 +55,40 @@ namespace dmGameSystem
     }
 
     dmGameObject::PropertyResult GetComponentProperty(const void* component, const ComponentProperty* property, dmGameObject::PropertyDesc& out);
-    dmGameObject::PropertyResult SetComponentProperty(void* component, const ComponentProperty* property, const dmGameObject::PropertyVar& value);
+
+    inline dmGameObject::PropertyResult SetComponentProperty(void* component, const ComponentProperty* property, const dmGameObject::PropertyVar& value)
+    {
+        char* field = (char*)component + property->m_Offset;
+        uint32_t count = property->m_Count;
+        if (value.m_Type == dmGameObject::PROPERTY_TYPE_NUMBER && count <= 2)
+        {
+            float number = value.m_Number;
+            memcpy(field, &number, sizeof(number));
+            if (count == 2)
+            {
+                memcpy(field + sizeof(float), &number, sizeof(number));
+            }
+        }
+        else if (value.m_Type == dmGameObject::PROPERTY_TYPE_VECTOR3 && (count == 2 || count == 3))
+        {
+            // Keep the copies fixed-size. The .xy alias leaves z unchanged.
+            memcpy(field, value.m_V4, 2 * sizeof(float));
+            if (count == 3)
+            {
+                memcpy(field + 2 * sizeof(float), value.m_V4 + 2, sizeof(float));
+            }
+        }
+        else if (value.m_Type == dmGameObject::PROPERTY_TYPE_VECTOR4 && count == 4)
+        {
+            memcpy(field, value.m_V4, sizeof(value.m_V4));
+        }
+        else
+        {
+            return dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
+        }
+
+        return dmGameObject::PROPERTY_RESULT_OK;
+    }
 
     // The component owns the override and the lazily allocated constants.
     dmGameObject::PropertyResult GetMaterialProperty(const dmGameObject::ComponentGetPropertyParams& params, MaterialResource* material, HComponentRenderConstants constants, dmGameObject::PropertyDesc& out);

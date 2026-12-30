@@ -25,6 +25,7 @@
 #include <dlib/dstrings.h>
 #include <dlib/object_pool.h>
 #include <dlib/math.h>
+#include <dmsdk/dlib/inline.h>
 #include <dmsdk/dlib/vmath.h>
 #include <graphics/graphics.h>
 #include <render/render.h>
@@ -141,6 +142,7 @@ namespace dmGameSystem
 
     static float GetCursor(SpriteComponent* component);
     static void SetCursor(SpriteComponent* component, float cursor);
+    static dmGameObject::PropertyResult SetSpriteResourceProperty(SpriteComponent* component, const dmGameObject::ComponentSetPropertyParams& params);
     static void ResourceReloadedCallback(const dmResource::ResourceReloadedParams* params);
 
     dmGameObject::CreateResult CompSpriteNewWorld(const dmGameObject::ComponentNewWorldParams& params)
@@ -1405,7 +1407,8 @@ namespace dmGameSystem
         const ComponentProperty* property = FindComponentProperty(SPRITE_PROPERTIES.m_Handle, set_property);
         if (property)
         {
-            if ((property->m_Flags & MANUAL_SIZE) && component->m_Resource->m_DDF->m_SizeMode == dmGameSystemDDF::SpriteDesc::SIZE_MODE_AUTO)
+            const uint8_t flags = property->m_Flags;
+            if ((flags & MANUAL_SIZE) && component->m_Resource->m_DDF->m_SizeMode == dmGameSystemDDF::SpriteDesc::SIZE_MODE_AUTO)
             {
                 return dmGameObject::PROPERTY_RESULT_UNSUPPORTED_OPERATION;
             }
@@ -1416,36 +1419,53 @@ namespace dmGameSystem
                 return result;
             }
 
-            if (property->m_Flags & UPDATE_SCALE)
+            if (flags & UPDATE_SCALE)
             {
                 UpdateLocalTransformIdentity(component);
             }
 
-            if (property->m_Flags & UPDATE_SLICE)
+            if (flags & UPDATE_SLICE)
             {
                 component->m_UseSlice9 = sum(component->m_Slice9) != 0;
             }
+
             return result;
         }
-        else if (set_property == SPRITE_PROP_CURSOR)
+
+        if (set_property == SPRITE_PROP_CURSOR)
         {
             if (params.m_Value.m_Type != dmGameObject::PROPERTY_TYPE_NUMBER)
+            {
                 return dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
+            }
 
             SetCursor(component, params.m_Value.m_Number);
             return dmGameObject::PROPERTY_RESULT_OK;
         }
-        else if (set_property == PROP_IMAGE)
+
+        if ((set_property == SPRITE_PROP_FRAME_COUNT) || (set_property == PROP_ANIMATION))
+        {
+            return dmGameObject::PROPERTY_RESULT_READ_ONLY;
+        }
+
+        return SetSpriteResourceProperty(component, params);
+    }
+
+    // Keep the stack space for resource overrides out of ordinary property writes.
+    static DM_NO_INLINE dmGameObject::PropertyResult SetSpriteResourceProperty(SpriteComponent* component, const dmGameObject::ComponentSetPropertyParams& params)
+    {
+        dmhash_t set_property = params.m_PropertyId;
+        if (set_property == PROP_IMAGE)
         {
             dmhash_t sampler_name_hash = 0;
             GetPropertyOptionsKey(params.m_Options, 0, &sampler_name_hash);
 
             dmGameObject::PropertyResult res = AddOverrideTextureSet(dmGameObject::GetFactory(params.m_Instance), component, sampler_name_hash, params.m_Value.m_Hash);
-            component->m_ReHash |= res == dmGameObject::PROPERTY_RESULT_OK;
 
             // Since the animation referred to the old texture, we need to update it
             if (res == dmGameObject::PROPERTY_RESULT_OK)
             {
+                component->m_ReHash = 1;
                 TextureSetResource* texture_set = GetFirstTextureSet(component);
                 dmhash_t current_animation = component->m_CurrentAnimation;
                 if (GetCurrentOrFirstAnimation(texture_set, current_animation, &current_animation))
@@ -1457,11 +1477,8 @@ namespace dmGameSystem
                     ClearCurrentAnimation(component);
                 }
             }
+
             return res;
-        }
-        else if ((set_property == SPRITE_PROP_FRAME_COUNT) || (set_property == PROP_ANIMATION))
-        {
-            return dmGameObject::PROPERTY_RESULT_READ_ONLY;
         }
 
         // Create the sprite override only after the material is accepted. An empty
@@ -1484,6 +1501,7 @@ namespace dmGameSystem
         }
         else if (result == dmGameObject::PROPERTY_RESULT_NOT_FOUND)
         {
+            SpriteWorld* sprite_world = (SpriteWorld*)params.m_World;
             return SetMaterialAttribute(sprite_world->m_DynamicVertexAttributePool, &component->m_DynamicVertexAttributeIndex, GetComponentMaterial(component), set_property, params.m_Value, CompSpriteGetMaterialAttributeCallback, component, 0);
         }
 
