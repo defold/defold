@@ -57,6 +57,7 @@ namespace dmGameSystem
      * @struct
      * @name model.play_properties
      * @member blend_duration? [type:number] duration of a linear blend from the current animation
+     * @member source? [type:string|hash|url] source model for the first [ref:model.play_channel_anim] call only
      * @member offset? [type:number] normalized initial animation cursor
      * @member layer? [type:number] animation layer returned by [ref:model.animation_layer]; omit to play on the base layer
      * @member playback_rate? [type:number] positive animation playback rate
@@ -74,6 +75,12 @@ namespace dmGameSystem
      * @struct
      * @name model.cancel_options
      * @member layer? [type:number] handle returned by [ref:model.animation_layer]; omit to cancel all animation
+     */
+
+    /*# Channel playback property options
+     * @struct
+     * @name model.channel_options
+     * @member layer? [type:number|string|hash] shared layer handle or name. The name remains valid after destroying the handle.
      */
 
     /*# Axis-aligned bounding box
@@ -375,6 +382,7 @@ namespace dmGameSystem
     {
         dmScript::LuaCallbackInfo* m_LuaCallback;
         dmMessage::URL             m_Listener;
+        dmhash_t                   m_Channel;
     };
 
     static void ScriptModelAnimationCallback(void* user_ctx, dmRig::RigEventType event_type, void* event_data)
@@ -394,7 +402,6 @@ namespace dmGameSystem
                 if (!dmScript::SetupCallback(cbctx->m_LuaCallback))
                 {
                     dmLogError("Failed to set up model animation callback.");
-                    delete cbctx;
                     return;
                 }
 
@@ -458,6 +465,11 @@ namespace dmGameSystem
     static void DestroyAnimationCallback(void* user_ctx)
     {
         AnimationCallbackContext* cbctx = (AnimationCallbackContext*)user_ctx;
+        if (!cbctx)
+        {
+            return;
+        }
+
         if (cbctx->m_LuaCallback)
         {
             dmScript::DestroyCallback(cbctx->m_LuaCallback);
@@ -465,10 +477,60 @@ namespace dmGameSystem
         delete cbctx;
     }
 
+    static void ScriptChannelCallback(void* user_ctx, dmRig::RigEventType event_type, void* event_data)
+    {
+        AnimationCallbackContext* ctx = (AnimationCallbackContext*)user_ctx;
+        if (event_type != dmRig::RIG_EVENT_TYPE_COMPLETED || !dmScript::IsCallbackValid(ctx->m_LuaCallback))
+        {
+            return;
+        }
+
+        lua_State* L = dmScript::GetCallbackLuaContext(ctx->m_LuaCallback);
+        DM_LUA_STACK_CHECK(L, 0);
+        if (dmScript::SetupCallback(ctx->m_LuaCallback))
+        {
+            dmRig::HAnimationLayer layer = ((dmRig::RigCompletedEventData*)event_data)->m_Layer;
+            dmScript::PushHash(L, ctx->m_Channel);
+            if (layer)
+            {
+                dmScript::PushHash(L, dmRig::GetAnimationLayerName(layer));
+            }
+            else
+            {
+                lua_pushnil(L);
+            }
+
+            dmScript::PCall(L, 3, 0);
+            dmScript::TeardownCallback(ctx->m_LuaCallback);
+        }
+    }
+
+    static ModelWorld* GetModelWorld(lua_State* L)
+    {
+        dmGameObject::HCollection collection = dmGameObject::GetCollection(CheckGoInstance(L));
+        ModelWorld* world = (ModelWorld*)dmGameObject::GetWorld(collection, dmGameObject::GetComponentTypeIndex(collection, MODEL_EXT_HASH));
+        if (!world)
+        {
+            luaL_error(L, "model components are unavailable in this collection");
+        }
+
+        return world;
+    }
+
+    static void CheckModel(lua_State* L, int index, ModelWorld** world, ModelComponent** component)
+    {
+        dmGameObject::HCollection collection = dmGameObject::GetCollection(CheckGoInstance(L));
+        dmGameObject::GetComponentFromLua(L, index, collection, MODEL_EXT, (dmGameObject::HComponent*)component, 0, (dmGameObject::HComponentWorld*)world);
+    }
+
+    static int PlayModelAnimation(lua_State* L, bool shared);
+
     /*# play an animation on a model
      * Plays an animation on a model component with specified playback
      * mode and parameters.
      *
+     * On a channel follower, base playback detaches the model and can blend from the last shared pose.
+     * A layer plays privately over the shared pose.
      * With `play_properties.layer`, only playback on that layer is replaced. Other
      * layers and base playback continue independently. `blend_duration` crossfades
      * within the selected layer, or fades its influence in on first use. Once-mode
@@ -534,6 +596,11 @@ namespace dmGameSystem
      */
     static int LuaModelComp_PlayAnim(lua_State* L)
     {
+        return PlayModelAnimation(L, false);
+    }
+
+    static int PlayModelAnimation(lua_State* L, bool shared)
+    {
         DM_LUA_STACK_CHECK(L, 0);
         int top = lua_gettop(L);
 
@@ -546,7 +613,15 @@ namespace dmGameSystem
 
         dmMessage::URL receiver;
         dmMessage::URL sender;
-        dmScript::ResolveURL(L, 1, &receiver, &sender);
+        dmhash_t channel_name = 0;
+        if (shared)
+        {
+            channel_name = dmScript::CheckHashOrString(L, 1);
+        }
+        else
+        {
+            dmScript::ResolveURL(L, 1, &receiver, &sender);
+        }
 
         if (top > 3 && !lua_isnil(L, 4)) // table with args
         {
@@ -576,9 +651,9 @@ namespace dmGameSystem
             lua_pop(L, 1);
         }
 
-        if (layer_handle != INVALID_OPAQUE_HANDLE)
+        if (shared || layer_handle != INVALID_OPAQUE_HANDLE)
         {
-            if (playback < dmRig::PLAYBACK_NONE || playback >= dmRig::PLAYBACK_COUNT)
+            if (playback < (shared ? dmRig::PLAYBACK_ONCE_FORWARD : dmRig::PLAYBACK_NONE) || playback >= dmRig::PLAYBACK_COUNT)
             {
                 return luaL_error(L, "invalid animation playback mode");
             }
@@ -589,19 +664,53 @@ namespace dmGameSystem
         }
 
         ModelWorld* world;
-        ModelComponent* component;
-        dmScript::GetComponentFromLua(L, 1, MODEL_EXT, (dmGameObject::HComponentWorld*)&world, (dmGameObject::HComponent*)&component, 0);
-        if (!component)
+        ModelComponent* component = 0;
+        if (shared)
         {
-            return luaL_error(L, "the component '%s' could not be found", lua_tostring(L, 1));
+            world = GetModelWorld(L);
+            if (lua_istable(L, 4))
+            {
+                lua_getfield(L, 4, "source");
+                if (!lua_isnil(L, -1))
+                {
+                    CheckModel(L, lua_gettop(L), &world, &component);
+                }
+
+                lua_pop(L, 1);
+            }
+
+            bool exists = CompModelFindChannel(world, channel_name) != 0;
+            if (exists && component)
+            {
+                return luaL_error(L, "only the first play on a channel accepts a source");
+            }
+
+            if (!exists && (!component || layer_handle != INVALID_OPAQUE_HANDLE))
+            {
+                return luaL_error(L, "the first play on a channel requires a source and a base animation");
+            }
+
+            if (!lua_isnoneornil(L, 5))
+            {
+                luaL_checktype(L, 5, LUA_TFUNCTION);
+            }
+        }
+        else
+        {
+            CheckModel(L, 1, &world, &component);
         }
 
-        AnimationCallbackContext* callback_ctx = new AnimationCallbackContext();
-        callback_ctx->m_LuaCallback = 0;
-        callback_ctx->m_Listener = sender;
-
-        if (top > 4)
+        AnimationCallbackContext* callback_ctx = 0;
+        bool one_shot = playback >= dmRig::PLAYBACK_ONCE_FORWARD && playback <= dmRig::PLAYBACK_ONCE_PINGPONG;
+        if (!shared || (one_shot && lua_isfunction(L, 5)))
         {
+            callback_ctx = new AnimationCallbackContext();
+            callback_ctx->m_Channel = channel_name;
+            if (!shared)
+            {
+                callback_ctx->m_Listener = sender;
+            }
+
             if (lua_isfunction(L, 5))
             {
                 callback_ctx->m_LuaCallback = dmScript::CreateCallback(L, 5);
@@ -622,8 +731,29 @@ namespace dmGameSystem
         }
 
         dmRig::AnimationLayerError error;
-        FModelAnimationCallback callback = ScriptModelAnimationCallback;
-        dmRig::Result result = dmGameSystem::CompModelPlayAnimation(world, component, anim_id, (dmRig::RigPlayback)playback, blend_duration, offset, playback_rate, callback, callback_ctx, layer, DestroyAnimationCallback, &error);
+        if (shared)
+        {
+            dmRig::Result result = CompModelPlayChannelAnimation(world, channel_name, component, anim_id, (dmRig::RigPlayback)playback, blend_duration, offset, playback_rate, callback_ctx ? ScriptChannelCallback : 0, callback_ctx, layer, callback_ctx ? DestroyAnimationCallback : 0, &error);
+            if (result != dmRig::RESULT_OK)
+            {
+                DestroyAnimationCallback(callback_ctx);
+                if (result == dmRig::RESULT_BONE_NOT_FOUND)
+                {
+                    return luaL_error(L, "bone '%s' does not exist on channel '%s'", dmHashReverseSafe64(error.m_Bone), dmHashReverseSafe64(channel_name));
+                }
+
+                if (result == dmRig::RESULT_LAYER_CONFLICT)
+                {
+                    return luaL_error(L, "channel layer conflicts with '%s'", dmHashReverseSafe64(error.m_ConflictingName));
+                }
+
+                return luaL_error(L, "cannot play animation '%s' on channel '%s' (rig result %d)", dmHashReverseSafe64(anim_id), dmHashReverseSafe64(channel_name), result);
+            }
+
+            return 0;
+        }
+
+        dmRig::Result result = CompModelPlayAnimation(world, component, anim_id, (dmRig::RigPlayback)playback, blend_duration, offset, playback_rate, ScriptModelAnimationCallback, callback_ctx, layer, DestroyAnimationCallback, &error);
         if (result != dmRig::RESULT_OK)
         {
             DestroyAnimationCallback(callback_ctx);
@@ -667,8 +797,249 @@ namespace dmGameSystem
         return 0;
     }
 
+    /*# play an animation on a named channel
+     * The first play requires `source` and attaches that model. Later plays omit it.
+     * Each collection has its own channels. Playback pauses while all followers are
+     * disabled. The last follower to leave releases the channel and its resources.
+     * Pass `layer` to play a shared skeletal overlay. Private layers are applied afterwards.
+     * Base morph tracks use the shared cursor on each model with matching morph targets.
+     * Only the caller's explicit one-shot callback runs, once, on completion.
+     * Cancellation, replacement or script deletion discards it. No message is sent.
+     * @name model.play_channel_anim
+     * @param channel [type:string|hash] channel name
+     * @param anim_id [type:string|hash] clip from the source animation set
+     * @param playback [type:go.PLAYBACK] playback mode
+     * @param [play_properties] [type:model.play_properties] playback options
+     * @param [complete_function] [type:fun(self:script_instance, channel:hash, layer:hash|nil)] channel and layer name hashes, with nil for the base
+     * @examples
+     * ```lua
+     * if not model.set_channel(a, "crowd") then
+     *     model.play_channel_anim("crowd", "walk", go.PLAYBACK_LOOP_FORWARD, { source = a })
+     * end
+     * model.set_channel(b, "crowd")
+     * ```
+     */
+    static int LuaModelComp_PlayChannelAnim(lua_State* L)
+    {
+        return PlayModelAnimation(L, true);
+    }
+
+    /*# follow a named animation channel
+     * Joining cancels base cursor and rate animations. Use channel accessors for
+     * shared properties. Reading or writing an individual base property raises
+     * an error. Private layers survive channel changes. Incompatible
+     * skeletons or bind poses raise an error.
+     * @name model.set_channel
+     * @param url [type:string|hash|url] model component
+     * @param channel [type:string|hash|nil] channel name, or nil to detach
+     * @return success [type:boolean] false for a missing channel, leaving membership unchanged
+     */
+    static int LuaModelComp_SetChannel(lua_State* L)
+    {
+        bool detach = lua_isnil(L, 2);
+        dmhash_t name = detach ? 0 : dmScript::CheckHashOrString(L, 2);
+        ModelWorld* world;
+        ModelComponent* component;
+        CheckModel(L, 1, &world, &component);
+        ModelAnimationChannel* channel = detach ? 0 : CompModelFindChannel(world, name);
+        if (!detach && !channel)
+        {
+            lua_pushboolean(L, false);
+            return 1;
+        }
+
+        if (!CompModelSetChannel(world, component, channel))
+        {
+            return luaL_error(L, "incompatible joint mapping or bind pose for channel '%s'", dmHashReverseSafe64(name));
+        }
+
+        lua_pushboolean(L, true);
+        return 1;
+    }
+
+    /*# get a model's animation channel
+     * @name model.get_channel
+     * @param url [type:string|hash|url] model component
+     * @return channel [type:hash|nil] channel name or nil for independent playback
+     */
+    static int LuaModelComp_GetChannel(lua_State* L)
+    {
+        ModelWorld* world;
+        ModelComponent* component;
+        CheckModel(L, 1, &world, &component);
+        dmhash_t name;
+        if (CompModelGetChannel(component, &name))
+        {
+            dmScript::PushHash(L, name);
+        }
+        else
+        {
+            lua_pushnil(L);
+        }
+
+        return 1;
+    }
+
+    static dmRig::HAnimationLayer CheckLayerOption(lua_State* L, int index)
+    {
+        if (lua_isnoneornil(L, index))
+        {
+            return 0;
+        }
+
+        luaL_checktype(L, index, LUA_TTABLE);
+        lua_getfield(L, index, "layer");
+        dmRig::HAnimationLayer layer = lua_isnil(L, -1) ? 0 : CheckAnimationLayer(L, -1);
+        lua_pop(L, 1);
+        return layer;
+    }
+
+    static ModelAnimationChannel* CheckChannelPlayback(lua_State* L, int index, dmRig::HAnimationLayer* layer)
+    {
+        // Reading an option can run a Lua metamethod that changes channel membership.
+        *layer = 0;
+        bool by_name = false;
+        dmhash_t layer_name = 0;
+        if (!lua_isnoneornil(L, index))
+        {
+            luaL_checktype(L, index, LUA_TTABLE);
+            lua_getfield(L, index, "layer");
+            if (lua_type(L, -1) == LUA_TNUMBER)
+            {
+                *layer = CheckAnimationLayer(L, -1);
+                layer_name = dmRig::GetAnimationLayerName(*layer);
+            }
+            else if (!lua_isnil(L, -1))
+            {
+                layer_name = dmScript::CheckHashOrString(L, -1);
+                by_name = true;
+            }
+
+            lua_pop(L, 1);
+        }
+
+        dmhash_t name = dmScript::CheckHashOrString(L, 1);
+        ModelAnimationChannel* channel = CompModelFindChannel(GetModelWorld(L), name);
+        if (!channel)
+        {
+            luaL_error(L, "animation channel '%s' does not exist", dmHashReverseSafe64(name));
+        }
+
+        if (by_name || *layer)
+        {
+            dmRig::HAnimationLayer retained = dmRig::FindAnimationLayer(CompModelGetChannelRig(channel), layer_name);
+            if (!retained || (!by_name && retained != *layer))
+            {
+                luaL_error(L, "animation layer '%s' is not playing on this channel", dmHashReverseSafe64(layer_name));
+            }
+
+            *layer = retained;
+        }
+
+        return channel;
+    }
+
+    /*# cancel shared playback
+     * Removes one shared layer or stops all channel playback and holds the base pose.
+     * Followers remain attached and their private layers keep playing.
+     * @name model.cancel_channel_anim
+     * @param channel [type:string|hash] channel name
+     * @param [options] [type:model.channel_options] shared layer handle or name. Omit to stop all shared playback.
+     */
+    static int LuaModelComp_CancelChannelAnim(lua_State* L)
+    {
+        dmRig::HAnimationLayer layer;
+        ModelAnimationChannel* channel = CheckChannelPlayback(L, 2, &layer);
+        CompModelCancelChannelAnimation(channel, layer);
+        return 0;
+    }
+
+    /*# get the animation on a channel
+     * @name model.get_channel_anim
+     * @param channel [type:string|hash] channel name
+     * @param [options] [type:model.channel_options] optional shared layer
+     * @return animation [type:hash] animation ID
+     */
+    static int LuaModelComp_GetChannelAnim(lua_State* L)
+    {
+        dmRig::HAnimationLayer layer;
+        dmRig::HRigInstance instance = CompModelGetChannelRig(CheckChannelPlayback(L, 2, &layer));
+        dmScript::PushHash(L, dmRig::GetAnimation(instance, layer));
+        return 1;
+    }
+
+    /*# get the normalized channel cursor
+     * @name model.get_channel_cursor
+     * @param channel [type:string|hash] channel name
+     * @param [options] [type:model.channel_options] optional shared layer
+     * @return cursor [type:number] normalized cursor
+     */
+    static int LuaModelComp_GetChannelCursor(lua_State* L)
+    {
+        dmRig::HAnimationLayer layer;
+        dmRig::HRigInstance instance = CompModelGetChannelRig(CheckChannelPlayback(L, 2, &layer));
+        lua_pushnumber(L, dmRig::GetCursor(instance, layer, true));
+        return 1;
+    }
+
+    /*# get channel playback rate
+     * @name model.get_channel_playback_rate
+     * @param channel [type:string|hash] channel name
+     * @param [options] [type:model.channel_options] optional shared layer
+     * @return rate [type:number] playback rate
+     */
+    static int LuaModelComp_GetChannelPlaybackRate(lua_State* L)
+    {
+        dmRig::HAnimationLayer layer;
+        dmRig::HRigInstance instance = CompModelGetChannelRig(CheckChannelPlayback(L, 2, &layer));
+        lua_pushnumber(L, dmRig::GetPlaybackRate(instance, layer));
+        return 1;
+    }
+
+    static int SetChannelProperty(lua_State* L, bool cursor)
+    {
+        float value = (float)luaL_checknumber(L, 2);
+        if (!isfinite(value))
+        {
+            return luaL_error(L, "animation playback properties must be finite numbers");
+        }
+
+        dmRig::HAnimationLayer layer;
+        dmRig::HRigInstance instance = CompModelGetChannelRig(CheckChannelPlayback(L, 3, &layer));
+        dmRig::Result result = cursor ? dmRig::SetCursor(instance, layer, value, true) : dmRig::SetPlaybackRate(instance, layer, value);
+        if (result != dmRig::RESULT_OK)
+        {
+            return luaL_error(L, "could not set channel playback property");
+        }
+
+        return 0;
+    }
+
+    /*# set the normalized channel cursor
+     * @name model.set_channel_cursor
+     * @param channel [type:string|hash] channel name
+     * @param cursor [type:number] normalized cursor
+     * @param [options] [type:model.channel_options] optional shared layer
+     */
+    static int LuaModelComp_SetChannelCursor(lua_State* L)
+    {
+        return SetChannelProperty(L, true);
+    }
+
+    /*# set channel playback rate
+     * @name model.set_channel_playback_rate
+     * @param channel [type:string|hash] channel name
+     * @param rate [type:number] playback rate
+     * @param [options] [type:model.channel_options] optional shared layer
+     */
+    static int LuaModelComp_SetChannelPlaybackRate(lua_State* L)
+    {
+        return SetChannelProperty(L, false);
+    }
+
     /*# cancel animation on a model
-     * Without a layer, cancels all animation, freezes the base pose and releases
+     * On a follower, cancelling without a layer detaches and freezes its current pose.
+     * Otherwise, cancelling without a layer stops all animation, freezes the base pose and releases
      * additional layers, without invoking their completion callbacks.
      * With a layer, removes only that layer from this model. Its contribution disappears
      * on the next pose update, revealing the base and remaining layers. Their playback
@@ -687,36 +1058,30 @@ namespace dmGameSystem
      */
     static int LuaModelComp_Cancel(lua_State* L)
     {
-        int top = lua_gettop(L);
-
-        (void)CheckGoInstance(L); // left to check that it's not called from incorrect context.
-
-        dmMessage::URL receiver;
-        dmMessage::URL sender;
-        dmScript::ResolveURL(L, 1, &receiver, &sender);
-
-        if (!lua_isnoneornil(L, 2))
+        dmRig::HAnimationLayer layer = CheckLayerOption(L, 2);
+        ModelWorld* world;
+        ModelComponent* component;
+        if (layer)
         {
-            luaL_checktype(L, 2, LUA_TTABLE);
-            lua_getfield(L, 2, "layer");
-            if (!lua_isnil(L, -1))
+            CheckModel(L, 1, &world, &component);
+        }
+        else
+        {
+            // Cancel local playback before a subsequent play or join can replace it.
+            dmGameObject::HCollection collection = dmGameObject::GetCollection(CheckGoInstance(L));
+            dmMessage::URL receiver;
+            dmMessage::URL sender;
+            dmScript::ResolveURL(L, 1, &receiver, &sender);
+            if (receiver.m_Socket != sender.m_Socket ||
+                dmGameObject::GetComponentFromURL(collection, receiver, MODEL_EXT, (dmGameObject::HComponent*)&component, (dmGameObject::HComponentWorld*)&world, 0) != dmGameObject::COMPONENT_LOOKUP_OK)
             {
-                dmRig::HAnimationLayer layer = CheckAnimationLayer(L, -1);
-                ModelWorld* world;
-                ModelComponent* component;
-                dmScript::GetComponentFromLua(L, 1, MODEL_EXT, (dmGameObject::HComponentWorld*)&world, (dmGameObject::HComponent*)&component, 0);
-                CompModelCancelAnimation(component, layer);
-                lua_pop(L, 1);
-                assert(top == lua_gettop(L));
+                dmModelDDF::ModelCancelAnimation msg;
+                dmMessage::Post(&sender, &receiver, dmModelDDF::ModelCancelAnimation::m_DDFDescriptor->m_NameHash, 0, (uintptr_t)dmModelDDF::ModelCancelAnimation::m_DDFDescriptor, &msg, sizeof(msg), 0);
                 return 0;
             }
-            lua_pop(L, 1);
         }
 
-        dmModelDDF::ModelCancelAnimation msg;
-
-        dmMessage::Post(&sender, &receiver, dmModelDDF::ModelCancelAnimation::m_DDFDescriptor->m_NameHash, 0, (uintptr_t)dmModelDDF::ModelCancelAnimation::m_DDFDescriptor, &msg, sizeof(msg), 0);
-        assert(top == lua_gettop(L));
+        CompModelCancelAnimation(world, component, layer);
         return 0;
     }
 
@@ -1112,6 +1477,15 @@ namespace dmGameSystem
         { "animation_layer", LuaModelComp_AnimationLayer },
         { "destroy_animation_layer", LuaModelComp_DestroyAnimationLayer },
         { "play_anim", LuaModelComp_PlayAnim },
+        { "set_channel", LuaModelComp_SetChannel },
+        { "get_channel", LuaModelComp_GetChannel },
+        { "play_channel_anim", LuaModelComp_PlayChannelAnim },
+        { "cancel_channel_anim", LuaModelComp_CancelChannelAnim },
+        { "get_channel_anim", LuaModelComp_GetChannelAnim },
+        { "get_channel_cursor", LuaModelComp_GetChannelCursor },
+        { "set_channel_cursor", LuaModelComp_SetChannelCursor },
+        { "get_channel_playback_rate", LuaModelComp_GetChannelPlaybackRate },
+        { "set_channel_playback_rate", LuaModelComp_SetChannelPlaybackRate },
         { "cancel",  LuaModelComp_Cancel },
         { "get_go",  LuaModelComp_GetGO },
         { "reset_constant",  LuaModelComp_ResetConstant },

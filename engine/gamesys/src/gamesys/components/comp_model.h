@@ -64,7 +64,16 @@ namespace dmGameSystem
     // Script-owned callback contexts are released on completion, replacement, cancellation and destruction.
     dmRig::Result CompModelPlayAnimation(HModelWorld world, HModelComponent component, dmhash_t anim_id, dmRig::RigPlayback playback, float blend_duration, float offset, float playback_rate, FModelAnimationCallback callback, void* callback_ctx, dmRig::HAnimationLayer layer, FModelAnimationCallbackDestroy destroy_callback, dmRig::AnimationLayerError* error);
 
-    void CompModelCancelAnimation(HModelComponent component, dmRig::HAnimationLayer layer);
+    void CompModelCancelAnimation(HModelWorld world, HModelComponent component, dmRig::HAnimationLayer layer);
+
+    // Names are local to the model world. Channel rigs are borrowed until the last follower leaves.
+    struct ModelAnimationChannel;
+    ModelAnimationChannel* CompModelFindChannel(HModelWorld world, dmhash_t name);
+    dmRig::HRigInstance    CompModelGetChannelRig(ModelAnimationChannel* channel);
+    bool                   CompModelGetChannel(HModelComponent component, dmhash_t* name);
+    bool                   CompModelSetChannel(HModelWorld world, HModelComponent component, ModelAnimationChannel* channel);
+    dmRig::Result          CompModelPlayChannelAnimation(HModelWorld world, dmhash_t name, HModelComponent source, dmhash_t anim_id, dmRig::RigPlayback playback, float blend_duration, float offset, float playback_rate, FModelAnimationCallback callback, void* callback_ctx, dmRig::HAnimationLayer layer, FModelAnimationCallbackDestroy destroy_callback, dmRig::AnimationLayerError* error);
+    void                   CompModelCancelChannelAnimation(ModelAnimationChannel* channel, dmRig::HAnimationLayer layer);
 
     ModelResource*          CompModelGetModelResource(ModelComponent* component);
     dmGameObject::HInstance CompModelGetNodeInstance(ModelComponent* component, uint32_t bone_index);

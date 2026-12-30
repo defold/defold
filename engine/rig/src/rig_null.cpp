@@ -16,6 +16,19 @@
 
 namespace dmRig
 {
+    HRigInstance NewPoseSource(HRigContext context, HRigInstance model, const dmArray<RigBone>* bind_pose)
+    {
+        return 0;
+    }
+
+    void DeletePoseSource(HRigContext context, HRigInstance source)
+    {
+    }
+
+    void SetPoseSource(HRigInstance instance, HRigInstance source)
+    {
+    }
+
     dmhash_t GetAnimationLayerName(HAnimationLayer layer)
     {
         return 0;

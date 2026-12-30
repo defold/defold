@@ -152,6 +152,13 @@ namespace dmRig
         dmArray<PendingRigEvent>       m_PendingEvents;
         uint64_t                      m_PlayGeneration;
         uint32_t                      m_Index;
+
+        // A source owns playback. Followers keep their own mesh and optional overlays.
+        HRigInstance                     m_PoseSource;
+        uint32_t                         m_EnabledFollowers;
+        // Local transforms retained only for an outgoing channel crossfade.
+        dmArray<dmTransform::Transform>  m_BlendFromPose;
+
         /// Rig input data
         const dmArray<RigBone>*         m_BindPose;
         const dmHashTable64<uint32_t>*  m_BoneIndices;   // Map of bone name hash -> bone index
@@ -192,7 +199,11 @@ namespace dmRig
         uint8_t                       m_RequiresUpdate : 1;
         /// Recompose held poses after removing a layer, even when no animation is playing
         uint8_t                       m_LayerPoseDirty : 1;
-        uint8_t : 3;
+        uint8_t                       m_IsPoseSource : 1;
+        uint8_t                       m_PendingDelete : 1;
+        uint8_t                       m_HoldPose : 1;
+        // A callback can change membership after this frame's pose has been published.
+        uint8_t                       m_SourceEvaluated : 1;
     };
 
     /*

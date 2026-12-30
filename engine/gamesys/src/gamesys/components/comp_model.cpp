@@ -32,6 +32,7 @@
 #include <rig/rig.h>
 #include <render/render.h>
 #include <gameobject/gameobject_ddf.h>
+#include <gameobject/gameobject_props.h>
 
 #include "../gamesys.h"
 #include "../gamesys_private.h"
@@ -149,7 +150,20 @@ namespace dmGameSystem
         /// Script morph weights - applied in ApplyMorphWeights.
         dmArray<float>                       m_BlendWeightsOverride;
         dmArray<ModelAnimationCallbacks>     m_AnimationCallbacks;
+        ModelAnimationChannel*               m_Channel;
+        uint16_t                             m_ComponentIndex;
         TextureResource*                     m_Textures[dmRender::RenderObject::MAX_TEXTURE_COUNT];
+    };
+
+    struct ModelAnimationChannel
+    {
+        dmhash_t                         m_Name;
+        uint32_t                         m_Followers;
+        dmRig::HRigInstance              m_RigInstance;
+        SkeletonResource*                m_Skeleton;
+        AnimationSetResource*            m_AnimationSet;
+        dmArray<dmRig::RigBone>          m_BindPose;
+        dmArray<ModelAnimationCallbacks> m_AnimationCallbacks;
     };
 
     struct ModelSkinnedAnimationData
@@ -188,6 +202,9 @@ namespace dmGameSystem
         dmRig::HRigContext               m_RigContext;
         ModelSkinnedAnimationData        m_SkinnedAnimationData;
 
+        dmResource::HFactory                  m_Factory;
+        dmHashTable64<ModelAnimationChannel*> m_Channels;
+
         uint32_t                         m_MaxElementsVertices;
         uint32_t                         m_MaxBatchIndex;
         uint32_t                         m_VertexBufferIndex;
@@ -221,6 +238,7 @@ namespace dmGameSystem
         ModelContext* context = (ModelContext*)params.m_Context;
         dmRender::HRenderContext render_context = context->m_RenderContext;
         ModelWorld* world = new ModelWorld();
+        world->m_Factory = context->m_Factory;
         world->m_RenderContext = render_context;
         world->m_RenderDispatch = 0;
         uint32_t comp_count = dmMath::Min(params.m_MaxComponentInstances, context->m_MaxModelCount);
@@ -383,29 +401,30 @@ namespace dmGameSystem
         return dmGameObject::CREATE_RESULT_OK;
     }
 
-    static void ClearAnimationCallbacks(ModelComponent* component)
+    static void ClearAnimationCallbacks(dmArray<ModelAnimationCallbacks>& callbacks)
     {
-        for (uint32_t i = 0; i < component->m_AnimationCallbacks.Size(); ++i)
+        for (uint32_t i = 0; i < callbacks.Size(); ++i)
         {
-            ModelAnimationCallbacks& callback = component->m_AnimationCallbacks[i];
+            ModelAnimationCallbacks& callback = callbacks[i];
             if (callback.m_DestroyCallback)
             {
                 callback.m_DestroyCallback(callback.m_Context);
             }
         }
-        component->m_AnimationCallbacks.SetSize(0);
+
+        callbacks.SetSize(0);
     }
 
     static void CompModelEventCallback(dmRig::RigEventType event_type, void* event_data, void* user_data1, void* user_data2)
     {
-        ModelComponent* component = (ModelComponent*)user_data1;
+        dmArray<ModelAnimationCallbacks>& callbacks = *(dmArray<ModelAnimationCallbacks>*)user_data1;
         dmRig::HAnimationLayer layer = event_type == dmRig::RIG_EVENT_TYPE_COMPLETED ?
                                        ((dmRig::RigCompletedEventData*)event_data)->m_Layer :
                                        ((dmRig::RigKeyframeEventData*)event_data)->m_Layer;
 
-        for (uint32_t i = 0; i < component->m_AnimationCallbacks.Size(); ++i)
+        for (uint32_t i = 0; i < callbacks.Size(); ++i)
         {
-            ModelAnimationCallbacks callback = component->m_AnimationCallbacks[i];
+            ModelAnimationCallbacks callback = callbacks[i];
             if (callback.m_Layer != layer)
             {
                 continue;
@@ -413,7 +432,7 @@ namespace dmGameSystem
             // Detach before invoking Lua: it may start another animation on this layer.
             if (event_type == dmRig::RIG_EVENT_TYPE_COMPLETED)
             {
-                component->m_AnimationCallbacks.EraseSwap(i);
+                callbacks.EraseSwap(i);
             }
             if (callback.m_Callback)
             {
@@ -1350,7 +1369,7 @@ namespace dmGameSystem
             create_params.m_PoseCBUserData2 = 0;
         }
         create_params.m_EventCallback = CompModelEventCallback;
-        create_params.m_EventCBUserData1 = component;
+        create_params.m_EventCBUserData1 = &component->m_AnimationCallbacks;
         create_params.m_EventCBUserData2 = 0;
 
         create_params.m_BindPose = &rig_resource->m_BindPose;
@@ -1398,6 +1417,7 @@ namespace dmGameSystem
         memset(component, 0, sizeof(ModelComponent));
         world->m_Components.Set(index, component);
         component->m_Instance = params.m_Instance;
+        component->m_ComponentIndex = params.m_ComponentIndex;
         component->m_Transform = dmTransform::Transform(Vector3(params.m_Position), params.m_Rotation, 1.0f);
         component->m_TransformIsIdentity = IsIdentityTransform(component->m_Transform);
         ModelResource* resource = (ModelResource*)params.m_Resource;
@@ -1455,7 +1475,8 @@ namespace dmGameSystem
     static void DestroyComponent(ModelWorld* world, uint32_t index)
     {
         ModelComponent* component = world->m_Components.Get(index);
-        ClearAnimationCallbacks(component);
+        CompModelSetChannel(world, component, 0);
+        ClearAnimationCallbacks(component->m_AnimationCallbacks);
 
         TrimGOBones(component, 0);
 
@@ -2883,23 +2904,19 @@ namespace dmGameSystem
         component->m_ReHash = 1;
     }
 
-    dmRig::Result CompModelPlayAnimation(HModelWorld world, HModelComponent component, dmhash_t anim_id, dmRig::RigPlayback playback, float blend_duration, float offset, float playback_rate, FModelAnimationCallback callback, void* callback_ctx, dmRig::HAnimationLayer layer, FModelAnimationCallbackDestroy destroy_callback, dmRig::AnimationLayerError* error)
+    static void SetAnimationCallback(dmArray<ModelAnimationCallbacks>& callbacks, dmRig::HAnimationLayer layer, FModelAnimationCallback callback, void* callback_ctx, FModelAnimationCallbackDestroy destroy_callback)
     {
-        dmRig::Result result = dmRig::PlayAnimation(component->m_RigInstance, layer, anim_id, playback, blend_duration, offset, playback_rate, error);
-        if (result != dmRig::RESULT_OK)
+        for (uint32_t i = 0; i < callbacks.Size(); ++i)
         {
-            return result;
-        }
-        for (uint32_t i = 0; i < component->m_AnimationCallbacks.Size(); ++i)
-        {
-            ModelAnimationCallbacks& previous = component->m_AnimationCallbacks[i];
+            ModelAnimationCallbacks& previous = callbacks[i];
             if (previous.m_Layer == layer)
             {
                 if (previous.m_DestroyCallback)
                 {
                     previous.m_DestroyCallback(previous.m_Context);
                 }
-                component->m_AnimationCallbacks.EraseSwap(i);
+
+                callbacks.EraseSwap(i);
                 break;
             }
         }
@@ -2911,31 +2928,217 @@ namespace dmGameSystem
             entry.m_DestroyCallback = destroy_callback;
             entry.m_Context = callback_ctx;
 
-            if (component->m_AnimationCallbacks.Full())
+            if (callbacks.Full())
             {
-                component->m_AnimationCallbacks.OffsetCapacity(dmMath::Max(1u, component->m_AnimationCallbacks.Capacity()));
+                callbacks.OffsetCapacity(dmMath::Max(1u, callbacks.Capacity()));
             }
-            component->m_AnimationCallbacks.Push(entry);
+
+            callbacks.Push(entry);
+        }
+    }
+
+    ModelAnimationChannel* CompModelFindChannel(HModelWorld world, dmhash_t name)
+    {
+        ModelAnimationChannel** channel = world->m_Channels.Get(name);
+        return channel ? *channel : 0;
+    }
+
+    dmRig::HRigInstance CompModelGetChannelRig(ModelAnimationChannel* channel)
+    {
+        return channel->m_RigInstance;
+    }
+
+    bool CompModelGetChannel(HModelComponent component, dmhash_t* name)
+    {
+        if (!component->m_Channel)
+        {
+            return false;
+        }
+
+        *name = component->m_Channel->m_Name;
+        return true;
+    }
+
+    static void DestroyChannel(HModelWorld world, ModelAnimationChannel* channel)
+    {
+        ClearAnimationCallbacks(channel->m_AnimationCallbacks);
+        dmRig::DeletePoseSource(world->m_RigContext, channel->m_RigInstance);
+        dmResource::Release(world->m_Factory, channel->m_Skeleton);
+        dmResource::Release(world->m_Factory, channel->m_AnimationSet);
+        delete channel;
+    }
+
+    static bool IsCompatible(ModelAnimationChannel* channel, RigSceneResource* scene)
+    {
+        if (channel->m_Skeleton == scene->m_SkeletonRes)
+        {
+            return true;
+        }
+
+        if (!scene->m_SkeletonRes || channel->m_BindPose.Size() != scene->m_BindPose.Size())
+        {
+            return false;
+        }
+
+        const dmRigDDF::Skeleton* a = channel->m_Skeleton->m_Skeleton;
+        const dmRigDDF::Skeleton* b = scene->m_SkeletonRes->m_Skeleton;
+        for (uint32_t i = 0; i < channel->m_BindPose.Size(); ++i)
+        {
+            if (a->m_Bones[i].m_Id != b->m_Bones[i].m_Id || a->m_Bones[i].m_Parent != b->m_Bones[i].m_Parent ||
+                memcmp(&channel->m_BindPose[i].m_ModelToLocal, &scene->m_BindPose[i].m_ModelToLocal, sizeof(Matrix4)) != 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    bool CompModelSetChannel(HModelWorld world, HModelComponent component, ModelAnimationChannel* channel)
+    {
+        ModelAnimationChannel* previous = component->m_Channel;
+        if (channel == previous)
+        {
+            return true;
+        }
+
+        if (channel)
+        {
+            if (!IsCompatible(channel, component->m_Resource->m_RigScene))
+            {
+                return false;
+            }
+
+            if (!previous)
+            {
+                // Cancel delayed tracks too, before the base properties become inaccessible.
+                dmhash_t id;
+                dmGameObject::GetComponentId(component->m_Instance, component->m_ComponentIndex, &id);
+                dmGameObject::HCollection collection = dmGameObject::GetCollection(component->m_Instance);
+                dmGameObject::CancelAnimations(collection, component->m_Instance, id, PROP_CURSOR);
+                dmGameObject::CancelAnimations(collection, component->m_Instance, id, PROP_PLAYBACK_RATE);
+                SetAnimationCallback(component->m_AnimationCallbacks, 0, 0, 0, 0);
+            }
+
+            ++channel->m_Followers;
+        }
+
+        dmRig::SetPoseSource(component->m_RigInstance, channel ? channel->m_RigInstance : 0);
+        component->m_Channel = channel;
+        if (previous && --previous->m_Followers == 0)
+        {
+            world->m_Channels.Erase(previous->m_Name);
+            DestroyChannel(world, previous);
+        }
+
+        return true;
+    }
+
+    dmRig::Result CompModelPlayChannelAnimation(HModelWorld world, dmhash_t name, HModelComponent source, dmhash_t anim_id, dmRig::RigPlayback playback, float blend_duration, float offset, float playback_rate, FModelAnimationCallback callback, void* callback_ctx, dmRig::HAnimationLayer layer, FModelAnimationCallbackDestroy destroy_callback, dmRig::AnimationLayerError* error)
+    {
+        ModelAnimationChannel* channel = CompModelFindChannel(world, name);
+        if (!channel)
+        {
+            if (!source || layer)
+            {
+                return dmRig::RESULT_ERROR;
+            }
+
+            RigSceneResource* scene = source->m_Resource->m_RigScene;
+            if (!scene->m_SkeletonRes || !scene->m_AnimationSetRes || scene->m_BindPose.Empty())
+            {
+                return dmRig::RESULT_NO_SKELETON;
+            }
+
+            channel = new ModelAnimationChannel();
+            channel->m_Name = name;
+            channel->m_Skeleton = scene->m_SkeletonRes;
+            channel->m_AnimationSet = scene->m_AnimationSetRes;
+            dmRig::CopyBindPose(*channel->m_Skeleton->m_Skeleton, channel->m_BindPose);
+            channel->m_RigInstance = dmRig::NewPoseSource(world->m_RigContext, source->m_RigInstance, &channel->m_BindPose);
+            if (!channel->m_RigInstance)
+            {
+                delete channel;
+                return dmRig::RESULT_ERROR;
+            }
+
+            dmResource::IncRef(world->m_Factory, channel->m_Skeleton);
+            dmResource::IncRef(world->m_Factory, channel->m_AnimationSet);
+            dmRig::SetEventCallback(channel->m_RigInstance, CompModelEventCallback, &channel->m_AnimationCallbacks, 0);
+        }
+        else if (source)
+        {
+            return dmRig::RESULT_ERROR;
+        }
+
+        dmRig::Result result = dmRig::PlayAnimation(channel->m_RigInstance, layer, anim_id, playback, blend_duration, offset, playback_rate, error);
+        if (result != dmRig::RESULT_OK)
+        {
+            if (source)
+            {
+                DestroyChannel(world, channel);
+            }
+
+            return result;
+        }
+
+        SetAnimationCallback(channel->m_AnimationCallbacks, layer, callback, callback_ctx, destroy_callback);
+        if (source)
+        {
+            // Publish only after a successful play. Failure leaves the previous membership intact.
+            if (world->m_Channels.Full())
+            {
+                uint32_t capacity = dmMath::Max(8u, world->m_Channels.Capacity() * 2);
+                world->m_Channels.SetCapacity(capacity * 2, capacity);
+            }
+
+            world->m_Channels.Put(name, channel);
+            CompModelSetChannel(world, source, channel);
+        }
+
+        return dmRig::RESULT_OK;
+    }
+
+    static void CancelPlayback(dmRig::HRigInstance instance, dmArray<ModelAnimationCallbacks>& callbacks, dmRig::HAnimationLayer layer)
+    {
+        if (layer)
+        {
+            dmRig::CancelAnimation(instance, layer);
+            SetAnimationCallback(callbacks, layer, 0, 0, 0);
+        }
+        else
+        {
+            dmRig::CancelAnimation(instance);
+            ClearAnimationCallbacks(callbacks);
+        }
+    }
+
+    void CompModelCancelChannelAnimation(ModelAnimationChannel* channel, dmRig::HAnimationLayer layer)
+    {
+        CancelPlayback(channel->m_RigInstance, channel->m_AnimationCallbacks, layer);
+    }
+
+    dmRig::Result CompModelPlayAnimation(HModelWorld world, HModelComponent component, dmhash_t anim_id, dmRig::RigPlayback playback, float blend_duration, float offset, float playback_rate, FModelAnimationCallback callback, void* callback_ctx, dmRig::HAnimationLayer layer, FModelAnimationCallbackDestroy destroy_callback, dmRig::AnimationLayerError* error)
+    {
+        dmRig::Result result = dmRig::PlayAnimation(component->m_RigInstance, layer, anim_id, playback, blend_duration, offset, playback_rate, error);
+        if (result == dmRig::RESULT_OK)
+        {
+            if (!layer && component->m_Channel)
+            {
+                CompModelSetChannel(world, component, 0);
+            }
+
+            SetAnimationCallback(component->m_AnimationCallbacks, layer, callback, callback_ctx, destroy_callback);
         }
         return result;
     }
 
-    void CompModelCancelAnimation(HModelComponent component, dmRig::HAnimationLayer layer)
+    void CompModelCancelAnimation(HModelWorld world, HModelComponent component, dmRig::HAnimationLayer layer)
     {
-        dmRig::CancelAnimation(component->m_RigInstance, layer);
-        for (uint32_t i = 0; i < component->m_AnimationCallbacks.Size(); ++i)
+        CancelPlayback(component->m_RigInstance, component->m_AnimationCallbacks, layer);
+        if (!layer && component->m_Channel)
         {
-            ModelAnimationCallbacks callbacks = component->m_AnimationCallbacks[i];
-            if (callbacks.m_Layer != layer)
-            {
-                continue;
-            }
-            component->m_AnimationCallbacks.EraseSwap(i);
-            if (callbacks.m_DestroyCallback)
-            {
-                callbacks.m_DestroyCallback(callbacks.m_Context);
-            }
-            break;
+            CompModelSetChannel(world, component, 0);
         }
     }
 
@@ -2963,8 +3166,7 @@ namespace dmGameSystem
         {
             if (params.m_Message->m_Id == dmModelDDF::ModelCancelAnimation::m_DDFDescriptor->m_NameHash)
             {
-                dmRig::CancelAnimation(component->m_RigInstance);
-                ClearAnimationCallbacks(component);
+                CompModelCancelAnimation(world, component, 0);
             }
             else if (params.m_Message->m_Id == dmGameSystemDDF::ResetConstant::m_DDFDescriptor->m_NameHash)
             {
@@ -2980,7 +3182,8 @@ namespace dmGameSystem
 
     static bool OnResourceReloaded(ModelWorld* world, ModelComponent* component, int index)
     {
-        ClearAnimationCallbacks(component);
+        CompModelSetChannel(world, component, 0);
+        ClearAnimationCallbacks(component->m_AnimationCallbacks);
         // Destroy old rig
         if (component->m_RigInstance != 0)
         {
@@ -3055,13 +3258,13 @@ namespace dmGameSystem
         return property == PROP_ANIMATION || property == PROP_CURSOR || property == PROP_PLAYBACK_RATE;
     }
 
-    static dmGameObject::PropertyResult ResolveAnimationPropertyLayer(dmRig::HRigInstance instance, dmGameObject::HPropertyOptions options, dmRig::HAnimationLayer* layer)
+    static dmGameObject::PropertyResult ResolveAnimationPropertyLayer(ModelComponent* component, dmGameObject::HPropertyOptions options, dmRig::HAnimationLayer* layer)
     {
         *layer = 0;
         uint32_t count = dmGameObject::GetPropertyOptionsCount(options);
-        if (count == 0)
+        if (count == 0 || options->m_IsAnimation)
         {
-            return dmGameObject::PROPERTY_RESULT_OK;
+            return component->m_Channel ? dmGameObject::PROPERTY_RESULT_UNSUPPORTED_OPERATION : dmGameObject::PROPERTY_RESULT_OK;
         }
         if (count != 1)
         {
@@ -3070,7 +3273,7 @@ namespace dmGameSystem
         dmhash_t name;
         if (dmGameObject::GetPropertyOptionsKey(options, 0, &name) == dmGameObject::PROPERTY_RESULT_OK)
         {
-            *layer = dmRig::FindAnimationLayer(instance, name);
+            *layer = dmRig::FindAnimationLayer(component->m_RigInstance, name);
         }
         return *layer ? dmGameObject::PROPERTY_RESULT_OK : dmGameObject::PROPERTY_RESULT_INVALID_KEY;
     }
@@ -3082,7 +3285,7 @@ namespace dmGameSystem
         dmRig::HAnimationLayer layer = 0;
         if (IsAnimationProperty(params.m_PropertyId))
         {
-            dmGameObject::PropertyResult result = ResolveAnimationPropertyLayer(component->m_RigInstance, params.m_Options, &layer);
+            dmGameObject::PropertyResult result = ResolveAnimationPropertyLayer(component, params.m_Options, &layer);
             if (result != dmGameObject::PROPERTY_RESULT_OK)
             {
                 return result;
@@ -3156,7 +3359,7 @@ namespace dmGameSystem
         dmRig::HAnimationLayer layer = 0;
         if (IsAnimationProperty(params.m_PropertyId))
         {
-            dmGameObject::PropertyResult result = ResolveAnimationPropertyLayer(component->m_RigInstance, params.m_Options, &layer);
+            dmGameObject::PropertyResult result = ResolveAnimationPropertyLayer(component, params.m_Options, &layer);
             if (result != dmGameObject::PROPERTY_RESULT_OK)
             {
                 return result;
@@ -3280,6 +3483,12 @@ namespace dmGameSystem
         for (uint32_t i = 0; i < n; ++i)
         {
             ModelComponent* component = components[i];
+            // A source may already be gone, leaving only followers with different animation sets.
+            if (component->m_Channel && (component->m_Channel->m_AnimationSet == resource || component->m_Channel->m_Skeleton == resource))
+            {
+                CompModelSetChannel(world, component, 0);
+            }
+
             if (component->m_Resource)
             {
                 bool material_changed = component->m_Material == resource;

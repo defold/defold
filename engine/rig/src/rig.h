@@ -65,6 +65,13 @@ namespace dmRig
     // Remove one layer without stopping base playback or other layers.
     Result          CancelAnimation(HRigInstance instance, HAnimationLayer layer);
 
+    // A mesh-free player evaluated before its followers. The caller retains the
+    // skeleton, animation set and bind pose until all followers have detached.
+    HRigInstance NewPoseSource(HRigContext context, HRigInstance model, const dmArray<RigBone>* bind_pose);
+    void         DeletePoseSource(HRigContext context, HRigInstance source);
+    // A null source detaches, keeping the last shared pose under any private layers.
+    void         SetPoseSource(HRigInstance instance, HRigInstance source);
+
     /**
      * Gets the pose matrix cache data pointer and number of matrices in the cache
      * @param context The rig context

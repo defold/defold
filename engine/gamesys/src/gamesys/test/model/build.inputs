@@ -22,6 +22,8 @@
 /model/pbr_properties.go
 /model/script_model.go
 /model/script_model_anim.go
+/model/script_model_animation_channels.go
+/model/script_model_animation_follower.go
 /model/script_model_animation_layers.go
 /model/script_model_anim_message.go
 /model/script_model_anim_missing.go

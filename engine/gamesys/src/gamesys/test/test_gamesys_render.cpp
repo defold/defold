@@ -2723,6 +2723,92 @@ TEST_F(ModelTest, AnimationLayersReload)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+// Verify channel membership, layers, callback ownership and safe removal during dispatch.
+TEST_F(ModelTest, AnimationChannels)
+{
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/model/script_model_animation_channels.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+    ASSERT_TRUE(UpdateAndWaitUntilDone(m_Scriptlibcontext, m_Collection, &m_UpdateContext, false, "animation_channels_done", 5));
+    dmGameObject::Delete(m_Collection, go, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// The remaining follower has no clips of its own. Deleting the source must drop its callback but retain its clips.
+TEST_F(ModelTest, AnimationChannelSourceLifetime)
+{
+    dmGameObject::HInstance source = Spawn(m_Factory, m_Collection, "/model/script_model_animation_channels.goc", dmHashString64("/source"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, source);
+    dmGameObject::HInstance follower = Spawn(m_Factory, m_Collection, "/model/script_model_animation_follower.goc", dmHashString64("/follower"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, follower);
+    dmGameObject::Delete(m_Collection, source, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(UpdateAndWaitUntilDone(m_Scriptlibcontext, m_Collection, &m_UpdateContext, false, "animation_channels_done", 5));
+    dmGameObject::Delete(m_Collection, follower, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// A local cancel must not undo an immediate join. Retained shared layers must remain addressable by name.
+TEST_F(ModelTest, AnimationChannelTransitions)
+{
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/model/script_model_animation_channels.goc", dmHashString64("/transitions"));
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+    ASSERT_TRUE(UpdateAndWaitUntilDone(m_Scriptlibcontext, m_Collection, &m_UpdateContext, false, "animation_channels_done", 5));
+    dmGameObject::Delete(m_Collection, go, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// A disabled rig must stay paused after reload, and a new channel must use the replacement skeleton and bind pose.
+TEST_F(ModelTest, AnimationChannelReload)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance owner = Spawn(m_Factory, m_Collection, "/model/benchmark_animated.goc", dmHashString64("/fox"));
+    ASSERT_NE((dmGameObject::HInstance)0, owner);
+    dmGameObject::HComponent component;
+    dmGameObject::HComponentWorld world;
+    uint32_t type;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(owner, dmHashString64("model"), &type, &component, &world));
+    dmGameSystem::HModelComponent model = (dmGameSystem::HModelComponent)component;
+    dmGameSystem::HModelWorld models = (dmGameSystem::HModelWorld)world;
+    dmMessage::URL receiver;
+    receiver.m_Socket = dmGameObject::GetMessageSocket(m_Collection);
+    receiver.m_Path = dmGameObject::GetIdentifier(owner);
+    receiver.m_Fragment = dmHashString64("model");
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmGameObjectDDF::Disable::m_DDFDescriptor->m_NameHash, 0, (uintptr_t)dmGameObjectDDF::Disable::m_DDFDescriptor, 0, 0, 0));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/model/fox.modelc", 0));
+
+    dmhash_t group = dmHashString64("crowd");
+    dmhash_t walk = dmHashString64("Walk");
+    ASSERT_EQ(dmRig::RESULT_OK, dmGameSystem::CompModelPlayChannelAnimation(models, group, model, walk, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1, 0, 0, 0, 0, 0));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    dmGameSystem::ModelAnimationChannel* channel = dmGameSystem::CompModelFindChannel(models, group);
+    ASSERT_NE((dmGameSystem::ModelAnimationChannel*)0, channel);
+    ASSERT_EQ(0.0f, dmRig::GetCursor(dmGameSystem::CompModelGetChannelRig(channel), true));
+
+    dmGameSystem::RigSceneResource* scene = dmGameSystem::CompModelGetModelResource(model)->m_RigScene;
+    ReplaceFoxSkeleton(m_Factory, scene);
+    ASSERT_EQ((dmGameSystem::ModelAnimationChannel*)0, dmGameSystem::CompModelFindChannel(models, group));
+    ASSERT_EQ(7.0f, scene->m_BindPose[0].m_ModelToLocal.getTranslation().getX());
+    ASSERT_EQ(dmRig::RESULT_OK, dmGameSystem::CompModelPlayChannelAnimation(models, group, model, walk, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1, 0, 0, 0, 0, 0));
+    channel = dmGameSystem::CompModelFindChannel(models, group);
+    ASSERT_NE((dmGameSystem::ModelAnimationChannel*)0, channel);
+    dmRig::HRigInstance rig = dmGameSystem::CompModelGetChannelRig(channel);
+    ASSERT_EQ(123.0f, (*dmRig::GetPose(rig))[0].m_Length);
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmGameObjectDDF::Enable::m_DDFDescriptor->m_NameHash, 0, (uintptr_t)dmGameObjectDDF::Enable::m_DDFDescriptor, 0, 0, 0));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_GT(dmRig::GetCursor(rig, true), 0.0f);
+    ASSERT_TRUE(dmGameObject::IsBone(dmGameSystem::CompModelGetNodeInstance(model, 0)));
+    dmGameObject::Delete(m_Collection, owner, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 TEST_F(ModelTest, PlayAnimMessage)
 {
     dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/model/script_model_anim_message.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
