@@ -54,7 +54,7 @@
 #include "../engine.h"
 #include "../engine_private.h"
 
-#if defined(DM_PLATFORM_IOS) || defined(__EMSCRIPTEN__)
+#if defined(DM_PLATFORM_IOS) || defined(DM_PLATFORM_ANDROID) || defined(__EMSCRIPTEN__)
 #include <stdlib.h>
 #endif
 
@@ -5003,6 +5003,9 @@ int main(int argc, char **argv)
 {
 #if defined(_WIN32)
     dmLog::CloseConsoleWindow();
+#elif defined(DM_PLATFORM_ANDROID)
+    // adb shell does not forward the test environment set by CMake.
+    setenv("DM_SERVICE_PORT", "dynamic", 1);
 #endif
 #if !defined(__EMSCRIPTEN__)
     // Extensions are prepended. Observe the delete event after EngineStateService has handled it.
