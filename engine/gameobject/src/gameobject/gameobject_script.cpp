@@ -164,6 +164,9 @@ namespace dmGameObject
      * The value is measured in wheel steps and can be fractional or exceed one
      * step in either direction. Scrolling alone never sets `pressed`, `released`
      * or `repeated`. Use `MOUSE_WHEEL_UP` and `MOUSE_WHEEL_DOWN` for button events.
+     * While a key, mouse button or wheel trigger with the same action name is
+     * active, `action.value` stays at 1 and the button flags follow that trigger.
+     * Bind `MOUSE_SCROLL` to a separate action to receive every scroll delta.
      *
      * Pointer movement and accelerometer samples are delivered in separate callbacks,
      * both with `action_id == nil`. Pointer movement reports `hash("mouse")` or

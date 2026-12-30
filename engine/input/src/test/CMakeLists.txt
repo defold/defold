@@ -112,3 +112,10 @@ endfunction()
 
 input_configure_test(test_input)
 input_configure_test(test_input_api)
+
+if(TARGET_PLATFORM_OS STREQUAL "web")
+  # Exercise the browser's persistent wheel position through native HID and input.
+  defold_add_executable(test_input_web "${CMAKE_CURRENT_LIST_DIR}/test_input_web.cpp")
+  defold_target_link_libraries(test_input_web "${TARGET_PLATFORM}" input hid platform dlib profile_null testmain)
+  defold_register_test_target(test_input_web ON "${INPUT_TEST_RUNTIME_DIR}")
+endif()

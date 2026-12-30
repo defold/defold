@@ -188,6 +188,12 @@ namespace dmHID
         context->m_Gamepads[gamepad_index].m_Driver = DRIVER_HANDLE_FREE;
     }
 
+    static double ReadMouseScroll(HContext context)
+    {
+        double scroll = dmPlatform::GetMouseScroll(context->m_Window);
+        return context->m_FlipScrollDirection ? -scroll : scroll;
+    }
+
     bool Init(HContext context)
     {
         DM_MEMORY_SCOPE("Input/HID");
@@ -209,6 +215,12 @@ namespace dmHID
             assert(context->m_NativeContextUserData == 0);
             context->m_Finalizing = 0;
             context->m_NativeContextUserData = new NativeContextUserData();
+
+            // Bindings are created before the first poll. HTML5 retains the scroll position across reboots.
+            if (!context->m_IgnoreMouse)
+            {
+                context->m_Mice[0].m_Scroll = ReadMouseScroll(context);
+            }
 
             InitializeGamepads(context);
 
@@ -293,16 +305,14 @@ namespace dmHID
                 }
                 packet.m_LeftButtonFromTouch = dmPlatform::IsMouseLeftButtonFromTouch(context->m_Window);
                 int32_t wheel = dmPlatform::GetMouseWheel(context->m_Window);
-                double scroll = dmPlatform::GetMouseScroll(context->m_Window);
 
                 if (context->m_FlipScrollDirection)
                 {
                     wheel *= -1;
-                    scroll = -scroll;
                 }
 
                 packet.m_Wheel = wheel;
-                mouse->m_Scroll = scroll;
+                mouse->m_Scroll = ReadMouseScroll(context);
 
                 dmPlatform::GetMousePosition(context->m_Window, &packet.m_PositionX, &packet.m_PositionY);
                 packet.m_PositionFromTouch = dmPlatform::IsMousePositionFromTouch(context->m_Window);

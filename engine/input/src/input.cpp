@@ -1146,11 +1146,13 @@ namespace dmInput
                         if (v != 0.0f)
                         {
                             action->m_Source = source;
-                        }
-                        if (dmMath::Abs(action->m_Value) < dmMath::Abs(v))
-                        {
-                            action->m_Value = v;
-                            action->m_IsScroll = trigger.m_Input == dmInputDDF::MOUSE_SCROLL;
+                            // A shared scroll delta must never mask an active key, button or wheel step.
+                            const bool is_scroll = trigger.m_Input == dmInputDDF::MOUSE_SCROLL;
+                            if (!is_scroll || action->m_Value == 0.0f)
+                            {
+                                action->m_Value = v;
+                                action->m_IsScroll = is_scroll;
+                            }
                         }
                         action->m_X = packet->m_PositionX;
                         action->m_Y = packet->m_PositionY;

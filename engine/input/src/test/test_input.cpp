@@ -1493,6 +1493,90 @@ TEST_F(InputTest, MouseScroll)
     dmInput::DeleteBinding(binding);
 }
 
+// Both wheel directions must keep their button value and transitions regardless of where a shared scroll trigger appears.
+TEST_F(InputTest, MouseScrollSharedWheel)
+{
+    dmInputDDF::MouseTrigger triggers[] = {
+        { dmInputDDF::MOUSE_SCROLL, "scroll_first" },
+        { dmInputDDF::MOUSE_WHEEL_UP, "scroll_first" },
+        { dmInputDDF::MOUSE_WHEEL_DOWN, "scroll_first" },
+        { dmInputDDF::MOUSE_WHEEL_UP, "scroll_last" },
+        { dmInputDDF::MOUSE_WHEEL_DOWN, "scroll_last" },
+        { dmInputDDF::MOUSE_SCROLL, "scroll_last" },
+        { dmInputDDF::MOUSE_SCROLL, "scroll" },
+    };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_MouseTrigger.m_Data = triggers;
+    ddf.m_MouseTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+    dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+    dmInput::SetBinding(binding, &ddf);
+    dmHID::HMouse mouse = dmHID::GetMouse(m_HidContext, 0);
+    const dmhash_t shared[] = { dmHashString64("scroll_first"), dmHashString64("scroll_last") };
+    const int32_t directions[] = { 1, -1 };
+    int32_t wheel = 0;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(directions); ++i)
+    {
+        // A single step, a continued multi-step scroll, then an idle frame.
+        const int32_t deltas[] = { directions[i], 2 * directions[i], 0 };
+        for (uint32_t frame = 0; frame < DM_ARRAY_SIZE(deltas); ++frame)
+        {
+            wheel += deltas[frame];
+            dmHID::SetMouseWheel(mouse, wheel);
+            dmHID::Update(m_HidContext);
+            dmInput::UpdateBinding(binding, 0.5f);
+            ASSERT_EQ((float)deltas[frame], dmInput::GetValue(binding, dmHashString64("scroll")));
+            for (uint32_t j = 0; j < DM_ARRAY_SIZE(shared); ++j)
+            {
+                const dmInput::Action* action = dmInput::GetAction(binding, shared[j]);
+                ASSERT_EQ(frame < 2 ? 1.0f : 0.0f, action->m_Value);
+                ASSERT_EQ(frame == 0, action->m_Pressed);
+                ASSERT_EQ(frame == 1, action->m_Repeated);
+                ASSERT_EQ(frame == 2, action->m_Released);
+            }
+        }
+    }
+    dmInput::DeleteBinding(binding);
+}
+
+// Scrolling while holding a shared button must not release it, restart its repeat timer, or press it again.
+TEST_F(InputTest, MouseScrollSharedButton)
+{
+    dmInputDDF::MouseTrigger triggers[] = {
+        { dmInputDDF::MOUSE_BUTTON_LEFT, "shared" },
+        { dmInputDDF::MOUSE_SCROLL, "shared" },
+    };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_MouseTrigger.m_Data = triggers;
+    ddf.m_MouseTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+    dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+    dmInput::SetBinding(binding, &ddf);
+    dmHID::HMouse mouse = dmHID::GetMouse(m_HidContext, 0);
+    const dmInput::Action* action = dmInput::GetAction(binding, dmHashString64("shared"));
+
+    dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_LEFT, true);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_TRUE(action->m_Pressed);
+
+    dmHID::TestSetMouseScroll(mouse, -2.5);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, 0.5f);
+    ASSERT_FALSE(action->m_Released);
+    ASSERT_TRUE(action->m_Repeated);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_FALSE(action->m_Pressed);
+
+    dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_LEFT, false);
+    dmHID::TestSetMouseScroll(mouse, -2.25);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_TRUE(action->m_Released);
+    ASSERT_EQ(0.25f, action->m_Value);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_FALSE(action->m_Released);
+    dmInput::DeleteBinding(binding);
+}
+
 // A new binding starts at the current position and must retain small deltas after long scrolling sessions.
 TEST_F(InputTest, MouseScrollInitialPosition)
 {
