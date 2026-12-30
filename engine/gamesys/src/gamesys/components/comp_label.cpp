@@ -119,13 +119,19 @@ namespace dmGameSystem
         return &world->m_Components.Get((uint32_t)user_data);
     }
 
-    DM_GAMESYS_PROP_VECTOR3(LABEL_PROP_SCALE, scale, false);
-    DM_GAMESYS_PROP_VECTOR3(LABEL_PROP_SIZE, size, false);
-    DM_GAMESYS_PROP_VECTOR4(LABEL_PROP_COLOR, color, false);
-    DM_GAMESYS_PROP_VECTOR4(LABEL_PROP_OUTLINE, outline, false);
-    DM_GAMESYS_PROP_VECTOR4(LABEL_PROP_SHADOW, shadow, false);
-    static const dmhash_t LABEL_PROP_LEADING = dmHashString64("leading");
-    static const dmhash_t LABEL_PROP_TRACKING = dmHashString64("tracking");
+    static const uint8_t INVALIDATE_LAYOUT = 1;
+
+    static const ComponentPropertyDesc LABEL_PROPERTY_DESCS[] = {
+        DM_COMPONENT_VECTOR3("scale", offsetof(LabelComponent, m_Scale), 0),
+        DM_COMPONENT_VECTOR3("size", offsetof(LabelComponent, m_Size), INVALIDATE_LAYOUT),
+        DM_COMPONENT_VECTOR4("color", offsetof(LabelComponent, m_Color), 0),
+        DM_COMPONENT_VECTOR4("outline", offsetof(LabelComponent, m_Outline), 0),
+        DM_COMPONENT_VECTOR4("shadow", offsetof(LabelComponent, m_Shadow), 0),
+        DM_COMPONENT_NUMBER("leading", offsetof(LabelComponent, m_Leading), INVALIDATE_LAYOUT),
+        DM_COMPONENT_NUMBER("tracking", offsetof(LabelComponent, m_Tracking), INVALIDATE_LAYOUT),
+    };
+    static const ComponentProperties<DM_ARRAY_SIZE(LABEL_PROPERTY_DESCS)> LABEL_PROPERTIES(LABEL_PROPERTY_DESCS);
+
     static const dmhash_t LABEL_PROP_ARC_RADIUS = dmHashString64("arc_radius");
     static const dmhash_t LABEL_PROP_ARC_ANGLE = dmHashString64("arc_angle");
     static const dmhash_t LABEL_PROP_LINE_BREAK = dmHashString64("line_break");
@@ -703,22 +709,6 @@ namespace dmGameSystem
         return dmGameObject::UPDATE_RESULT_OK;
     }
 
-    static bool CompLabelGetConstantCallback(void* user_data, dmhash_t name_hash, dmRender::Constant** out_constant)
-    {
-        LabelComponent* component = (LabelComponent*)user_data;
-        return component->m_RenderConstants && dmGameSystem::GetRenderConstant(component->m_RenderConstants, name_hash, out_constant);
-    }
-
-    static void CompLabelSetConstantCallback(void* user_data, dmhash_t name_hash, int32_t value_index, uint32_t* element_index, const dmGameObject::PropertyVar& var)
-    {
-        LabelComponent* component = (LabelComponent*)user_data;
-        if (!component->m_RenderConstants)
-            component->m_RenderConstants = dmGameSystem::CreateRenderConstants();
-
-        dmGameSystem::SetRenderConstant(component->m_RenderConstants, GetMaterial(component, component->m_Resource), name_hash, value_index, element_index, var);
-        component->m_ReHash = 1;
-    }
-
     dmGameObject::UpdateResult CompLabelOnMessage(const dmGameObject::ComponentOnMessageParams& params)
     {
         LabelWorld* world = (LabelWorld*)params.m_World;
@@ -979,43 +969,14 @@ namespace dmGameSystem
         LabelComponent* component = GetLabelComponent(world, *params.m_UserData);
         dmhash_t get_property = params.m_PropertyId;
 
-        if (IsReferencingProperty(LABEL_PROP_SCALE, get_property))
+        const ComponentProperty* property = LABEL_PROPERTIES.Get(get_property);
+        if (property)
         {
-            return GetProperty(out_value, get_property, component->m_Scale, LABEL_PROP_SCALE);
-        }
-        else if (IsReferencingProperty(LABEL_PROP_SIZE, get_property))
-        {
-            return GetProperty(out_value, get_property, component->m_Size, LABEL_PROP_SIZE);
-        }
-        else if (IsReferencingProperty(LABEL_PROP_COLOR, get_property))
-        {
-            return GetProperty(out_value, get_property, component->m_Color, LABEL_PROP_COLOR);
-        }
-        else if (IsReferencingProperty(LABEL_PROP_OUTLINE, get_property))
-        {
-            return GetProperty(out_value, get_property, component->m_Outline, LABEL_PROP_OUTLINE);
-        }
-        else if (IsReferencingProperty(LABEL_PROP_SHADOW, get_property))
-        {
-            return GetProperty(out_value, get_property, component->m_Shadow, LABEL_PROP_SHADOW);
-        }
-        else if (get_property == PROP_MATERIAL)
-        {
-            return GetResourceProperty(dmGameObject::GetFactory(params.m_Instance), GetMaterialResource(component, component->m_Resource), out_value);
+            return GetComponentProperty(component, property, out_value);
         }
         else if (get_property == PROP_FONT)
         {
             return GetResourceProperty(dmGameObject::GetFactory(params.m_Instance), GetFontResource(component, component->m_Resource), out_value);
-        }
-        else if (get_property == LABEL_PROP_LEADING)
-        {
-            out_value.m_Variant = dmGameObject::PropertyVar(component->m_Leading);
-            return dmGameObject::PROPERTY_RESULT_OK;
-        }
-        else if (get_property == LABEL_PROP_TRACKING)
-        {
-            out_value.m_Variant = dmGameObject::PropertyVar(component->m_Tracking);
-            return dmGameObject::PROPERTY_RESULT_OK;
         }
         else if (get_property == LABEL_PROP_ARC_RADIUS)
         {
@@ -1045,9 +1006,8 @@ namespace dmGameSystem
             out_value.m_Variant = dmGameObject::PropertyVar(component->m_FontSize);
             return dmGameObject::PROPERTY_RESULT_OK;
         }
-        int32_t value_index = 0;
-        GetPropertyOptionsIndex(params.m_Options, 0, &value_index);
-        return GetMaterialConstant(GetMaterial(component, component->m_Resource), get_property, value_index, out_value, false, CompLabelGetConstantCallback, component);
+
+        return GetMaterialProperty(params, GetMaterialResource(component, component->m_Resource), component->m_RenderConstants, out_value);
     }
 
     dmGameObject::PropertyResult CompLabelSetProperty(const dmGameObject::ComponentSetPropertyParams& params)
@@ -1056,34 +1016,16 @@ namespace dmGameSystem
         LabelComponent* component = GetLabelComponent(world, *params.m_UserData);
         dmhash_t set_property = params.m_PropertyId;
 
-        if (IsReferencingProperty(LABEL_PROP_SCALE, set_property))
+        const ComponentProperty* property = LABEL_PROPERTIES.Get(set_property);
+        if (property)
         {
-            return SetProperty(set_property, params.m_Value, component->m_Scale, LABEL_PROP_SCALE);
-        }
-        else if (IsReferencingProperty(LABEL_PROP_SIZE, set_property))
-        {
-            dmGameObject::PropertyResult res = SetProperty(set_property, params.m_Value, component->m_Size, LABEL_PROP_SIZE);
-            if (res == dmGameObject::PROPERTY_RESULT_OK)
+            dmGameObject::PropertyResult result = SetComponentProperty(component, property, params.m_Value);
+            if (result == dmGameObject::PROPERTY_RESULT_OK && (property->m_Flags & INVALIDATE_LAYOUT))
+            {
                 InvalidateTextLayout(component);
-            return res;
-        }
-        else if (IsReferencingProperty(LABEL_PROP_COLOR, set_property))
-        {
-            return SetProperty(set_property, params.m_Value, component->m_Color, LABEL_PROP_COLOR);
-        }
-        else if (IsReferencingProperty(LABEL_PROP_OUTLINE, set_property))
-        {
-            return SetProperty(set_property, params.m_Value, component->m_Outline, LABEL_PROP_OUTLINE);
-        }
-        else if (IsReferencingProperty(LABEL_PROP_SHADOW, set_property))
-        {
-            return SetProperty(set_property, params.m_Value, component->m_Shadow, LABEL_PROP_SHADOW);
-        }
-        else if (set_property == PROP_MATERIAL)
-        {
-            dmGameObject::PropertyResult res = SetResourceProperty(dmGameObject::GetFactory(params.m_Instance), params.m_Value, MATERIAL_EXT_HASH, (void**)&component->m_Material);
-            component->m_ReHash |= res == dmGameObject::PROPERTY_RESULT_OK;
-            return res;
+            }
+
+            return result;
         }
         else if (set_property == PROP_FONT)
         {
@@ -1092,26 +1034,6 @@ namespace dmGameSystem
             if (res == dmGameObject::PROPERTY_RESULT_OK)
                 InvalidateTextLayout(component);
             return res;
-        }
-        else if (set_property == LABEL_PROP_LEADING)
-        {
-            if (params.m_Value.m_Type != dmGameObject::PROPERTY_TYPE_NUMBER)
-            {
-                return dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
-            }
-            component->m_Leading = params.m_Value.m_Number;
-            InvalidateTextLayout(component);
-            return dmGameObject::PROPERTY_RESULT_OK;
-        }
-        else if (set_property == LABEL_PROP_TRACKING)
-        {
-            if (params.m_Value.m_Type != dmGameObject::PROPERTY_TYPE_NUMBER)
-            {
-                return dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
-            }
-            component->m_Tracking = params.m_Value.m_Number;
-            InvalidateTextLayout(component);
-            return dmGameObject::PROPERTY_RESULT_OK;
         }
         else if (set_property == LABEL_PROP_ARC_RADIUS)
         {
@@ -1188,9 +1110,9 @@ namespace dmGameSystem
             return dmGameObject::PROPERTY_RESULT_OK;
         }
 
-        int32_t value_index = 0;
-        GetPropertyOptionsIndex(params.m_Options, 0, &value_index);
-        return SetMaterialConstant(GetMaterial(component, component->m_Resource), set_property, params.m_Value, value_index, CompLabelSetConstantCallback, component);
+        dmGameObject::PropertyResult result = SetMaterialProperty(params, component->m_Resource->m_Material, &component->m_Material, &component->m_RenderConstants);
+        component->m_ReHash |= result == dmGameObject::PROPERTY_RESULT_OK;
+        return result;
     }
 
     static bool CompLabelIterPropertiesGetNext(dmGameObject::SceneNodePropertyIterator* pit)

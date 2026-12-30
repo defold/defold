@@ -24,251 +24,85 @@ namespace dmGameSystem
 
 using namespace dmVMath;
 
-dmGameObject::PropertyResult GetProperty(dmGameObject::PropertyDesc& out_value, dmhash_t get_property, const Vector3& ref_value, const PropVector3& property)
+void RegisterComponentProperties(ComponentPropertyTable& table, const ComponentPropertyDesc* properties, uint32_t count)
 {
-    dmGameObject::PropertyResult result = dmGameObject::PROPERTY_RESULT_OK;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const ComponentPropertyDesc& p = properties[i];
+        table.Put(p.m_Id, { p.m_Elements, p.m_Offset, p.m_Flags, p.m_Count });
+        if (p.m_Count == 1)
+        {
+            continue;
+        }
 
-    // We deliberately do not provide a value pointer, two reasons:
-    // 1. Deleting a gameobject (that included sprite(s)) will rearrange the
-    //    object pool for components (due to EraseSwap in the Free for the object pool);
-    //    this result in the original animation value pointer will still point
-    //    to the original memory location in the component object pool.
-    // 2. If it's a read only variable, we can't do it in order to ensure that it
-    //    is not used in any write optimisation (see animation system).
-    out_value.m_ReadOnly = property.m_ReadOnly;
-    out_value.m_ValuePtr = 0x0;
-    if (get_property == property.m_Vector)
-    {
-        out_value.m_ElementIds[0] = property.m_X;
-        out_value.m_ElementIds[1] = property.m_Y;
-        out_value.m_ElementIds[2] = property.m_Z;
-        out_value.m_Variant = dmGameObject::PropertyVar(ref_value);
-    }
-    else if (get_property == property.m_X)
-    {
-        out_value.m_Variant = dmGameObject::PropertyVar(ref_value.getX());
-    }
-    else if (get_property == property.m_Y)
-    {
-        out_value.m_Variant = dmGameObject::PropertyVar(ref_value.getY());
-    }
-    else if (get_property == property.m_Z)
-    {
-        out_value.m_Variant = dmGameObject::PropertyVar(ref_value.getZ());
-    }
-    else if (get_property == property.m_XY)
-    {
-        out_value.m_ElementIds[0] = property.m_X;
-        out_value.m_ElementIds[1] = property.m_Y;
-        out_value.m_ElementIds[2] = 1.0f;
-        out_value.m_Variant = dmGameObject::PropertyVar(ref_value);
-    }
-    else
-    {
-        result = dmGameObject::PROPERTY_RESULT_NOT_FOUND;
-    }
+        for (uint32_t j = 0; j < p.m_Count; ++j)
+        {
+            uint16_t offset = p.m_Offset + j * sizeof(float);
+            table.Put(p.m_Elements[j], { 0, offset, p.m_Flags, 1 });
+        }
 
-    return result;
+        if (p.m_Count == 3)
+        {
+            table.Put(p.m_Elements[3], { p.m_Elements, p.m_Offset, p.m_Flags, 2 });
+        }
+    }
 }
 
-
-dmGameObject::PropertyResult SetProperty(dmhash_t set_property, const dmGameObject::PropertyVar& in_value, Vector3& set_value, const PropVector3& property)
+dmGameObject::PropertyResult GetComponentProperty(const void* component, const ComponentProperty* property, dmGameObject::PropertyDesc& out)
 {
-    dmGameObject::PropertyResult result = dmGameObject::PROPERTY_RESULT_OK;
-
-    if (property.m_ReadOnly)
+    // Object pools move components. Animations must resolve the property again on each write.
+    const char* field = (const char*)component + property->m_Offset;
+    out.m_ReadOnly = false;
+    out.m_ValuePtr = 0;
+    if (property->m_Count == 1)
     {
-        result = dmGameObject::PROPERTY_RESULT_UNSUPPORTED_OPERATION;
-    }
-
-    if (set_property == property.m_Vector)
-    {
-        if (in_value.m_Type == dmGameObject::PROPERTY_TYPE_VECTOR3)
-        {
-            set_value.setX(in_value.m_V4[0]);
-            set_value.setY(in_value.m_V4[1]);
-            set_value.setZ(in_value.m_V4[2]);
-        }
-        else
-        {
-            result = dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
-        }
-    }
-    else if (set_property == property.m_X)
-    {
-        if (in_value.m_Type == dmGameObject::PROPERTY_TYPE_NUMBER)
-        {
-            set_value.setX(in_value.m_Number);
-        }
-        else
-        {
-            result = dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
-        }
-    }
-    else if (set_property == property.m_Y)
-    {
-        if (in_value.m_Type == dmGameObject::PROPERTY_TYPE_NUMBER)
-        {
-            set_value.setY(in_value.m_Number);
-        }
-        else
-        {
-            result = dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
-        }
-    }
-    else if (set_property == property.m_Z)
-    {
-        if (in_value.m_Type == dmGameObject::PROPERTY_TYPE_NUMBER)
-        {
-            set_value.setZ(in_value.m_Number);
-        }
-        else
-        {
-            result = dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
-        }
-    }
-    else if (set_property == property.m_XY)
-    {
-        if (in_value.m_Type == dmGameObject::PROPERTY_TYPE_NUMBER)
-        {
-            set_value.setX(in_value.m_Number);
-            set_value.setY(in_value.m_Number);
-        }
-        else if (in_value.m_Type == dmGameObject::PROPERTY_TYPE_VECTOR3)
-        {
-            set_value.setX(in_value.m_V4[0]);
-            set_value.setY(in_value.m_V4[1]);
-        }
-        else
-        {
-            result = dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
-        }
+        float value;
+        memcpy(&value, field, sizeof(value));
+        out.m_Variant.m_Type = dmGameObject::PROPERTY_TYPE_NUMBER;
+        out.m_Variant.m_Number = value;
     }
     else
     {
-        result = dmGameObject::PROPERTY_RESULT_NOT_FOUND;
+        bool vector4 = property->m_Count == 4;
+        out.m_Variant.m_Type = vector4 ? dmGameObject::PROPERTY_TYPE_VECTOR4 : dmGameObject::PROPERTY_TYPE_VECTOR3;
+        memcpy(out.m_Variant.m_V4, field, vector4 ? 4 * sizeof(float) : 3 * sizeof(float));
+        memcpy(out.m_ElementIds, property->m_Elements, sizeof(dmhash_t) * property->m_Count);
+        if (property->m_Count == 2)
+        {
+            out.m_ElementIds[2] = 1; // Preserve the existing .xy descriptor.
+        }
     }
 
-    return result;
+    return dmGameObject::PROPERTY_RESULT_OK;
 }
 
-
-dmGameObject::PropertyResult GetProperty(dmGameObject::PropertyDesc& out_value, dmhash_t get_property, const Vector4& ref_value, const PropVector4& property)
+dmGameObject::PropertyResult SetComponentProperty(void* component, const ComponentProperty* property, const dmGameObject::PropertyVar& value)
 {
-    dmGameObject::PropertyResult result = dmGameObject::PROPERTY_RESULT_OK;
-
-    // We deliberately do not provide a value pointer, two reasons:
-    // 1. Deleting a gameobject (that included sprite(s)) will rearrange the
-    //    object pool for components (due to EraseSwap in the Free for the object pool);
-    //    this result in the original animation value pointer will still point
-    //    to the original memory location in the component object pool.
-    // 2. If it's a read only variable, we can't do it in order to ensure that it
-    //    is not used in any write optimisation (see animation system).
-    out_value.m_ReadOnly = property.m_ReadOnly;
-    out_value.m_ValuePtr = 0x0;
-    if (get_property == property.m_Vector)
+    char* field = (char*)component + property->m_Offset;
+    uint32_t count = property->m_Count;
+    if (value.m_Type == dmGameObject::PROPERTY_TYPE_NUMBER && count <= 2)
     {
-        out_value.m_ElementIds[0] = property.m_X;
-        out_value.m_ElementIds[1] = property.m_Y;
-        out_value.m_ElementIds[2] = property.m_Z;
-        out_value.m_ElementIds[3] = property.m_W;
-        out_value.m_Variant = dmGameObject::PropertyVar(ref_value);
+        float number = value.m_Number;
+        memcpy(field, &number, sizeof(number));
+        if (count == 2)
+        {
+            memcpy(field + sizeof(float), &number, sizeof(number));
+        }
     }
-    else if (get_property == property.m_X)
+    else if (value.m_Type == dmGameObject::PROPERTY_TYPE_VECTOR3 && (count == 2 || count == 3))
     {
-        out_value.m_Variant = dmGameObject::PropertyVar(ref_value.getX());
+        memcpy(field, value.m_V4, count * sizeof(float));
     }
-    else if (get_property == property.m_Y)
+    else if (value.m_Type == dmGameObject::PROPERTY_TYPE_VECTOR4 && count == 4)
     {
-        out_value.m_Variant = dmGameObject::PropertyVar(ref_value.getY());
-    }
-    else if (get_property == property.m_Z)
-    {
-        out_value.m_Variant = dmGameObject::PropertyVar(ref_value.getZ());
-    }
-    else if (get_property == property.m_W)
-    {
-        out_value.m_Variant = dmGameObject::PropertyVar(ref_value.getW());
+        memcpy(field, value.m_V4, sizeof(value.m_V4));
     }
     else
     {
-        result = dmGameObject::PROPERTY_RESULT_NOT_FOUND;
+        return dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
     }
 
-    return result;
-}
-
-
-dmGameObject::PropertyResult SetProperty(dmhash_t set_property, const dmGameObject::PropertyVar& in_value, Vector4& set_value, const PropVector4& property)
-{
-    dmGameObject::PropertyResult result = dmGameObject::PROPERTY_RESULT_OK;
-
-    if (property.m_ReadOnly)
-    {
-        result = dmGameObject::PROPERTY_RESULT_UNSUPPORTED_OPERATION;
-    }
-
-    if (set_property == property.m_Vector)
-    {
-        if (in_value.m_Type == dmGameObject::PROPERTY_TYPE_VECTOR4)
-        {
-            set_value = Vector4(in_value.m_V4[0], in_value.m_V4[1], in_value.m_V4[2], in_value.m_V4[3]);
-        }
-        else
-        {
-            result = dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
-        }
-    }
-    else if (set_property == property.m_X)
-    {
-        if (in_value.m_Type == dmGameObject::PROPERTY_TYPE_NUMBER)
-        {
-            set_value.setX(in_value.m_Number);
-        }
-        else
-        {
-            result = dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
-        }
-    }
-    else if (set_property == property.m_Y)
-    {
-        if (in_value.m_Type == dmGameObject::PROPERTY_TYPE_NUMBER)
-        {
-            set_value.setY(in_value.m_Number);
-        }
-        else
-        {
-            result = dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
-        }
-    }
-    else if (set_property == property.m_Z)
-    {
-        if (in_value.m_Type == dmGameObject::PROPERTY_TYPE_NUMBER)
-        {
-            set_value.setZ(in_value.m_Number);
-        }
-        else
-        {
-            result = dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
-        }
-    }
-    else if (set_property == property.m_W)
-    {
-        if (in_value.m_Type == dmGameObject::PROPERTY_TYPE_NUMBER)
-        {
-            set_value.setW(in_value.m_Number);
-        }
-        else
-        {
-            result = dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
-        }
-    }
-    else
-    {
-        result = dmGameObject::PROPERTY_RESULT_NOT_FOUND;
-    }
-
-    return result;
+    return dmGameObject::PROPERTY_RESULT_OK;
 }
 
 dmGameObject::PropertyResult GetResourceProperty(dmResource::HFactory factory, void* resource, dmGameObject::PropertyDesc& out_value)

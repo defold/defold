@@ -198,6 +198,27 @@ TEST_F(RenderConstantsTest, SetGetManyConstants)
 }
 
 
+// Copying over a cached value must update its checksum so restoring the original value dirties the batch.
+TEST_F(RenderConstantsTest, CopyThenRestoreConstant)
+{
+    dmGameSystem::HComponentRenderConstants dst = dmGameSystem::CreateRenderConstants();
+    dmGameSystem::HComponentRenderConstants src = dmGameSystem::CreateRenderConstants();
+    const dmhash_t name = dmHashString64("tint");
+    dmVMath::Vector4 red(1, 0, 0, 1);
+    dmVMath::Vector4 green(0, 1, 0, 1);
+    dmGameSystem::SetRenderConstant(dst, name, &red, 1);
+    dmGameSystem::SetRenderConstant(src, name, &green, 1);
+    dmGameSystem::CopyRenderConstants(dst, src);
+    HashState32 state;
+    dmHashInit32(&state, false);
+    dmGameSystem::HashRenderConstants(dst, &state);
+    ASSERT_FALSE(dmGameSystem::AreRenderConstantsUpdated(dst));
+    dmGameSystem::SetRenderConstant(dst, name, &red, 1);
+    ASSERT_TRUE(dmGameSystem::AreRenderConstantsUpdated(dst));
+    dmGameSystem::DestroyRenderConstants(src);
+    dmGameSystem::DestroyRenderConstants(dst);
+}
+
 TEST_F(RenderConstantsTest, HashRenderConstants)
 {
     dmGameSystem::HComponentRenderConstants constants = dmGameSystem::CreateRenderConstants();

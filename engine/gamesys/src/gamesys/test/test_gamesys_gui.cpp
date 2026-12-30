@@ -3179,6 +3179,67 @@ TEST_F(LabelComponentTest, BlendModes)
     dmResource::Release(m_Factory, resource);
 }
 
+// A vector alias updates only its own axes and keeps the element ids used by animations.
+TEST_F(LabelComponentTest, VectorProperties)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/label/valid_label.goc", dmHashString64("/go"));
+    ASSERT_NE(0, go);
+    const dmhash_t label = dmHashString64("label");
+    const dmhash_t xy = dmHashString64("scale.xy");
+    dmGameObject::PropertyOptions options;
+    dmGameObject::PropertyDesc desc;
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, label, xy, options, dmGameObject::PropertyVar(4.0f)));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::GetProperty(go, label, xy, options, desc));
+    ASSERT_EQ(4.0f, desc.m_Variant.m_V4[0]);
+    ASSERT_EQ(4.0f, desc.m_Variant.m_V4[1]);
+    ASSERT_EQ(dmHashString64("scale.x"), desc.m_ElementIds[0]);
+    ASSERT_EQ(dmHashString64("scale.y"), desc.m_ElementIds[1]);
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(go, label, xy, options, dmGameObject::PropertyVar(Vector3(5, 6, 7))));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH, dmGameObject::SetProperty(go, label, xy, options, dmGameObject::PropertyVar(true)));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::GetProperty(go, label, dmHashString64("scale"), options, desc));
+    ASSERT_EQ(5.0f, desc.m_Variant.m_V4[0]);
+    ASSERT_EQ(6.0f, desc.m_Variant.m_V4[1]);
+    ASSERT_EQ(3.0f, desc.m_Variant.m_V4[2]);
+    ASSERT_EQ(dmHashString64("scale.z"), desc.m_ElementIds[2]);
+    ASSERT_EQ((float*)0, desc.m_ValuePtr);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+#if !defined(DM_PLATFORM_VENDOR)
+// A label keeps its material and shader constants private even when another label shares its resource.
+TEST_F(LabelComponentTest, MaterialPropertyOverrides)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance a = Spawn(m_Factory, m_Collection, "/label/valid_label.goc", dmHashString64("/a"));
+    dmGameObject::HInstance b = Spawn(m_Factory, m_Collection, "/label/valid_label.goc", dmHashString64("/b"));
+    ASSERT_NE(0, a);
+    ASSERT_NE(0, b);
+    const dmhash_t label = dmHashString64("label");
+    const dmhash_t material = dmHashString64("material");
+    const dmhash_t original = GetHashProperty(b, label, material);
+    const char* path = "/label/font_material_valid.materialc";
+    dmGameSystem::MaterialResource* replacement = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&replacement));
+    const dmhash_t override_id = dmHashString64(path);
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(a, label, material, override_id));
+    dmResource::Release(m_Factory, replacement);
+    ASSERT_EQ(override_id, GetHashProperty(a, label, material));
+    ASSERT_EQ(original, GetHashProperty(b, label, material));
+
+    const dmhash_t constant = dmHashString64("user_var1.z");
+    dmGameObject::PropertyOptions options;
+    dmGameObject::PropertyDesc desc;
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(a, label, constant, options, dmGameObject::PropertyVar(0.75f)));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH, dmGameObject::SetProperty(a, label, constant, options, dmGameObject::PropertyVar(true)));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::GetProperty(a, label, constant, options, desc));
+    ASSERT_EQ(0.75, desc.m_Variant.m_Number);
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::GetProperty(b, label, constant, options, desc));
+    ASSERT_EQ(0.0, desc.m_Variant.m_Number);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+#endif
+
 TEST_F(LabelComponentTest, LabelTextProperty)
 {
     const dmhash_t go_id = dmHashString64("/go");
