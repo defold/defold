@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include <dmsdk/dlib/configfile.h>
+#include <dmsdk/engine/engine_event.hpp>
 #include <dmsdk/gameobject/script.h>
 
 #include <ddf/ddf.h>
@@ -169,7 +170,20 @@ namespace dmGameSystem
             return;
         }
 
-        if (dmMessage::RESULT_OK != dmMessage::Post(0, &request->m_Sender, dmHttpDDF::HttpResponse::m_DDFHash, 0, request->m_Callback, (uintptr_t)dmHttpDDF::HttpResponse::m_DDFDescriptor, &resp, sizeof(resp), MessageDestroyCallback))
+        // Shutdown can start while we copy the response. Serialize only the final post with it.
+        dmMessage::Result result;
+        {
+            DM_MUTEX_SCOPED_LOCK(dmHttpService::GetRequestMutex(g_Service));
+            if (dmHttpService::IsStopping(g_Service))
+            {
+                FreeHttpResponse(&resp);
+                return;
+            }
+
+            result = dmMessage::Post(0, &request->m_Sender, dmHttpDDF::HttpResponse::m_DDFHash, 0, request->m_Callback, (uintptr_t)dmHttpDDF::HttpResponse::m_DDFDescriptor, &resp, sizeof(resp), MessageDestroyCallback);
+        }
+
+        if (result != dmMessage::RESULT_OK)
         {
             FreeHttpResponse(&resp);
             dmLogWarning("Failed to return http-response. Requester deleted?");
@@ -184,7 +198,18 @@ namespace dmGameSystem
         msg.m_BytesTotal = HttpResponseGetBytesTotal(response);
         msg.m_Url = HttpResponseGetURL(response);
 
-        if (dmGameObject::RESULT_OK != dmGameObject::PostDDF(&msg, 0, &request->m_Sender, request->m_Callback, false))
+        dmGameObject::Result result;
+        {
+            DM_MUTEX_SCOPED_LOCK(dmHttpService::GetRequestMutex(g_Service));
+            if (dmHttpService::IsStopping(g_Service))
+            {
+                return;
+            }
+
+            result = dmGameObject::PostDDF(&msg, 0, &request->m_Sender, request->m_Callback, false);
+        }
+
+        if (result != dmGameObject::RESULT_OK)
         {
             dmLogWarning("Failed to return http-progress. Requester deleted?");
         }
@@ -218,14 +243,22 @@ namespace dmGameSystem
                 break;
 
             case HTTP_RESPONSE_EVENT_PROGRESS:
+            {
                 PostProgress(request, response);
                 break;
+            }
 
             case HTTP_RESPONSE_EVENT_COMPLETE:
-                PostResponse(request, response);
+            {
+                if (!dmHttpService::IsStopping(g_Service))
+                {
+                    PostResponse(request, response);
+                }
+
                 request->m_HttpRequest = 0;
                 DestroyScriptHttpRequest(request);
                 break;
+            }
         }
 
         return HTTP_CALLBACK_RESULT_CONTINUE;
@@ -604,6 +637,16 @@ namespace dmGameSystem
         return dmExtension::RESULT_OK;
     }
 
+    static void ScriptHttpOnEvent(dmExtension::Params*, dmhash_t id, const void* data, uint32_t size)
+    {
+        if (id == dmEngine::EVENT_STATE && data && size == sizeof(dmEngine::StateEvent) &&
+            ((const dmEngine::StateEvent*)data)->m_State == dmEngine::STATE_DELETE_BEGIN)
+        {
+            // Closing the connection pool wakes workers before AppFinalize runs.
+            HttpStopServiceInternal(g_Service);
+        }
+    }
+
     static dmExtension::Result ScriptHttpFinalize(dmExtension::Params* params)
     {
         (void)params;
@@ -627,6 +670,7 @@ namespace dmGameSystem
     {
         dmExtension::SetAppInitializeFn(extension, ScriptHttpAppInitialize);
         dmExtension::SetAppFinalizeFn(extension, ScriptHttpAppFinalize);
+        dmExtension::SetEventFn(extension, ScriptHttpOnEvent);
         dmExtension::SetInitializeFn(extension, ScriptHttpInitialize);
         dmExtension::SetFinalizeFn(extension, ScriptHttpFinalize);
         return dmExtension::RESULT_OK;

@@ -461,7 +461,7 @@ TEST_F(MaterialTest, TextureTransform2DAttribute)
     dmResource::Release(m_Factory, material_res);
 }
 
-TEST_F(MaterialComponentTest, TextureTransformVertexBuffer)
+TEST_F(InlineMaterialTest, TextureTransformVertexBuffer)
 {
     // Shared material and vertex layout for texture_transform_2d
     dmGameSystem::MaterialResource* material_res = 0;
@@ -489,21 +489,18 @@ TEST_F(MaterialComponentTest, TextureTransformVertexBuffer)
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
 
-    dmRender::RenderListBegin(m_RenderContext);
-    dmGameObject::Render(m_Collection);
-    dmRender::RenderListEnd(m_RenderContext);
-    dmRender::DrawRenderList(m_RenderContext, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
 
     /////////////////////////////////////////////////////////////////////////////////////
     // Sprite: vertex buffer should contain transform derived from texture set tex coords
     /////////////////////////////////////////////////////////////////////////////////////
     {
-        void* sprite_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("spritec")));
-        ASSERT_NE((void*)0, sprite_world);
+        void* state = GetSpriteRenderState(m_RenderContext);
+        ASSERT_NE((void*)0, state);
 
         dmRender::HBufferedRenderBuffer sprite_vx_buffer = 0;
         dmRender::HBufferedRenderBuffer ix_buffer = 0;
-        dmGameSystem::GetSpriteWorldRenderBuffers(sprite_world, &sprite_vx_buffer, &ix_buffer);
+        dmGameSystem::GetSpriteRenderBuffers(state, &sprite_vx_buffer, &ix_buffer);
         ASSERT_NE((void*)0, sprite_vx_buffer);
         ASSERT_TRUE(dmRender::TestGetBufferedBufferCount(sprite_vx_buffer) > 0);
 
@@ -556,7 +553,7 @@ TEST_F(MaterialComponentTest, TextureTransformVertexBuffer)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
-TEST_F(MaterialComponentTest, SpriteTextureTransformMultiAtlasVertexBuffer)
+TEST_F(InlineMaterialTest, SpriteTextureTransformMultiAtlasVertexBuffer)
 {
     float expected_tt0[9];
     float expected_tt1[9];
@@ -585,17 +582,14 @@ TEST_F(MaterialComponentTest, SpriteTextureTransformMultiAtlasVertexBuffer)
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
 
-    dmRender::RenderListBegin(m_RenderContext);
-    dmGameObject::Render(m_Collection);
-    dmRender::RenderListEnd(m_RenderContext);
-    dmRender::DrawRenderList(m_RenderContext, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
 
-    void* sprite_world = dmGameObject::GetWorld(m_Collection, dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("spritec")));
-    ASSERT_NE((void*)0, sprite_world);
+    void* state = GetSpriteRenderState(m_RenderContext);
+    ASSERT_NE((void*)0, state);
 
     dmRender::HBufferedRenderBuffer vx_buffer = 0;
     dmRender::HBufferedRenderBuffer ix_buffer = 0;
-    dmGameSystem::GetSpriteWorldRenderBuffers(sprite_world, &vx_buffer, &ix_buffer);
+    dmGameSystem::GetSpriteRenderBuffers(state, &vx_buffer, &ix_buffer);
     ASSERT_NE((void*)0, vx_buffer);
     ASSERT_TRUE(dmRender::TestGetBufferedBufferCount(vx_buffer) > 0);
 
@@ -2426,8 +2420,8 @@ TEST_F(ModelTest, RetainedMaterialReload)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
-// Material reload must refresh retained sprite tags through the component's
-// change path while preserving its registration and draw eligibility.
+// Reload between capture and drawing. The renderer must pick up the replacement
+// tags when it consumes the frame and keep the original render item.
 TEST_F(SpriteTest, RetainedMaterialReload)
 {
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
@@ -2435,15 +2429,22 @@ TEST_F(SpriteTest, RetainedMaterialReload)
     ASSERT_NE((dmGameObject::HInstance)0, instance);
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-    RenderCollection(m_RenderContext, m_Collection);
+    DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
     dmRender::HRenderContext context = (dmRender::HRenderContext)m_RenderContext;
     uint32_t                 generation = dmRender::TestGetPersistentRenderItem(context, 0).m_Generation;
-    ReloadMaterialTag(m_Factory, "/sprite/textureless.materialc", "retained_reload");
-    dmhash_t tag = dmHashString64("retained_reload");
-    ASSERT_EQ(dmRender::RegisterMaterialTagList(m_RenderContext, 1, &tag), dmRender::TestGetRenderListEntry(context, 0).m_TagListKey);
+    uint32_t previous_tags = dmRender::TestGetRenderListEntry(context, 0).m_TagListKey;
+
+    ASSERT_TRUE(dmGameSystem::BeginFrame(m_GameSystem));
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-    RenderCollection(m_RenderContext, m_Collection);
+    dmGameSystem::BeginRender(m_GameSystem, 0, m_UpdateContext.m_DT, false);
+    ASSERT_TRUE(dmGameSystem::Render(m_GameSystem, m_Collection));
+    ReloadMaterialTag(m_Factory, "/sprite/textureless.materialc", "retained_reload");
+    ASSERT_EQ(previous_tags, dmRender::TestGetRenderListEntry(context, 0).m_TagListKey);
+    ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, 0, m_UpdateContext.m_DT, 0));
+    ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, m_Collection));
+    dmGameSystem::EndRender(m_GameSystem);
+
+    dmhash_t tag = dmHashString64("retained_reload");
     ASSERT_EQ(generation, dmRender::TestGetPersistentRenderItem(context, 0).m_Generation);
     ASSERT_EQ(1u, dmRender::TestGetSortedRenderListCount(context));
     ASSERT_EQ(dmRender::RegisterMaterialTagList(m_RenderContext, 1, &tag), dmRender::TestGetRenderListEntry(context, 0).m_TagListKey);

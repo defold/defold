@@ -38,6 +38,7 @@ namespace dmGameSystem
         dmMutex::HMutex            m_MutationMutex;
         uint32_t                   m_ActiveMutations;
         uint8_t                    m_GraphicsFramePending : 1;
+        uint8_t                    m_BeginInlineList : 1;
     };
 
     // Create an internal context with an explicit execution context, frame budget

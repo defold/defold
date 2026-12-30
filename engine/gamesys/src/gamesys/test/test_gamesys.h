@@ -54,7 +54,8 @@ static inline dmGameObject::HInstance Spawn(dmResource::HFactory factory, dmGame
                                             const dmVMath::Point3& position, const dmVMath::Quat& rotation, const dmVMath::Vector3& scale)
 {
     dmGameObject::HPrototype prototype = 0x0;
-    if (dmResource::Get(factory, prototype_name, (void**)&prototype) == dmResource::RESULT_OK) {
+    if (dmResource::Get(factory, prototype_name, (void**)&prototype) == dmResource::RESULT_OK)
+    {
         dmGameObject::HInstance result = dmGameObject::Spawn(collection, prototype, prototype_name, id, properties, position, rotation, scale);
         dmResource::Release(factory, prototype);
         return result;
@@ -74,16 +75,17 @@ struct Params
     const char* m_TempResource;
 };
 
-struct ProjectOptions {
-  uint32_t m_MaxCollisionCount;
-  uint32_t m_MaxCollisionObjectCount;
-  uint32_t m_MaxContactPointCount;
-  uint32_t m_MaxInstances;
-  uint32_t m_TriggerOverlapCapacity;
-  uint32_t m_PhysicsWorkerCount;
-  bool m_3D;
-  float m_Scale;
-  float m_VelocityThreshold;
+struct ProjectOptions
+{
+    uint32_t m_MaxCollisionCount;
+    uint32_t m_MaxCollisionObjectCount;
+    uint32_t m_MaxContactPointCount;
+    uint32_t m_MaxInstances;
+    uint32_t m_TriggerOverlapCapacity;
+    uint32_t m_PhysicsWorkerCount;
+    float    m_Scale;
+    float    m_VelocityThreshold;
+    uint8_t  m_3D : 1;
 };
 
 static inline const char* GamesysContentFolderFromResourcePath(const char* path)
@@ -144,6 +146,7 @@ public:
     GamesysTest() {
         // Default configuration values for the engine. Subclass GamesysTest and ovewrite in constructor.
         m_ExtraConfig = "";
+        m_GameSystem = 0;
         this->m_projectOptions.m_MaxCollisionCount = 0;
         this->m_projectOptions.m_MaxCollisionObjectCount = 0;
         this->m_projectOptions.m_MaxContactPointCount = 0;
@@ -155,6 +158,10 @@ public:
 protected:
     void SetUp() override;
     void TearDown() override;
+    virtual void SetUpGameSystem(const dmGameSystem::ContextParams&)
+    {
+    }
+
     virtual void ConfigureFactoryParams(dmResource::NewFactoryParams*)
     {
     }
@@ -169,6 +176,7 @@ protected:
 
     const char* m_ExtraConfig;
 
+    dmGameSystem::HContext      m_GameSystem;
     dmGameObject::UpdateContext m_UpdateContext;
     dmGameObject::HRegister m_Register;
     dmGameObject::HCollection m_Collection;
@@ -412,7 +420,20 @@ public:
     const char* GetContentFolder() const override { return GamesysContentFolderFromResourcePath(GetParam().m_GOPath); }
 };
 
-class SpriteTest : public ScriptBaseTest
+// Use the engine's inline setup for tests that draw captured components alongside
+// components that still submit directly to the render list.
+template <typename Base>
+class InlineRenderTest : public Base
+{
+protected:
+    void SetUpGameSystem(const dmGameSystem::ContextParams& params) override
+    {
+        this->m_GameSystem = dmGameSystem::NewContext(params, dmRender::RENDER_FRAME_PREPARATION_LEGACY);
+        ASSERT_NE((dmGameSystem::HContext)0, this->m_GameSystem);
+    }
+};
+
+class SpriteTest : public InlineRenderTest<ScriptBaseTest>
 {
 public:
     SpriteTest() { SetContentFolder("sprite"); }
@@ -832,8 +853,32 @@ void GamesysTest<T>::SetUp()
 
     dmResource::RegisterTypes(m_Factory, &m_Contexts);
 
-    dmResource::Result r = dmGameSystem::RegisterResourceTypes(m_Factory, m_RenderContext, m_InputContext, physics_context, &m_ModelContext);
-    ASSERT_EQ(dmResource::RESULT_OK, r);
+    // Capture tests use the engine registration path. Other fixtures provide
+    // individual component contexts so they can configure each one directly.
+    dmGameSystem::ContextParams game_params;
+    game_params.m_Factory = m_Factory;
+    game_params.m_Register = m_Register;
+    game_params.m_RenderContext = m_RenderContext;
+    SetUpGameSystem(game_params);
+    if (jc_test_get_fixture()->fatal)
+    {
+        return;
+    }
+
+    if (m_GameSystem)
+    {
+        dmGameSystem::InitializeParams init;
+        init.m_Config = m_Config;
+        init.m_ScriptContext = m_ScriptContext;
+        init.m_InputContext = m_InputContext;
+        init.m_PhysicsContext = physics_context;
+        ASSERT_TRUE(dmGameSystem::Initialize(m_GameSystem, init));
+    }
+    else
+    {
+        dmResource::Result r = dmGameSystem::RegisterResourceTypes(m_Factory, m_RenderContext, m_InputContext, physics_context, &m_ModelContext);
+        ASSERT_EQ(dmResource::RESULT_OK, r);
+    }
 
     dmResource::Get(m_Factory, "/input/valid.gamepadsc", (void**)&m_GamepadMapsDDF);
     ASSERT_NE((void*)0, m_GamepadMapsDDF);
@@ -844,9 +889,11 @@ void GamesysTest<T>::SetUp()
     SetupComponentCreateContext(component_create_ctx, component_create_ctx_impl);
     dmGameObject::CreateRegisteredComponentTypes(&component_create_ctx);
 
-    assert(dmGameObject::RESULT_OK == dmGameSystem::RegisterComponentTypes(m_Factory, m_Register, m_RenderContext, physics_context, &m_SpriteContext,
-                                                                                                    &m_CollectionProxyContext, &m_FactoryContext, &m_CollectionFactoryContext,
-                                                                                                    &m_ModelContext, &m_LabelContext));
+    if (!m_GameSystem)
+    {
+        ASSERT_EQ(dmGameObject::RESULT_OK, dmGameSystem::RegisterComponentTypes(m_Factory, m_Register, m_RenderContext, physics_context, &m_SpriteContext,
+                                                                                &m_CollectionProxyContext, &m_FactoryContext, &m_CollectionFactoryContext, &m_ModelContext, &m_LabelContext));
+    }
 
     dmRender::SetLightBufferCount(m_RenderContext, 32);
 
@@ -863,6 +910,11 @@ void GamesysTest<T>::TearDown()
 {
     dmGameObject::PostUpdate(m_Register);
     dmGameObject::DeleteCollections(m_Register);
+    if (m_GameSystem)
+    {
+        EXPECT_TRUE(dmGameSystem::Finalize(m_GameSystem));
+    }
+
     m_Collection = 0;
 
     dmResource::Release(m_Factory, m_GamepadMapsDDF);
@@ -890,6 +942,10 @@ void GamesysTest<T>::TearDown()
     dmScript::Finalize(m_ScriptContext);
     dmScript::DeleteContext(m_ScriptContext);
     dmResource::DeleteFactory(m_Factory);
+    if (m_GameSystem)
+    {
+        dmGameSystem::DeleteContext(m_GameSystem);
+    }
 
     JobSystemDestroy(m_JobContext);
     dmGraphics::CloseWindow(m_GraphicsContext);
@@ -926,16 +982,30 @@ void GamesysTest<T>::WaitForTestsDone(int update_count, bool render, bool* resul
     int count = update_count;
     while (!tests_done && --count > 0)
     {
-        ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
-        ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
-
-        if (render)
+        if (render && m_GameSystem)
         {
-            dmRender::RenderListBegin(m_RenderContext);
-            dmGameObject::Render(m_Collection);
+            ASSERT_TRUE(dmGameSystem::BeginFrame(m_GameSystem));
+        }
 
-            dmRender::RenderListEnd(m_RenderContext);
-            dmRender::DrawRenderList(m_RenderContext, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
+        ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+        if (render && m_GameSystem)
+        {
+            dmGameSystem::BeginRender(m_GameSystem, 0, m_UpdateContext.m_DT, false);
+            ASSERT_TRUE(dmGameSystem::Render(m_GameSystem, m_Collection));
+            ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, 0, m_UpdateContext.m_DT, 0));
+            ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, m_Collection));
+            dmGameSystem::EndRender(m_GameSystem);
+        }
+        else
+        {
+            ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+            if (render)
+            {
+                dmRender::RenderListBegin(m_RenderContext);
+                ASSERT_TRUE(dmGameObject::Render(m_Collection));
+                dmRender::RenderListEnd(m_RenderContext);
+                ASSERT_EQ(dmRender::RESULT_OK, dmRender::DrawRenderList(m_RenderContext, 0, 0, 0, dmRender::SORT_BACK_TO_FRONT));
+            }
         }
 
         // check if tests are done

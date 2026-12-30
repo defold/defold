@@ -1274,6 +1274,7 @@ static void LogFrameBufferError(GLenum status)
         return context->m_Extensions[index];
     }
 
+#if !defined(__EMSCRIPTEN__)
     static uintptr_t GetExtProcAddress(const char* name, const char* extension_name, const char* core_name, HContext _context)
     {
         HWindow window = GetWindow(_context);
@@ -1313,13 +1314,11 @@ static void LogFrameBufferError(GLenum status)
                 }
             }
         }
-    #if !defined(__EMSCRIPTEN__)
         if(func == 0 && core_name)
         {
             // On OpenGL, optionally check for core driver support if extension wasn't found (i.e extension has become part of core OpenGL)
             func = dmPlatform::GetProcAddress(window, core_name);
         }
-    #endif
 
         return func;
     }
@@ -1349,6 +1348,7 @@ static void LogFrameBufferError(GLenum status)
         PFN_glEnablei = enable ? (DM_PFNGLINDEXEDSTATEPROC) dmPlatform::GetProcAddress(context->m_Window, enable) : 0;
         PFN_glDisablei = disable ? (DM_PFNGLINDEXEDSTATEPROC) dmPlatform::GetProcAddress(context->m_Window, disable) : 0;
     }
+#endif
 
     static bool ValidateAsyncJobProcessing(HContext _context)
     {
@@ -1681,6 +1681,11 @@ static void LogFrameBufferError(GLenum status)
         StoreExtensions(_context, extensions);
     #endif
 
+    #if defined(__EMSCRIPTEN__)
+        // Link WebGL entry points directly so the engine can omit the GL procedure table.
+        PFN_glReadBuffer = context->m_IsGles3Version ? glReadBuffer : 0;
+        PFN_glFramebufferTextureLayer = context->m_IsGles3Version ? glFramebufferTextureLayer : 0;
+    #else
     #define DMGRAPHICS_GET_PROC_ADDRESS_EXT(function, name, extension_name, core_name, type, context)\
         if (function == 0x0)\
             function = (type) GetExtProcAddress(name, extension_name, core_name, context);
@@ -1689,16 +1694,10 @@ static void LogFrameBufferError(GLenum status)
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glDrawBuffers,             "glDrawBuffers",        "draw_buffers",        "glDrawBuffers",           DM_PFNGLDRAWBUFFERSPROC, _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glRenderbufferStorageMultisample, "glRenderbufferStorageMultisample", "framebuffer_multisample", "glRenderbufferStorageMultisample", DM_PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC, _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glBlitFramebuffer, "glBlitFramebuffer", "framebuffer_blit", "glBlitFramebuffer", DM_PFNGLBLITFRAMEBUFFERPROC, _context);
-    #if defined(__EMSCRIPTEN__)
-        // Emscripten links WebGL 2 core functions directly and skips core procedure lookup.
-        PFN_glReadBuffer = context->m_IsGles3Version ? glReadBuffer : 0;
-        PFN_glFramebufferTextureLayer = context->m_IsGles3Version ? glFramebufferTextureLayer : 0;
-    #else
         PFN_glFramebufferTextureLayer = (DM_PFNGLFRAMEBUFFERTEXTURELAYERPROC)dmPlatform::GetProcAddress(_context->m_Window, "glFramebufferTextureLayer");
         const char* read_buffer = context->m_IsGles3Version ? "glReadBuffer" :
                                   OpenGLIsExtensionSupported(_context, "GL_NV_read_buffer") ? "glReadBufferNV" : 0;
         PFN_glReadBuffer = read_buffer ? (DM_PFNGLREADBUFFERPROC) dmPlatform::GetProcAddress(_context->m_Window, read_buffer) : 0;
-    #endif
     #ifdef ANDROID
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glTexSubImage3D,           "glTexSubImage3D",           "texture_array",           "glTexSubImage3D",           DM_PFNGLTEXSUBIMAGE3DPROC,           _context);
         DMGRAPHICS_GET_PROC_ADDRESS_EXT(PFN_glTexImage3D,              "glTexImage3D",              "texture_array",           "glTexImage3D",              DM_PFNGLTEXIMAGE3DPROC,              _context);
@@ -1719,6 +1718,7 @@ static void LogFrameBufferError(GLenum status)
     #endif
 
     #undef DMGRAPHICS_GET_PROC_ADDRESS_EXT
+    #endif
 
         if (OpenGLIsExtensionSupported(_context, "GL_IMG_texture_compression_pvrtc") ||
             OpenGLIsExtensionSupported(_context, "WEBGL_compressed_texture_pvrtc"))
@@ -1773,7 +1773,9 @@ static void LogFrameBufferError(GLenum status)
             context->m_BaseContext.m_AdapterVersionMinor = (uint16_t)gl_minor;
         }
 
+#if !defined(__EMSCRIPTEN__)
         LoadIndexedScissorFunctions(_context);
+#endif
 
         // RGTC is core in desktop OpenGL 3.0+, even if the extension is not listed.
         bool rgtc_core = !context->m_IsShaderLanguageGles && context->m_BaseContext.m_AdapterVersionMajor >= 3;
@@ -2003,7 +2005,9 @@ static void LogFrameBufferError(GLenum status)
         }
 
 #if defined(__ANDROID__) || defined(__arm__) || defined(__arm64__) || defined(__EMSCRIPTEN__) || defined(DM_GRAPHICS_USE_OPENGLES)
-        if (OpenGLIsExtensionSupported(_context, "GL_OES_element_index_uint") ||
+        // Unsigned int indices are core in GLES 3 and WebGL 2, where the extension may be absent.
+        if (context->m_IsGles3Version ||
+            OpenGLIsExtensionSupported(_context, "GL_OES_element_index_uint") ||
             OpenGLIsExtensionSupported(_context, "OES_element_index_uint"))
         {
             context->m_IndexBufferFormatSupport |= 1 << INDEXBUFFER_FORMAT_32;
@@ -5233,8 +5237,6 @@ static void LogFrameBufferError(GLenum status)
             stencil_texture = depth_texture;
         }
 
-        // Emscripten: WebGL 1 requires the "WEBGL_draw_buffers" extension to load the PFN_glDrawBuffers pointer,
-        //             but for WebGL 2 we have support natively and no way of loading the pointer via glfwGetprocAddress
     #if __EMSCRIPTEN__
         if (!WebGLValidateFramebufferAttachmentDimensions(context, buffer_type_flags, color_buffer_flags, params))
         {

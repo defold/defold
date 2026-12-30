@@ -48,11 +48,12 @@ static dmMutex::HMutex  g_ProfileLock = 0;
 
 struct ListenerRegistration
 {
-    ProfileListener*      m_Listener;
-    ListenerRegistration* m_Next;
-    uint64_t              m_Epoch;
-    bool                  m_ReplayingProperties;
-    bool                  m_Unregistered;
+    ProfileListener*             m_Listener;
+    ListenerRegistration*        m_Next;
+    ProfilePropertySetU32BatchFn m_PropertySetU32Batch;
+    uint64_t                     m_Epoch;
+    uint32_t                     m_PropertyDispatchDepth;
+    bool                         m_Unregistered;
 };
 
 struct ScopeStack
@@ -130,6 +131,31 @@ static uint64_t GetListenerEpoch(ProfileListener* listener)
     return ~(uint64_t)0;
 }
 
+// A callback may unregister itself and other listeners. Keep its record linked
+// until it returns so m_Next follows any removals, including in nested batches.
+static bool EndPropertyDispatch(ListenerRegistration* registration)
+{
+    --registration->m_PropertyDispatchDepth;
+    if (!registration->m_Unregistered)
+    {
+        return true;
+    }
+
+    if (registration->m_PropertyDispatchDepth == 0)
+    {
+        ListenerRegistration** link = &g_ListenerRegistrations;
+        while (*link != registration)
+        {
+            link = &(*link)->m_Next;
+        }
+
+        *link = registration->m_Next;
+        delete registration;
+    }
+
+    return false;
+}
+
 // *************************************************************************************************
 // C api
 
@@ -181,6 +207,11 @@ static void CreateListenerProperties(ProfileListener* profiler, ListenerRegistra
 
 void ProfileRegisterProfiler(const char* name, ProfileListener* profiler)
 {
+    ProfileRegisterProfiler(name, profiler, 0);
+}
+
+void ProfileRegisterProfiler(const char* name, ProfileListener* profiler, ProfilePropertySetU32BatchFn set_u32_batch)
+{
     {
         // Check for duplicates
         ProfileListener* p = g_ProfileListeners;
@@ -205,8 +236,9 @@ void ProfileRegisterProfiler(const char* name, ProfileListener* profiler)
     profiler->m_Ctx = 0;
     ListenerRegistration* registration = new ListenerRegistration;
     registration->m_Listener = profiler;
+    registration->m_PropertySetU32Batch = set_u32_batch;
     registration->m_Epoch = 0;
-    registration->m_ReplayingProperties = false;
+    registration->m_PropertyDispatchDepth = 0;
     registration->m_Unregistered = false;
 
     // Backend callback: do not hold g_ProfileLock here
@@ -234,12 +266,10 @@ void ProfileRegisterProfiler(const char* name, ProfileListener* profiler)
 
         if (initialized && profiler->m_Ctx != 0)
         {
-            registration->m_ReplayingProperties = true;
+            ++registration->m_PropertyDispatchDepth;
             CreateListenerProperties(profiler, registration);
-            registration->m_ReplayingProperties = false;
-            if (registration->m_Unregistered)
+            if (!EndPropertyDispatch(registration))
             {
-                delete registration;
                 return;
             }
         }
@@ -280,14 +310,13 @@ void ProfileUnregisterProfiler(const char* name)
 
             assert(*registration);
             ListenerRegistration* removed = *registration;
-            *registration = removed->m_Next;
-            if (removed->m_ReplayingProperties)
+            if (removed->m_PropertyDispatchDepth)
             {
-                // Registration is still using this record after the callback returns.
                 removed->m_Unregistered = true;
             }
             else
             {
+                *registration = removed->m_Next;
                 delete removed;
             }
 
@@ -635,11 +664,14 @@ static ProfileProperty* GetPropertyFromIdx(ProfileIdx idx)
     return &g_ProfileProperties[idx];
 }
 
-static ProfileProperty* AllocateProperty(ProfileIdx* idx)
+static ProfileProperty* AllocateProperty(ProfileIdx* idx, ProfileIdx parentidx)
 {
     DM_MUTEX_SCOPED_LOCK(g_ProfileLock);
-    if (g_ProfilePropertyCount >= PROFILER_MAX_NUM_PROPERTIES)
+    if (parentidx >= g_ProfilePropertyCount || g_ProfilePropertyCount >= PROFILER_MAX_NUM_PROPERTIES)
+    {
         return 0;
+    }
+
     *idx = g_ProfilePropertyCount++;
     return &g_ProfileProperties[*idx];
 }
@@ -674,7 +706,7 @@ static void RegisterProperty(ProfileProperty* prop, ProfileIdx idx, const char* 
     PropertyInitialize();                                   \
     ProfileIdx parentidx = (_PARENTFN) ? *(_PARENTFN)() : 0;\
     ProfileIdx idx; \
-    ProfileProperty* prop = AllocateProperty(&idx); \
+    ProfileProperty* prop = AllocateProperty(&idx, parentidx); \
     if (!prop) \
         return PROFILE_PROPERTY_INVALID_IDX;
 
@@ -713,7 +745,19 @@ ProfileIdx ProfileRegisterPropertyS32(const char* name, const char* desc, int32_
 
 ProfileIdx ProfileRegisterPropertyU32(const char* name, const char* desc, uint32_t value, uint32_t flags, ProfileIdx* (*parentfn)())
 {
-    ALLOC_PROP_AND_CHECK(parentfn);
+    return ProfileCreatePropertyU32(name, desc, value, flags, parentfn ? *parentfn() : 0);
+}
+
+ProfileIdx ProfileCreatePropertyU32(const char* name, const char* desc, uint32_t value, uint32_t flags, ProfileIdx parentidx)
+{
+    PropertyInitialize();
+    ProfileIdx idx;
+    ProfileProperty* prop = AllocateProperty(&idx, parentidx);
+    if (!prop)
+    {
+        return PROFILE_PROPERTY_INVALID_IDX;
+    }
+
     RegisterProperty(prop, idx, name, desc, flags, parentidx);
     prop->m_DefaultValue.m_U32 = value;
     prop->m_Type = PROFILE_PROPERTY_TYPE_U32;
@@ -789,6 +833,47 @@ void ProfilePropertySetU32(ProfileIdx idx, uint32_t v)
 {
     GET_PROP_AND_CHECK(idx);
     DO_LOOP(PropertySetU32, idx, v);
+}
+
+void ProfilePropertySetU32Batch(const ProfilePropertyU32* properties, uint32_t count)
+{
+    if (!count || !IsProfileInitialized())
+    {
+        return;
+    }
+
+    DM_MUTEX_SCOPED_LOCK(g_ProfileLock);
+    if (!IsProfileInitialized())
+    {
+        return;
+    }
+
+    ListenerRegistration* next;
+    for (ListenerRegistration* registration = g_ListenerRegistrations; registration; registration = next)
+    {
+        ProfileListener* listener = registration->m_Listener;
+        if (registration->m_Unregistered || listener->m_Disabled)
+        {
+            next = registration->m_Next;
+            continue;
+        }
+
+        ++registration->m_PropertyDispatchDepth;
+        if (registration->m_PropertySetU32Batch)
+        {
+            registration->m_PropertySetU32Batch(listener->m_Ctx, properties, count);
+        }
+        else if (listener->m_PropertySetU32)
+        {
+            for (uint32_t i = 0; i < count && !registration->m_Unregistered; ++i)
+            {
+                listener->m_PropertySetU32(listener->m_Ctx, properties[i].m_Idx, properties[i].m_Value);
+            }
+        }
+
+        next = registration->m_Next;
+        EndPropertyDispatch(registration);
+    }
 }
 
 void ProfilePropertySetF32(ProfileIdx idx, float v)

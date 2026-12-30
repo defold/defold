@@ -15,14 +15,6 @@
 #ifndef DM_INLINE_H
 #define DM_INLINE_H
 
-// Request inlining of small hot-path functions. Includes the inline specifier;
-// use as "static DM_FORCE_INLINE ReturnType Function(...)" for file-local helpers.
-#if defined(_MSC_VER)
-#define DM_FORCE_INLINE __forceinline
-#define DM_NO_INLINE __declspec(noinline)
-#else
-#define DM_FORCE_INLINE inline __attribute__((always_inline))
-#define DM_NO_INLINE __attribute__((noinline))
-#endif
+#include <dmsdk/dlib/inline.h>
 
 #endif // DM_INLINE_H

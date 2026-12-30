@@ -17,7 +17,7 @@
 #include <basis/encoder/basisu_enc.h>
 #include <dlib/thread.h>
 #include <dlib/mutex.h>
-#include <dlib/simd/simd.h>
+#include <dmsdk/dlib/simd.h>
 #include <float.h>
 #include <math.h>
 #include <stdlib.h>

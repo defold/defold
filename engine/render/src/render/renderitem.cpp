@@ -79,6 +79,7 @@ namespace dmRender
         registration->m_Dispatch.m_UserData = user_data;
         registration->m_NumChanges = 0;
         registration->m_FrameDispatch = RENDERLIST_INVALID_DISPATCH;
+        registration->m_OrderByUserData = false;
         registration->m_RebuildCache = true;
         registration->m_GpuBatchRevision = ++context->m_GpuCullingContext.m_BatchRevision;
         context->m_RenderItemDispatches[index] = registration;
@@ -92,7 +93,17 @@ namespace dmRender
         context->m_RenderItemDispatches[dispatch] = 0;
     }
 
+    HRenderListDispatch ReserveRenderListDispatch(HRenderContext context)
+    {
+        return AllocateRenderListDispatch(context, 0, 0, 0);
+    }
+
     void SubmitRenderListDispatch(HRenderContext context, HRenderItemDispatch dispatch)
+    {
+        SubmitRenderListDispatchWithOrder(context, dispatch, RENDERLIST_INVALID_DISPATCH, false);
+    }
+
+    void SubmitRenderListDispatchWithOrder(HRenderContext context, HRenderItemDispatch dispatch, HRenderListDispatch reserved, bool order_by_user_data)
     {
         assert(dispatch < context->m_RenderItemDispatches.Size() && context->m_RenderItemDispatches[dispatch]);
         RenderItemDispatch& registration = *context->m_RenderItemDispatches[dispatch];
@@ -101,16 +112,44 @@ namespace dmRender
             return;
         }
 
-        const RenderListDispatch& d = registration.m_Dispatch;
-        HRenderListDispatch       frame_dispatch = AllocateRenderListDispatch(context, d.m_DispatchFn, d.m_VisibilityFn, d.m_UserData);
-        if (frame_dispatch == RENDERLIST_INVALID_DISPATCH)
+        if (registration.m_OrderByUserData != order_by_user_data)
         {
-            return;
+            registration.m_OrderByUserData = order_by_user_data;
+            registration.m_RebuildCache = true;
+            registration.m_NumChanges = 0;
+            registration.m_GpuBatchRevision = ++context->m_GpuCullingContext.m_BatchRevision;
         }
 
-        context->m_RenderListDispatch[frame_dispatch] = d;
-        registration.m_FrameDispatch = frame_dispatch;
-        context->m_SubmittedRenderItemDispatches.Push(dispatch);
+        const RenderListDispatch& d = registration.m_Dispatch;
+        dmArray<HRenderItemDispatch>& submitted = context->m_SubmittedRenderItemDispatches;
+        if (reserved == RENDERLIST_INVALID_DISPATCH)
+        {
+            registration.m_FrameDispatch = AllocateRenderListDispatch(context, d.m_DispatchFn, d.m_VisibilityFn, d.m_UserData);
+            if (registration.m_FrameDispatch == RENDERLIST_INVALID_DISPATCH)
+            {
+                return;
+            }
+
+            submitted.Push(dispatch);
+        }
+        else
+        {
+            context->m_RenderListDispatch[reserved] = d;
+            registration.m_FrameDispatch = reserved;
+
+            // SORT_NONE walks the submitted list directly. Keep it in the same
+            // order as the dispatch indices used by the depth sort.
+            uint32_t position = submitted.Size();
+            submitted.SetSize(position + 1);
+            while (position && context->m_RenderItemDispatches[submitted[position - 1]]->m_FrameDispatch > reserved)
+            {
+                submitted[position] = submitted[position - 1];
+                --position;
+            }
+
+            submitted[position] = dispatch;
+        }
+
         if (d.m_VisibilityFn)
         {
             // Custom culling may read new captured inputs even when the camera
@@ -213,6 +252,22 @@ namespace dmRender
         return ((uint64_t)item.m_Generation << 32) | index;
     }
 
+    static void SetItemTransform(HRenderContext context, PersistentRenderItem* item, uint32_t index, const Matrix4& world_transform)
+    {
+        if (item->m_GpuSlot != ~0u && memcmp(&item->m_WorldTransform, &world_transform, sizeof(world_transform)) != 0)
+        {
+            MarkGpuWorldDirty(context, index);
+        }
+
+        item->m_WorldTransform = world_transform;
+        RenderListEntry& entry = context->m_RenderList[index];
+        entry.m_WorldPosition = Point3(world_transform.getTranslation());
+        if (entry.m_FrustumHash != FRUSTUM_HASH_GPU_CULLING)
+        {
+            entry.m_FrustumHash = FRUSTUM_HASH_UNINITIALIZED;
+        }
+    }
+
     bool SetWorldTransform(HRenderContext context, HRenderItem handle, const Matrix4& world_transform)
     {
         PersistentRenderItem* item = GetPersistentRenderItem(context, handle);
@@ -221,18 +276,8 @@ namespace dmRender
             return false;
         }
 
-        bool changed = item->m_GpuSlot != ~0u && memcmp(&item->m_WorldTransform, &world_transform, sizeof(world_transform)) != 0;
-        item->m_WorldTransform = world_transform;
-        if (changed)
-        {
-            MarkGpuWorldDirty(context, (uint32_t)handle);
-        }
-        RenderListEntry& entry = context->m_RenderList[(uint32_t)handle];
-        entry.m_WorldPosition = Point3(world_transform.getTranslation());
-        if (entry.m_FrustumHash != FRUSTUM_HASH_GPU_CULLING)
-        {
-            entry.m_FrustumHash = FRUSTUM_HASH_UNINITIALIZED;
-        }
+        // Callers can explicitly invalidate custom visibility with the same matrix.
+        SetItemTransform(context, item, (uint32_t)handle, world_transform);
         return true;
     }
 
@@ -282,6 +327,16 @@ namespace dmRender
         return SetBoundingVolume(context, handle, BOUNDING_VOLUME_OBB, bounds);
     }
 
+    static void SetItemBatchKey(HRenderContext context, PersistentRenderItem* item, uint32_t index, uint32_t key)
+    {
+        RenderListEntry& entry = context->m_RenderList[index];
+        if (entry.m_BatchKey != key)
+        {
+            entry.m_BatchKey = key;
+            context->m_RenderItemDispatches[item->m_Dispatch]->m_GpuBatchRevision = ++context->m_GpuCullingContext.m_BatchRevision;
+        }
+    }
+
     bool SetBatchKey(HRenderContext context, HRenderItem handle, uint32_t key)
     {
         PersistentRenderItem* item = GetPersistentRenderItem(context, handle);
@@ -290,29 +345,73 @@ namespace dmRender
             return false;
         }
 
-        RenderListEntry& entry = context->m_RenderList[(uint32_t)handle];
-        if (entry.m_BatchKey != key)
-        {
-            entry.m_BatchKey = key;
-            context->m_RenderItemDispatches[item->m_Dispatch]->m_GpuBatchRevision = ++context->m_GpuCullingContext.m_BatchRevision;
-        }
+        SetItemBatchKey(context, item, (uint32_t)handle, key);
         return true;
+    }
+
+    static void SetItemTagListKey(HRenderContext context, PersistentRenderItem* item, uint32_t index, uint32_t key)
+    {
+        RenderListEntry& entry = context->m_RenderList[index];
+        if (entry.m_TagListKey != key)
+        {
+            if (item->m_Enabled)
+            {
+                RecordRenderItemCacheChange(context, *context->m_RenderItemDispatches[item->m_Dispatch], index);
+            }
+
+            entry.m_TagListKey = key;
+        }
     }
 
     bool SetMaterial(HRenderContext context, HRenderItem handle, HMaterial material)
     {
         PersistentRenderItem* item = GetPersistentRenderItem(context, handle);
         if (!item)
-            return false;
-        RenderItemDispatch& dispatch = *context->m_RenderItemDispatches[item->m_Dispatch];
-        uint32_t            key = material ? GetMaterialTagListKey(material) : RegisterMaterialTagList(context, 0, 0);
-        RenderListEntry&    entry = context->m_RenderList[(uint32_t)handle];
-        if (entry.m_TagListKey != key)
         {
-            if (item->m_Enabled)
-                RecordRenderItemCacheChange(context, dispatch, (uint32_t)handle);
-            entry.m_TagListKey = key;
+            return false;
         }
+
+        uint32_t key = material ? GetMaterialTagListKey(material) : RegisterMaterialTagList(context, 0, 0);
+        SetItemTagListKey(context, item, (uint32_t)handle, key);
+        return true;
+    }
+
+    bool UpdateRenderItem(HRenderContext context, HRenderItem handle, const Matrix4& world_transform, uint32_t tag_list_key, uint32_t batch_key, uint64_t user_data)
+    {
+        PersistentRenderItem* item = GetPersistentRenderItem(context, handle);
+        if (!item)
+        {
+            return false;
+        }
+
+        uint32_t index = (uint32_t)handle;
+        RenderListEntry& entry = context->m_RenderList[index];
+        if (entry.m_UserData != user_data)
+        {
+            RenderItemDispatch& dispatch = *context->m_RenderItemDispatches[item->m_Dispatch];
+            if (item->m_Enabled && dispatch.m_OrderByUserData)
+            {
+                RecordRenderItemCacheChange(context, dispatch, index);
+            }
+
+            entry.m_UserData = user_data;
+        }
+
+        SetItemTagListKey(context, item, index, tag_list_key);
+        SetItemBatchKey(context, item, index, batch_key);
+
+        // Preserve the cached frustum result for stationary items. Reused
+        // slots need fresh bounds even if their first transform is identity.
+        if (!item->m_Enabled)
+        {
+            Enable(context, handle, true);
+        }
+        else if (memcmp(&item->m_WorldTransform, &world_transform, sizeof(Matrix4)) == 0)
+        {
+            return false;
+        }
+
+        SetItemTransform(context, item, index, world_transform);
         return true;
     }
 

@@ -20,10 +20,12 @@
 #include <dlib/dstrings.h>
 #include <dlib/atomic.h>
 #include <dlib/jobsystem.h>
+#include <dlib/testutil.h>
 #include <dlib/thread.h>
 #include <dlib/time.h>
 
 #include "../font.h"
+#include "../font_vector_paint.hpp"
 #include "../fontgen.h"
 
 struct TestFont
@@ -261,6 +263,24 @@ class FontGenTest : public jc_test_params_class<uint32_t>
         ASSERT_TRUE(context->m_CallbackThreadCorrect);
     }
 };
+
+// The full generator must load the same font that the null generator rejects.
+TEST(FontGen, LoadsTrueTypeColorGlyphs)
+{
+    char  path[512];
+    HFont font = FontLoadFromPath(dmTestUtil::MakeHostPath(path, sizeof(path), "src/test/data/color-test.ttf"));
+    ASSERT_NE((HFont)0, font);
+    ASSERT_TRUE(FontVectorPaintHasGlyph(font, FontGetGlyphIndex(font, 'A')));
+    FontDestroy(font);
+}
+
+// A failed face open must reject both copied and borrowed input without freeing the caller's buffer.
+TEST(FontGen, RejectsInvalidTrueTypeData)
+{
+    uint8_t data[4] = {};
+    ASSERT_EQ((HFont)0, FontLoadFromMemory("invalid.ttf", data, sizeof(data), false));
+    ASSERT_EQ((HFont)0, FontLoadFromMemory("invalid.ttf", data, sizeof(data), true));
+}
 
 // Glyph generation skips cached duplicates and transfers each inserted glyph to the caller.
 TEST_P(FontGenTest, GeneratesUniqueUncachedGlyphsAndTransfersOwnership)
