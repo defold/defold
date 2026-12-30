@@ -1145,11 +1145,11 @@ namespace dmInput
                     {
                         if (v != 0.0f)
                         {
-                            action->m_Source = source;
                             // A shared scroll delta must never mask an active key, button or wheel step.
                             const bool is_scroll = trigger.m_Input == dmInputDDF::MOUSE_SCROLL;
                             if (!is_scroll || action->m_Value == 0.0f)
                             {
+                                action->m_Source = source;
                                 action->m_Value = v;
                                 action->m_IsScroll = is_scroll;
                             }
