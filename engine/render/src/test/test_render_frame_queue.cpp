@@ -1458,8 +1458,8 @@ TEST(RenderFrameQueue, StaleTicketsRejectReusedStorage)
     DeleteFixture(&fixture);
 }
 
-// Verify capture overflow cannot publish partial data, releases already-transferred
-// references on cancellation, and allows a clean capture in the same bounded storage.
+// A table larger than the maximum block size must fail even in a growable slot.
+// Cancellation releases adopted references and leaves the slot ready for reuse.
 TEST(RenderFrameQueue, OverflowCannotPublishAndCancellationCleansUp)
 {
     QueueFixture fixture;
@@ -1471,7 +1471,7 @@ TEST(RenderFrameQueue, OverflowCannotPublishAndCancellationCleansUp)
     uint32_t table_index;
     void* data;
     ASSERT_EQ(RENDER_FRAME_CAPACITY_EXCEEDED, AllocateRenderFrameTable(ticket.m_Frame, SAMPLE_TABLE_TYPE,
-        1000, sizeof(SampleInput), 4, &table_index, &data));
+                                                                       UINT32_MAX, sizeof(SampleInput), 4, &table_index, &data));
     ASSERT_EQ(RENDER_FRAME_CAPACITY_EXCEEDED, PublishRenderFrame(fixture.m_Queue, ticket));
     ASSERT_EQ(0u, fixture.m_Probe.m_Consumed);
     ASSERT_EQ(0u, fixture.m_Probe.m_Released);

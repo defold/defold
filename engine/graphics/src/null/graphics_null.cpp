@@ -668,7 +668,7 @@ namespace dmGraphics
 
     static bool NullIsIndexBufferFormatSupported(HContext context, IndexBufferFormat format)
     {
-        return true;
+        return format != INDEXBUFFER_FORMAT_32 || !((NullContext*)context)->m_Disable32BitIndices;
     }
 
     static uint32_t NullGetMaxElementsIndices(HContext context)

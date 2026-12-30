@@ -13,6 +13,8 @@
 // specific language governing permissions and limitations under the License.
 
 #include "test_gamesys_private.h"
+#include "gamesys/gamesys_context_private.h"
+#include <render/render_command.h>
 #include <dlib/thread.h>
 #include <render/render_ddf.h>
 #include <render/render_target_ddf.h>
@@ -2499,6 +2501,45 @@ void RenderCollection(dmRender::HRenderContext render_context, dmGameObject::HCo
     dmRender::RenderListEnd(render_context);
     dmRender::DrawRenderList(render_context, 0x0, 0x0, 0x0, dmRender::SORT_BACK_TO_FRONT);
     dmRender::ClearRenderObjects(render_context);
+}
+
+// Record the requested passes into a single frame, so all of them share the
+// same sprite inputs. Tests drive simulation and PostUpdate separately.
+void DrawInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollection collection, const dmRender::FrustumOptions* frustum, uint32_t passes,
+                          dmRender::SortOrder sort_order)
+{
+    dmRender::HRenderContext renderer = context->m_Params.m_RenderContext;
+    dmGameSystem::HComponentRenderContext components = context->m_ComponentRenderContext;
+    ASSERT_TRUE(dmGameSystem::BeginFrame(context));
+    dmGameSystem::BeginRender(context, 0, 0, false);
+    ASSERT_TRUE(dmGameSystem::Render(context, collection));
+
+    dmRender::HRenderFrameStorage frame = dmGameSystem::GetComponentRenderFrame(components);
+    ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderFrameInfo(frame, dmRender::GetRenderFrameInfo(renderer)));
+    dmRender::Command draw(dmRender::COMMAND_TYPE_DRAW, 0, 0, (uint64_t)frustum, sort_order);
+    dmRender::Command recorded(dmRender::COMMAND_TYPE_DRAW);
+    ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::RecordRenderCommand(renderer, frame, draw, &recorded, 0, false, false));
+    for (uint32_t i = 0; i < passes; ++i)
+    {
+        ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::AppendRenderCommands(frame, &recorded, 1));
+    }
+    ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmGameSystem::SubmitComponentRenderFrame(components));
+    dmGameSystem::EndComponentRenderFrame(components);
+    dmGameSystem::EndRender(context);
+    ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmGameSystem::GetComponentRenderResult(components));
+}
+
+void* GetSpriteRenderState(dmRender::HRenderContext context)
+{
+    for (uint32_t i = 0; i < dmRender::TestGetRenderListDispatchCount(context); ++i)
+    {
+        dmRender::TestRenderListDispatch dispatch = dmRender::TestGetRenderListDispatch(context, i);
+        if (dispatch.m_DispatchFn == dmGameSystem::GetSpriteRenderDispatch())
+        {
+            return dispatch.m_UserData;
+        }
+    }
+    return 0;
 }
 
 /* Camera */
