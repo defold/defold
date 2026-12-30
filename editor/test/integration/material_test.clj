@@ -238,7 +238,7 @@
 (deftest component-invalid-material-errors-test
   (test-util/with-loaded-project
     (doseq [proj-path ["/label/test.label"
-                       "/logic/session/ball.sprite"
+                       "/sprite/atlas.sprite"
                        "/tilegrid/with_layers.tilemap"]]
       (testing proj-path
         (check-invalid-material-errors workspace (test-util/resource-node project proj-path)))))

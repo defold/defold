@@ -326,37 +326,38 @@
              0
              streams))
 
-(g/defnk produce-scene [_node-id aabb streams primitive-type position-stream normal-stream shader gpu-textures vertex-space]
+(g/defnk produce-scene [_node-id aabb material streams primitive-type position-stream normal-stream shader gpu-textures vertex-space]
   (if (nil? streams)
     {:aabb aabb
      :renderable {:passes [pass/selection]}}
 
-    (let [vertex-count (max-stream-length streams)
-          attribute-infos (mapv #(stream->attribute-info % position-stream normal-stream) streams)
-          array-streams (mapv (partial buffer/stream->array-stream vertex-count) streams)
-          element-types (mapv graphics.types/attribute-info-element-type attribute-infos)
-          put-vertices-fn (make-put-vertices-fn element-types)]
-      {:node-id _node-id
-       :aabb aabb
-       :renderable {:render-fn render-scene
-                    :tags #{:model}
-                    :batch-key (when (= :vertex-space-world vertex-space)
-                                 [attribute-infos shader gpu-textures])
-                    :user-data {:array-streams array-streams
-                                :vertex-attributes attribute-infos
-                                :vertex-count vertex-count
-                                :put-vertices-fn put-vertices-fn
-                                :position-stream-name position-stream
-                                :normal-stream-name normal-stream
-                                :shader shader
-                                :textures gpu-textures
-                                :scratch-arrays (gen-scratch-arrays array-streams)
-                                :vertex-space vertex-space
-                                :primitive-type primitive-type}
-                    :passes [pass/opaque pass/opaque-selection]}
-       :children [{:node-id _node-id
-                   :aabb aabb
-                   :renderable (render-util/make-aabb-outline-renderable #{:model})}]})))
+    (or (material/material-error _node-id material)
+        (let [vertex-count (max-stream-length streams)
+              attribute-infos (mapv #(stream->attribute-info % position-stream normal-stream) streams)
+              array-streams (mapv (partial buffer/stream->array-stream vertex-count) streams)
+              element-types (mapv graphics.types/attribute-info-element-type attribute-infos)
+              put-vertices-fn (make-put-vertices-fn element-types)]
+          {:node-id _node-id
+           :aabb aabb
+           :renderable {:render-fn render-scene
+                        :tags #{:model}
+                        :batch-key (when (= :vertex-space-world vertex-space)
+                                     [attribute-infos shader gpu-textures])
+                        :user-data {:array-streams array-streams
+                                    :vertex-attributes attribute-infos
+                                    :vertex-count vertex-count
+                                    :put-vertices-fn put-vertices-fn
+                                    :position-stream-name position-stream
+                                    :normal-stream-name normal-stream
+                                    :shader shader
+                                    :textures gpu-textures
+                                    :scratch-arrays (gen-scratch-arrays array-streams)
+                                    :vertex-space vertex-space
+                                    :primitive-type primitive-type}
+                        :passes [pass/opaque pass/opaque-selection]}
+           :children [{:node-id _node-id
+                       :aabb aabb
+                       :renderable (render-util/make-aabb-outline-renderable #{:model})}]}))))
 
 (g/defnk produce-aabb [streams position-stream]
   (if-some [{:keys [count data]} (coll/first-where #(position-stream-name? (:name %) position-stream) streams)]
@@ -470,10 +471,6 @@
   (output save-value g/Any :cached produce-save-value)
   (output build-targets g/Any :cached produce-build-targets)
   (output gpu-textures g/Any :cached produce-gpu-textures)
-  (output shader ShaderLifecycle
-          (g/fnk [_node-id material shader]
-            (or (material/material-error _node-id material)
-                shader)))
   (output scene g/Any :cached produce-scene)
   (output aabb AABB :cached produce-aabb)
   (output _properties g/Properties :cached (g/fnk [_node-id _declared-properties textures samplers]
