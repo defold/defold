@@ -35,7 +35,7 @@ namespace dmGraphics
     void                    SetForceFragmentReloadFail(bool should_fail);
     void                    ResetDrawCount();
     uint64_t                GetDrawCount();
-    const dmVMath::Vector4& GetConstantV4Ptr(HContext context, HUniformLocation location);
+    dmVMath::Vector4        GetConstantV4(HContext context, HUniformLocation location);
     void                    GetTextureFilters(HContext context, uint32_t unit, TextureFilter& min_filter, TextureFilter& mag_filter);
     void                    SetOverrideShaderLanguage(HContext context, ShaderDesc::ShaderType type, ShaderDesc::Language language);
 
@@ -47,6 +47,7 @@ namespace dmGraphics
     void                          TestSetTextureFormats(HContext context, uint64_t formats);
     void                          TestSetAsyncTextureLoad(HContext context, bool enabled);
     void                          TestSetBufferCreationFailures(HContext context, bool vertex, bool index);
+    void                          TestSet32BitIndexSupport(HContext context, bool supported);
     // Null-adapter frame counters and borrowed main color0/depth storage.
     uint32_t                      TestGetBeginFrameCount(HContext context);
     uint32_t                      TestGetFlipCount(HContext context);

@@ -14,12 +14,11 @@
 
 #include "array.h"
 
-#include <assert.h>
 #include <string.h>
 
 namespace dmArrayUtil
 {
-    void SetCapacity(uint32_t capacity, uint32_t type_size, uintptr_t* first, uintptr_t* last, uintptr_t* end)
+    void SetCapacity(uint32_t capacity, uint32_t type_size, uint32_t alignment, uintptr_t* first, uintptr_t* last, uintptr_t* end)
     {
         uintptr_t old_capacity = (*last - *first) / type_size;
         // early-out for now change
@@ -27,15 +26,17 @@ namespace dmArrayUtil
             return;
 
         // new backing storage
-        uint8_t *new_storage;
-        if (capacity)
+        if (capacity > UINT32_MAX / type_size)
         {
-            new_storage = new uint8_t[capacity * type_size];
-            assert (new_storage != 0 && "SetCapacity could not allocate memory");
+            return;
         }
-        else
+
+        const size_t storage_alignment = alignment < sizeof(void*) ? sizeof(void*) : alignment;
+        const size_t storage_size = (size_t)capacity * type_size;
+        void* new_storage = capacity ? AlignedAlloc(storage_alignment, storage_size) : 0;
+        if (capacity && !new_storage)
         {
-            new_storage = 0;
+            return;
         }
 
         uintptr_t old_size = (*end - *first) / type_size;
@@ -43,16 +44,16 @@ namespace dmArrayUtil
         uintptr_t new_size = old_size < capacity ? old_size : capacity;
 
         // copy content if any
-        if (old_capacity)
+        if (*first)
         {
             if (new_size)
                 memcpy(new_storage, (void *)*first, (size_t)(type_size * (size_t)new_size));
-            delete[] (uint8_t*) *first;
+            AlignedFree((void*)*first);
         }
 
         *first = (uintptr_t)new_storage;
         *end   = (uintptr_t)new_storage + (new_size * type_size);
-        *last  = (uintptr_t)new_storage + (capacity * type_size);
+        *last  = (uintptr_t)new_storage + storage_size;
     }
 }
 

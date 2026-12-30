@@ -28,6 +28,31 @@ class ScriptVmathTest : public dmScriptTest::ScriptTest
 {
 };
 
+// Interleaved allocations must preserve the alignment and reported size of matrix userdata.
+TEST_F(ScriptVmathTest, MatrixUserdataAlignment)
+{
+    lua_newtable(L);
+    for (int i = 1; i <= 32; ++i)
+    {
+        lua_newuserdata(L, i);
+        lua_rawseti(L, -2, i * 2 - 1);
+        dmScript::PushMatrix4(L, Matrix4::identity());
+        lua_rawseti(L, -2, i * 2);
+    }
+
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    for (int i = 1; i <= 32; ++i)
+    {
+        lua_rawgeti(L, -1, i * 2);
+        ASSERT_EQ(sizeof(Matrix4), lua_objlen(L, -1));
+        ASSERT_EQ(0u, (uint32_t)((uintptr_t)lua_touserdata(L, -1) % alignof(Matrix4)));
+        ASSERT_EQ(1.0f, dmScript::ToMatrix4(L, -1)->getElem(3, 3));
+        lua_pop(L, 1);
+    }
+
+    lua_pop(L, 1);
+}
+
 // Verifies that generic userdata dispatch rejects NaN in each type supported by length_sqr.
 TEST_F(ScriptVmathTest, TestLengthSqrRejectsNaN)
 {

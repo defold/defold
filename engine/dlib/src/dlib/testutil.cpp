@@ -103,15 +103,19 @@ uint8_t* ReadFile(const char* path, uint32_t* file_size)
         return 0;
     }
 
-    uint8_t* buffer;
-    dmMemory::AlignedMalloc((void**)&buffer, 16, size);
+    uint8_t* buffer = (uint8_t*)AlignedAlloc(16, size);
+    if (!buffer)
+    {
+        fclose(f);
+        return 0;
+    }
 
     size_t nread = fread(buffer, 1, size, f);
     fclose(f);
 
     if (nread != size)
     {
-        dmMemory::AlignedFree((void*)buffer);
+        AlignedFree(buffer);
         dmLogError("Failed to read %u bytes from file %s", (uint32_t)size, path);
         return 0;
     }

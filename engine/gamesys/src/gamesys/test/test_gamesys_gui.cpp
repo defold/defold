@@ -1041,7 +1041,7 @@ TEST_F(FontTest, GlyphBankRecreateKeepsFontHandle)
     params.m_FileSize = replacement_size;
     params.m_Resource = descriptor;
     ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::ResGlyphBankRecreate(&params));
-    dmMemory::AlignedFree(replacement_data);
+    AlignedFree(replacement_data);
 
     FontGlyph recreated_glyph;
     ASSERT_EQ(FONT_RESULT_OK, FontGetGlyphByIndex(hfont_1, FontGetGlyphIndex(hfont_1, 'A'), &options, &recreated_glyph));
@@ -2241,7 +2241,7 @@ TEST_F(FontTest, OpenTypeResource)
 
     dmResource::Release(m_Factory, resource);
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::RemoveFile(m_Factory, otf_path));
-    dmMemory::AlignedFree(data);
+    AlignedFree(data);
 }
 
 // Test that a GUI with mixed nodes (box + multiple text nodes) produces a single font
@@ -3996,7 +3996,7 @@ TEST_F(LabelComponentTest, LabelPreparedTextLayoutFallbackMutation)
     dmResource::Release(m_Factory, dynamic_font_resource);
     dmResource::Release(m_Factory, extra_ttf_resource);
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::RemoveFile(m_Factory, extra_ttf_path));
-    dmMemory::AlignedFree(extra_ttf_data);
+    AlignedFree(extra_ttf_data);
 }
 
 // GUI text honors each blend mode, keeps mixed modes in separate batches, and updates

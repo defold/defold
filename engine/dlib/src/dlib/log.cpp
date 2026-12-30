@@ -470,7 +470,12 @@ void LogInitialize(const LogParams* params)
     dmSocket::Socket server_socket = dmSocket::INVALID_SOCKET_HANDLE;
     uint16_t port = 0;
 
+#if !defined(__EMSCRIPTEN__)
     bool use_log_thread = dLib::FeaturesSupported(DM_FEATURE_BIT_SOCKET_SERVER_TCP | DM_FEATURE_BIT_THREADS);
+#else
+    // Web logging is synchronous even with pthreads. Avoid linking the TCP log server.
+    const bool use_log_thread = false;
+#endif
     if (dLib::IsDebugMode() && use_log_thread)
     {
         dmLogInitSocket(server_socket);
@@ -550,6 +555,7 @@ void LogFinalize()
     {
         DM_SPINLOCK_SCOPED_LOCK(g_LogServerLock);
 
+#if !defined(__EMSCRIPTEN__)
         uint32_t n = self->m_Connections.Size();
         for (uint32_t i = 0; i < n; ++i)
         {
@@ -564,6 +570,7 @@ void LogFinalize()
             dmSocket::Delete(self->m_ServerSocket);
             self->m_ServerSocket = dmSocket::INVALID_SOCKET_HANDLE;
         }
+#endif
 
         if (self->m_MessageSocket != 0)
         {

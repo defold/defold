@@ -19,6 +19,7 @@
 #include <dlib/dalloca.h>
 #include <dlib/log.h>
 #include <dlib/memory.h>
+#include "memprofile.h"
 #include <dlib/math.h>
 #include <dmsdk/dlib/vmath.h>
 #include <dlib/array.h>
@@ -78,6 +79,7 @@ namespace dmBuffer
 
     void NewContext()
     {
+        DM_MEMORY_SCOPE("Buffer");
         const uint32_t initial_capacity = 128;
         g_BufferContext = new BufferContext(initial_capacity);
     }
@@ -118,7 +120,7 @@ namespace dmBuffer
         FreeMetadata(b);
         b->m_MetaDataArray.~dmArray(); // b->m_MetaDataArray was initialized with "placement new" operator. We have to destroy it manually
 
-        dmMemory::AlignedFree(b);
+        AlignedFree(b);
     }
 
     /////////////////////////////////////////////////////////////////
@@ -307,7 +309,8 @@ namespace dmBuffer
         }
 
         // Calculate total data allocation size needed
-        uint32_t header_size = sizeof(Buffer) + sizeof(Buffer::Stream)*streams_decl_count;
+        const uint32_t streams_offset = DM_ALIGN(sizeof(Buffer), alignof(Buffer::Stream));
+        const uint32_t header_size = DM_ALIGN(streams_offset + sizeof(Buffer::Stream) * streams_decl_count, ADDR_ALIGNMENT);
         uint32_t buffer_size = header_size;
 
         // Interleaved streams
@@ -317,10 +320,6 @@ namespace dmBuffer
         if (res != RESULT_OK) {
             return res;
         }
-
-        // Make sure the data is aligned at the start
-        buffer_size = DM_ALIGN(buffer_size, ADDR_ALIGNMENT);
-        assert(buffer_size % ADDR_ALIGNMENT == 0);
 
         uint64_t allocation_size = buffer_size + (uint64_t)struct_size * count + GUARD_SIZE;
         if (allocation_size > UINT32_MAX) {
@@ -345,18 +344,16 @@ namespace dmBuffer
         }
 
         // Allocate buffer to fit Buffer-struct, Stream-array and buffer data
-        void* data_block = 0x0;
-        dmMemory::Result r = dmMemory::AlignedMalloc((void**)&data_block, ADDR_ALIGNMENT, buffer_size);
-        if (r != dmMemory::RESULT_OK) {
+        Buffer* buffer = (Buffer*)AlignedAlloc(ADDR_ALIGNMENT, buffer_size);
+        if (!buffer)
+        {
             return RESULT_ALLOCATION_ERROR;
         }
 
-        // Get buffer from data block start
-        Buffer* buffer = (Buffer*)data_block;
         buffer->m_Count = count;
         buffer->m_NumStreams = streams_decl_count;
-        buffer->m_Streams = (Buffer::Stream*)((uintptr_t)data_block + sizeof(Buffer));
-        buffer->m_Data = (void*)((uintptr_t)data_block + header_size);
+        buffer->m_Streams = (Buffer::Stream*)((uintptr_t)buffer + streams_offset);
+        buffer->m_Data = (void*)((uintptr_t)buffer + header_size);
         buffer->m_Stride = struct_size;
         buffer->m_ContentVersion = 0;
         new (&buffer->m_MetaDataArray) dmArray<Buffer::MetaData*>();

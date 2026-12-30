@@ -942,7 +942,6 @@ def gen_from_jni_create_object(decl, namespace, class_name, package_name, header
             field_type = util.extract_dmarray_type(field_type)
             c_type, ptr = util.extract_ptr_type2(field_type)
 
-            jni_typestr = c_type_to_jni_capname.get(field_type, None)
             jni_type = c_type_to_jni_type.get(field_type, None)
             jni_field_name = to_jni_camel_case(field_name, 'm_')
 
@@ -955,21 +954,26 @@ def gen_from_jni_create_object(decl, namespace, class_name, package_name, header
             l(f'    {{')
             l(f'        jobject field_object = env->GetObjectField(obj, types->m_{struct_name}JNI.{jni_field_name});')
             l(f'        if (field_object) {{')
-            l(f'            uint32_t tmp_count;')
+            l(f'            out->{field_name}.EnsureSize(env->GetArrayLength((jarray)field_object));')
+            l(f'            uint32_t count = out->{field_name}.Size();')
 
-            if not ptr:
-                if is_struct_type(c_type):
-                    l(f'            {c_type}* tmp = J2C_Create{c_type}Array(env, types, (jobjectArray)field_object, &tmp_count);')
+            if is_struct_type(c_type):
+                if not ptr:
+                    l(f'            if (count) memset(out->{field_name}.Begin(), 0, sizeof({c_type}) * count);')
+                suffix = 'Ptr' if ptr else ''
+                l(f'            J2C_Create{c_type}{suffix}ArrayInPlace(env, types, (jobjectArray)field_object, out->{field_name}.Begin(), count);')
+            elif not ptr:
+                method = jni_type[1:].capitalize()
+                if jni_type == 'jchar':
+                    l(f'            jchar* chars = env->GetCharArrayElements((jcharArray)field_object, 0);')
+                    l(f'            if (count) memcpy(out->{field_name}.Begin(), chars, sizeof(char) * count);')
+                    l(f'            env->ReleaseCharArrayElements((jcharArray)field_object, chars, JNI_ABORT);')
                 else:
-                    l(f'            {c_type}* tmp = dmJNI::J2C_Create{jni_typestr}Array(env, ({jni_type}Array)field_object, &tmp_count);')
+                    l(f'            if (count) env->Get{method}ArrayRegion(({jni_type}Array)field_object, 0, count, ({jni_type}*)out->{field_name}.Begin());')
             else:
-                if is_struct_type(c_type):
-                    l(f'            {c_type}** tmp = J2C_Create{c_type}PtrArray(env, types, (jobjectArray)field_object, &tmp_count);')
-                else:
-                    print(f"C2J: Arrays of primitive pointers aren't supported: {struct_name}: {field_type} {field_name}")
-                    continue
+                print(f"C2J: Arrays of primitive pointers aren't supported: {struct_name}: {field_type} {field_name}")
+                continue
 
-            l(f'            out->{field_name}.Set(tmp, tmp_count, tmp_count, false);')
             l(f'            env->DeleteLocalRef(field_object);')
             l(f'        }}')
             l(f'    }}')

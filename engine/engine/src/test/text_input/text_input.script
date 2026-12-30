@@ -25,12 +25,34 @@ function on_message(self, message_id, message, sender)
     end
 end
 
+local function assert_no_pointer_data(action)
+    assert(action.x == nil and action.y == nil and action.dx == nil and action.dy == nil)
+    assert(action.screen_x == nil and action.screen_y == nil and action.screen_dx == nil and action.screen_dy == nil)
+    assert(action.touch == nil)
+end
+
 function on_input(self, action_id, action)
-    if action_id == hash("text") then
+    if action_id == nil and action.source == hash("mouse") then
+        assert(action.x ~= nil and action.y ~= nil)
+        self.mouse_moved = true
+    elseif action_id == hash("key") then
+        assert(action.source == hash("keyboard"))
+        assert_no_pointer_data(action)
+        if action.pressed then
+            assert(action.value == 1 and action.released == false and action.repeated == false)
+            self.key_pressed = true
+        end
+    elseif action_id == hash("text") then
         assert(action.source == hash("text"))
         assert(action.text == (expected_input_text or "A"))
-        assert(action.value == nil)
-        assert(action.pressed == nil)
+        if action.text == "G" then
+            assert(self.mouse_moved and self.key_pressed)
+        elseif action.text == "A" then
+            assert(self.mouse_moved and not self.key_pressed)
+        end
+        assert_no_pointer_data(action)
+        assert(action.value == nil and action.pressed == nil and action.released == nil and action.repeated == nil)
+        assert(action.acc_x == nil and action.acc_y == nil and action.acc_z == nil)
         self.script_ok = true
         maybe_done(self)
     end

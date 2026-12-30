@@ -15,6 +15,7 @@
 #include <string.h>
 #include <assert.h>
 #include <dmsdk/dlib/vmath.h>
+#include <dlib/memprofile.h>
 
 #include <dlib/array.h>
 #include <dlib/dstrings.h>
@@ -128,6 +129,7 @@ static GraphicsAdapterFunctionTable WebGPURegisterFunctionTable();
 static bool WebGPUIsSupported();
 static HContext WebGPUGetContext();
 static void WebGPUInvalidateBindGroups(WebGPUContext* context);
+static void WebGPUDestroyTexture(WebGPUTexture* texture);
 static GraphicsAdapter g_webgpu_adapter(ADAPTER_FAMILY_WEBGPU);
 static const uint32_t WEBGPU_DEVICE_REQUEST_RETRY_FRAMES = 60;
 // Process wide, so a lost callback of a device from a previous context never matches a later one
@@ -393,6 +395,56 @@ static void WebGPUGetTextureStorageDimensions(TextureFormat format, uint32_t wid
     *out_height = height;
 }
 
+static uint64_t WebGPUTextureStorageSize(TextureFormat format, const WGPUTextureDescriptor& desc)
+{
+    // Match promoted RGB formats, surface attachments and depth/stencil
+    // storage. WebGPU leaves the layout of Depth24Plus implementation-defined.
+    switch (desc.format)
+    {
+        case WGPUTextureFormat_RGBA8Unorm:
+        case WGPUTextureFormat_RGBA8UnormSrgb:
+        case WGPUTextureFormat_BGRA8Unorm:
+        case WGPUTextureFormat_BGRA8UnormSrgb:
+        {
+            format = TEXTURE_FORMAT_RGBA;
+            break;
+        }
+        case WGPUTextureFormat_Depth24Plus:
+        case WGPUTextureFormat_Depth24PlusStencil8:
+        case WGPUTextureFormat_Depth32Float:
+        {
+            format = TEXTURE_FORMAT_R32F;
+            break;
+        }
+        case WGPUTextureFormat_Stencil8:
+        {
+            format = TEXTURE_FORMAT_STENCIL;
+            break;
+        }
+        default:
+        {
+            break;
+        }
+    }
+
+    const bool volume = desc.dimension == WGPUTextureDimension_3D;
+    const uint32_t slices = desc.size.depthOrArrayLayers;
+    return EstimateTextureStorageSize(format, desc.size.width, desc.size.height, volume ? slices : 1, volume ? 1 : slices, desc.mipLevelCount, desc.sampleCount);
+}
+
+static void WebGPUReleaseTextureStorage(WebGPUTexture* texture)
+{
+    // External surface textures and views never own a charge.
+    if (texture->m_MemorySize)
+    {
+        g_WebGPUContext->m_BaseContext.m_Memory.Add(texture->m_MemoryType, -(int64_t) texture->m_MemorySize);
+        texture->m_MemorySize = 0;
+    }
+
+    wgpuTextureRelease(texture->m_Texture);
+    texture->m_Texture = NULL;
+}
+
 // Objects created on a lost device are recreated on first use after the device is restored.
 static inline bool WebGPUIsStale(uint32_t device_generation)
 {
@@ -415,8 +467,7 @@ static void WebGPUReleaseTextureResources(WebGPUTexture* texture)
 
     if (texture->m_Texture)
     {
-        wgpuTextureRelease(texture->m_Texture);
-        texture->m_Texture = NULL;
+        WebGPUReleaseTextureStorage(texture);
     }
 }
 
@@ -488,6 +539,14 @@ static bool WebGPURealizeTexture(WebGPUTexture* texture, WGPUTextureFormat forma
         if (!texture->m_Texture)
             return false;
         texture->m_DeviceGeneration = g_WebGPUContext->m_DeviceGeneration;
+
+        MemoryTracker& memory = g_WebGPUContext->m_BaseContext.m_Memory;
+        if (memory.m_Enabled)
+        {
+            texture->m_MemoryType = (desc.usage & WGPUTextureUsage_RenderAttachment) ? MEMORY_TYPE_RENDER_TARGET : MEMORY_TYPE_TEXTURE;
+            texture->m_MemorySize = WebGPUTextureStorageSize(texture->m_Base.m_Format, desc);
+            memory.Add(texture->m_MemoryType, texture->m_MemorySize);
+        }
     }
     {
 #if defined(DM_GRAPHICS_WEBGPU2)
@@ -530,8 +589,7 @@ static bool WebGPURealizeTexture(WebGPUTexture* texture, WGPUTextureFormat forma
         texture->m_TextureView = wgpuTextureCreateView(texture->m_Texture, &desc);
         if (!texture->m_TextureView)
         {
-            wgpuTextureRelease(texture->m_Texture);
-            texture->m_Texture = NULL;
+            WebGPUReleaseTextureStorage(texture);
             return false;
         }
     }
@@ -599,6 +657,7 @@ static bool WebGPUCreateCubeMapDepthStencilViews(WebGPURenderTarget* rt, WebGPUT
 
 static void WebGPUSetTextureInternal(WebGPUTexture* texture, const TextureParams& params)
 {
+    DM_MEMORY_SCOPE("Texture");
     switch (params.m_Format)
     {
         case TEXTURE_FORMAT_DEPTH:
@@ -677,8 +736,7 @@ static void WebGPUSetTextureInternal(WebGPUTexture* texture, const TextureParams
                                         ((is_array_texture || is_cube_texture) && texture->m_Base.m_PageCount != texture_layer_count);
         if (texture->m_Texture && (texture->m_Format != upload_format || dimensions_changed))
         {
-            wgpuTextureRelease(texture->m_Texture);
-            texture->m_Texture = NULL;
+            WebGPUReleaseTextureStorage(texture);
             wgpuTextureViewRelease(texture->m_TextureView);
             texture->m_TextureView = NULL;
         }
@@ -1038,15 +1096,19 @@ static WGPUComputePipeline WebGPUCreateCheckedComputePipeline(WebGPUContext* con
             dmLogWarning("Timed out preparing WebGPU compute pipeline.");
             return 0;
         }
-#if defined(__EMSCRIPTEN__)
-        emscripten_sleep(1);
-#else
+
+#if defined(DM_GRAPHICS_WEBGPU2)
+        // Yielding to JavaScript alone can leave AllowProcessEvents callbacks queued.
         wgpuInstanceProcessEvents(context->m_Instance);
+#endif
         if (!request->m_Done)
         {
+#if defined(__EMSCRIPTEN__)
+            emscripten_sleep(1);
+#else
             dmTime::Sleep(1000);
-        }
 #endif
+        }
     }
 
     WGPUComputePipeline pipeline = request->m_Pipeline;
@@ -1391,6 +1453,8 @@ static void WebGPUSetSwapInterval(HContext _context, uint32_t swap_interval)
 }
 #endif
 
+static void WebGPUConfigureMainRenderTarget(WebGPUContext* context, uint32_t width, uint32_t height);
+
 static void WebGPUConfigure(WebGPUContext* context, uint32_t width, uint32_t height)
 {
     // configure
@@ -1437,6 +1501,11 @@ static void WebGPUConfigure(WebGPUContext* context, uint32_t width, uint32_t hei
         context->m_SurfaceNeedsConfigure = 0;
     }
 
+    WebGPUConfigureMainRenderTarget(context, width, height);
+}
+
+static void WebGPUConfigureMainRenderTarget(WebGPUContext* context, uint32_t width, uint32_t height)
+{
     // A presentation-mode change does not require new render attachments.
     if (context->m_MainRenderTarget && context->m_MainRenderTarget->m_Width == width && context->m_MainRenderTarget->m_Height == height)
         return;
@@ -1487,7 +1556,7 @@ static void WebGPUConfigure(WebGPUContext* context, uint32_t width, uint32_t hei
         WebGPUTexture* textureColor = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget->m_Base.m_TextureColor[0]);
         if (textureColor)
         {
-            delete textureColor;
+            WebGPUDestroyTexture(textureColor);
             context->m_BaseContext.m_AssetHandleContainer.Release(context->m_MainRenderTarget->m_Base.m_TextureColor[0]);
         }
         {
@@ -1521,7 +1590,7 @@ static void WebGPUConfigure(WebGPUContext* context, uint32_t width, uint32_t hei
     WebGPUTexture* textureDepthStencil = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget->m_Base.m_TextureDepthStencil);
     if (textureDepthStencil)
     {
-        delete textureDepthStencil;
+        WebGPUDestroyTexture(textureDepthStencil);
         context->m_BaseContext.m_AssetHandleContainer.Release(context->m_MainRenderTarget->m_Base.m_TextureDepthStencil);
     }
     {
@@ -1965,12 +2034,36 @@ static bool WebGPUCreateSurface(WebGPUContext* context)
     return surface_initialized;
 }
 
+static WGPUBuffer WebGPUCreateBuffer(WebGPUContext* context, const WGPUBufferDescriptor& desc, MemoryType type)
+{
+    WGPUBuffer buffer = wgpuDeviceCreateBuffer(context->m_Device, &desc);
+    if (buffer)
+    {
+        context->m_BaseContext.m_Memory.Add(type, desc.size);
+    }
+
+    return buffer;
+}
+
+static void WebGPUReleaseBuffer(WGPUBuffer buffer, MemoryType type, uint64_t size)
+{
+    if (buffer)
+    {
+        g_WebGPUContext->m_BaseContext.m_Memory.Add(type, -(int64_t) size);
+    }
+
+    wgpuBufferRelease(buffer);
+}
+
 static void WebGPUDestroyTexture(WebGPUTexture* texture)
 {
     if (texture->m_RenderTargetView)
         wgpuTextureViewRelease(texture->m_RenderTargetView);
     if (texture->m_Texture)
-        wgpuTextureRelease(texture->m_Texture);
+    {
+        WebGPUReleaseTextureStorage(texture);
+    }
+
     if (texture->m_TextureView)
         wgpuTextureViewRelease(texture->m_TextureView);
     delete texture;
@@ -2053,7 +2146,7 @@ static void WebGPUReleaseScratchUniformBuffers(WebGPUContext* context)
         context->m_CurrentScratchUniforms.m_Allocs.Pop();
         if (alloc->m_Buffer)
         {
-            wgpuBufferRelease(alloc->m_Buffer);
+            WebGPUReleaseBuffer(alloc->m_Buffer, MEMORY_TYPE_UNIFORM_BUFFER, alloc->m_Size);
             alloc->m_Size = alloc->m_Used = 0;
             alloc->m_Buffer = NULL;
         }
@@ -2271,6 +2364,7 @@ static HContext WebGPUNewContext(const ContextParams& params)
     {
         g_WebGPUContext = (WebGPUContext*)malloc(sizeof(WebGPUContext));
         memset(g_WebGPUContext, 0, sizeof(*g_WebGPUContext));
+        g_WebGPUContext->m_BaseContext.m_Memory.Initialize();
         g_WebGPUContext->m_BindGroupPool = new dmObjectPool<WebGPUBindGroup>();
         if (InitializeWebGPUContext(g_WebGPUContext, params))
             return (HContext) g_WebGPUContext;
@@ -3084,8 +3178,7 @@ static void WebGPUBeginFrame(HContext _context)
             {
                 if (textureColor->m_Texture)
                 {
-                    wgpuTextureRelease(textureColor->m_Texture);
-                    textureColor->m_Texture = NULL;
+                    WebGPUReleaseTextureStorage(textureColor);
                     assert(textureColor->m_TextureView);
                     wgpuTextureViewRelease(textureColor->m_TextureView);
                     textureColor->m_TextureView = NULL;
@@ -3107,8 +3200,7 @@ static void WebGPUBeginFrame(HContext _context)
         {
             if (textureDepthStencil->m_Texture)
             {
-                wgpuTextureRelease(textureDepthStencil->m_Texture);
-                textureDepthStencil->m_Texture = NULL;
+                WebGPUReleaseTextureStorage(textureDepthStencil);
                 assert(textureDepthStencil->m_TextureView);
                 wgpuTextureViewRelease(textureDepthStencil->m_TextureView);
                 textureDepthStencil->m_TextureView = NULL;
@@ -3163,8 +3255,7 @@ static void WebGPUFlip(HContext _context)
                 texture = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget->m_TextureResolve[0]);
             if (texture->m_Texture)
             {
-                wgpuTextureRelease(texture->m_Texture);
-                texture->m_Texture = NULL;
+                WebGPUReleaseTextureStorage(texture);
             }
             if (texture->m_TextureView)
             {
@@ -3177,8 +3268,7 @@ static void WebGPUFlip(HContext _context)
             WebGPUTexture* texture = GetAssetFromContainer<WebGPUTexture>(context->m_BaseContext.m_AssetHandleContainer, context->m_MainRenderTarget->m_Base.m_TextureDepthStencil);
             if (texture->m_Texture)
             {
-                wgpuTextureRelease(texture->m_Texture);
-                texture->m_Texture = NULL;
+                WebGPUReleaseTextureStorage(texture);
             }
             if (texture->m_TextureView)
             {
@@ -3222,7 +3312,8 @@ static void WebGPUWriteBuffer(WebGPUContext* context, WebGPUBuffer* buffer, size
     if (buffer->m_Buffer && WebGPUIsStale(buffer->m_DeviceGeneration))
     {
         // Recreated with the previous capacity; content outside this write reads as zeros
-        wgpuBufferRelease(buffer->m_Buffer);
+        const MemoryType type = (buffer->m_Usage & WGPUBufferUsage_Index) ? MEMORY_TYPE_INDEX_BUFFER : MEMORY_TYPE_VERTEX_BUFFER;
+        WebGPUReleaseBuffer(buffer->m_Buffer, type, DM_ALIGN64(buffer->m_Base.m_Size, write_alignment));
         buffer->m_Buffer         = NULL;
         buffer->m_LastRenderPass = 0;
     }
@@ -3239,7 +3330,8 @@ static void WebGPUWriteBuffer(WebGPUContext* context, WebGPUBuffer* buffer, size
         // Keep the engine-facing size exact, but leave room for padding when
         // the data ends mid-word. queue.writeBuffer() requires four-byte writes.
         desc.size                 = DM_ALIGN(buffer_size, write_alignment);
-        buffer->m_Buffer          = wgpuDeviceCreateBuffer(context->m_Device, &desc);
+        const MemoryType type     = (desc.usage & WGPUBufferUsage_Index) ? MEMORY_TYPE_INDEX_BUFFER : MEMORY_TYPE_VERTEX_BUFFER;
+        buffer->m_Buffer          = WebGPUCreateBuffer(context, desc, type);
         buffer->m_DeviceGeneration = context->m_DeviceGeneration;
         buffer->m_Base.m_Size     = (uint32_t) buffer_size;
         buffer->m_Used            = dmMath::Max(buffer->m_Used, offset + size);
@@ -3280,9 +3372,9 @@ static void WebGPUWriteBuffer(WebGPUContext* context, WebGPUBuffer* buffer, size
 }
 
 #if defined(DM_GRAPHICS_WEBGPU2)
-static WGPUBuffer WebGPUCreateBuffer(WebGPUContext* context, uint64_t size, WGPUBufferUsage usage, uint32_t* device_generation)
+static WGPUBuffer WebGPUCreateDeviceBuffer(WebGPUContext* context, uint64_t size, WGPUBufferUsage usage, MemoryType type, uint32_t* device_generation)
 #else
-static WGPUBuffer WebGPUCreateBuffer(WebGPUContext* context, uint64_t size, WGPUBufferUsageFlags usage, uint32_t* device_generation)
+static WGPUBuffer WebGPUCreateDeviceBuffer(WebGPUContext* context, uint64_t size, WGPUBufferUsageFlags usage, MemoryType type, uint32_t* device_generation)
 #endif
 {
 #if defined(DM_GRAPHICS_WEBGPU2)
@@ -3293,7 +3385,7 @@ static WGPUBuffer WebGPUCreateBuffer(WebGPUContext* context, uint64_t size, WGPU
     desc.size          = size;
     desc.usage         = usage;
     *device_generation = context->m_DeviceGeneration;
-    return wgpuDeviceCreateBuffer(context->m_Device, &desc);
+    return WebGPUCreateBuffer(context, desc, type);
 }
 
 // Uniform buffers have no resource to reload them from, so a buffer recreated on a new device is
@@ -3307,10 +3399,11 @@ static bool WebGPUEnsureUniformBuffer(WebGPUContext* context, WebGPUUniformBuffe
 
     if (ubo->m_Buffer)
     {
-        wgpuBufferRelease(ubo->m_Buffer);
+        WebGPUReleaseBuffer(ubo->m_Buffer, MEMORY_TYPE_UNIFORM_BUFFER, ubo->m_BaseUniformBuffer.m_Size);
     }
 
-    ubo->m_Buffer = WebGPUCreateBuffer(context, ubo->m_BaseUniformBuffer.m_Size, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst, &ubo->m_DeviceGeneration);
+    ubo->m_Buffer = WebGPUCreateDeviceBuffer(context, ubo->m_BaseUniformBuffer.m_Size, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst,
+                                             MEMORY_TYPE_UNIFORM_BUFFER, &ubo->m_DeviceGeneration);
     wgpuQueueWriteBuffer(context->m_Queue, ubo->m_Buffer, 0, ubo->m_Data, ubo->m_BaseUniformBuffer.m_Size);
     return true;
 }
@@ -3409,7 +3502,7 @@ static void WebGPUDeleteUniformBuffer(HContext _context, HUniformBuffer uniform_
     WebGPUDisableUniformBuffer(_context, uniform_buffer);
     WebGPUInvalidateBindGroups((WebGPUContext*)_context);
 
-    wgpuBufferRelease(ubo->m_Buffer);
+    WebGPUReleaseBuffer(ubo->m_Buffer, MEMORY_TYPE_UNIFORM_BUFFER, ubo->m_BaseUniformBuffer.m_Size);
     free(ubo->m_Data);
     delete ubo;
 }
@@ -3426,12 +3519,12 @@ static bool WebGPUEnsureStorageBuffer(WebGPUContext* context, WebGPUStorageBuffe
     const bool stale = buffer->m_Buffer != NULL;
     if (stale)
     {
-        wgpuBufferRelease(buffer->m_Buffer);
+        WebGPUReleaseBuffer(buffer->m_Buffer, MEMORY_TYPE_STORAGE_BUFFER, buffer->m_Base.m_Size);
     }
 
-    buffer->m_Buffer = WebGPUCreateBuffer(context, buffer->m_Base.m_Size,
-                                          WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc | WGPUBufferUsage_Vertex | WGPUBufferUsage_Indirect,
-                                          &buffer->m_DeviceGeneration);
+    buffer->m_Buffer = WebGPUCreateDeviceBuffer(context, buffer->m_Base.m_Size,
+                                                WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc | WGPUBufferUsage_Vertex | WGPUBufferUsage_Indirect,
+                                                MEMORY_TYPE_STORAGE_BUFFER, &buffer->m_DeviceGeneration);
     if (stale)
     {
         wgpuQueueWriteBuffer(context->m_Queue, buffer->m_Buffer, 0, buffer->m_Data, buffer->m_Base.m_Size);
@@ -3486,7 +3579,7 @@ static void WebGPUDeleteStorageBuffer(HContext _context, HStorageBuffer storage_
     // Recorded commands retain their own references. Drop cache ownership of
     // the old native buffer, including groups for programs no longer selected.
     WebGPUInvalidateBindGroups((WebGPUContext*) _context);
-    wgpuBufferRelease(buffer->m_Buffer);
+    WebGPUReleaseBuffer(buffer->m_Buffer, MEMORY_TYPE_STORAGE_BUFFER, buffer->m_Base.m_Size);
     free(buffer->m_Data);
     delete buffer;
 }
@@ -3499,7 +3592,7 @@ static void WebGPUSetStorageBufferData(HContext _context, HStorageBuffer storage
     if (size != buffer->m_Base.m_Size)
     {
         WebGPUInvalidateBindGroups(context);
-        wgpuBufferRelease(buffer->m_Buffer);
+        WebGPUReleaseBuffer(buffer->m_Buffer, MEMORY_TYPE_STORAGE_BUFFER, buffer->m_Base.m_Size);
         buffer->m_Buffer = NULL;
         buffer->m_Base.m_Size = size;
         free(buffer->m_Data);
@@ -3581,7 +3674,7 @@ static void WebGPUDeleteVertexBuffer(HVertexBuffer buffer)
     WebGPUBuffer* gpu_buffer = (WebGPUBuffer*)buffer;
     if (gpu_buffer->m_Buffer)
     {
-        wgpuBufferRelease(gpu_buffer->m_Buffer);
+        WebGPUReleaseBuffer(gpu_buffer->m_Buffer, MEMORY_TYPE_VERTEX_BUFFER, DM_ALIGN64(gpu_buffer->m_Base.m_Size, 4));
     }
     delete gpu_buffer;
 }
@@ -3596,7 +3689,7 @@ static void WebGPUSetVertexBufferData(HVertexBuffer buffer, uint32_t size, const
     WebGPUBuffer* gpu_buffer = (WebGPUBuffer*)buffer;
     if (gpu_buffer->m_Buffer && gpu_buffer->m_Base.m_Size < size)
     {
-        wgpuBufferRelease(gpu_buffer->m_Buffer);
+        WebGPUReleaseBuffer(gpu_buffer->m_Buffer, MEMORY_TYPE_VERTEX_BUFFER, DM_ALIGN64(gpu_buffer->m_Base.m_Size, 4));
         gpu_buffer->m_Buffer = NULL;
         gpu_buffer->m_Used = gpu_buffer->m_Base.m_Size = 0;
         gpu_buffer->m_LastRenderPass = 0;
@@ -3646,7 +3739,10 @@ static void WebGPUDeleteIndexBuffer(HIndexBuffer _buffer)
     TRACE_CALL;
     WebGPUBuffer* buffer = (WebGPUBuffer*)_buffer;
     if (buffer->m_Buffer)
-        wgpuBufferRelease(buffer->m_Buffer);
+    {
+        WebGPUReleaseBuffer(buffer->m_Buffer, MEMORY_TYPE_INDEX_BUFFER, DM_ALIGN64(buffer->m_Base.m_Size, 4));
+    }
+
     delete buffer;
 }
 
@@ -3659,7 +3755,7 @@ static void WebGPUSetIndexBufferData(HIndexBuffer _buffer, uint32_t size, const 
     WebGPUBuffer* buffer = (WebGPUBuffer*)_buffer;
     if (buffer->m_Buffer && buffer->m_Base.m_Size < size)
     {
-        wgpuBufferRelease(buffer->m_Buffer);
+        WebGPUReleaseBuffer(buffer->m_Buffer, MEMORY_TYPE_INDEX_BUFFER, DM_ALIGN64(buffer->m_Base.m_Size, 4));
         buffer->m_Buffer = NULL;
         buffer->m_Used = buffer->m_Base.m_Size = 0;
         buffer->m_LastRenderPass = 0;
@@ -4266,7 +4362,7 @@ static void WebGPUUpdateBindGroups(WebGPUContext* context)
 #endif
                                     desc.usage                = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
                                     desc.size                 = std::max(uint16_t(16 * 1024), pgm_res.m_Res->m_BindingInfo.m_BlockSize);
-                                    alloc->m_Buffer           = wgpuDeviceCreateBuffer(context->m_Device, &desc);
+                                    alloc->m_Buffer           = WebGPUCreateBuffer(context, desc, MEMORY_TYPE_UNIFORM_BUFFER);
                                     alloc->m_Size             = desc.size;
                                 }
                                 if (context->m_CurrentScratchUniforms.m_Allocs.Full())
@@ -5632,6 +5728,8 @@ static void WebGPUReplaceTextureResources(WebGPUTexture* destination, WebGPUText
     WebGPUReleaseTextureResources(destination);
     destination->m_Base             = source->m_Base;
     destination->m_Texture          = source->m_Texture;
+    destination->m_MemoryType       = source->m_MemoryType;
+    destination->m_MemorySize       = source->m_MemorySize;
     destination->m_TextureView      = source->m_TextureView;
     destination->m_RenderTargetView = source->m_RenderTargetView;
     destination->m_Sampler          = source->m_Sampler;

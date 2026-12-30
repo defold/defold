@@ -15,6 +15,7 @@
 #include <assert.h>
 #include <string.h>
 
+#include <dlib/memprofile.h>
 #include <dlib/log.h>
 #include <dlib/dstrings.h>
 #include <dlib/math.h>
@@ -189,6 +190,7 @@ namespace dmHID
 
     bool Init(HContext context)
     {
+        DM_MEMORY_SCOPE("Input/HID");
         if (context != 0x0)
         {
             if (!context->m_Window)
@@ -363,24 +365,29 @@ namespace dmHID
         return prev_state_hash != context->m_StateHash;
     }
 
-    static void GetGamepadDeviceNameRaw(HContext context, NativeContextUserData* user_data, HGamepad gamepad, char name[MAX_GAMEPAD_NAME_LENGTH])
+    static GamepadDriver* GetGamepadDriver(HContext context, HGamepad gamepad)
     {
+        if (gamepad->m_Driver == DRIVER_HANDLE_FREE || IsVirtualGamepad(gamepad))
+        {
+            return 0;
+        }
+
+        NativeContextUserData* user_data = (NativeContextUserData*) context->m_NativeContextUserData;
         assert(gamepad->m_Driver < user_data->m_GamepadDrivers.Size());
-        GamepadDriver* driver = user_data->m_GamepadDrivers[gamepad->m_Driver];
-        driver->m_GetGamepadDeviceName(context, driver, gamepad, name);
+        return user_data->m_GamepadDrivers[gamepad->m_Driver];
     }
 
     void GetGamepadDeviceName(HContext context, HGamepad gamepad, char name[MAX_GAMEPAD_NAME_LENGTH])
     {
-        NativeContextUserData* user_data = (NativeContextUserData*) context->m_NativeContextUserData;
-
-        name[0] = 0;
-        if (gamepad->m_Driver == DRIVER_HANDLE_FREE)
+        GamepadDriver* driver = GetGamepadDriver(context, gamepad);
+        if (!driver)
         {
+            dmStrlCpy(name, GetVirtualGamepadName(gamepad, ""), MAX_GAMEPAD_NAME_LENGTH);
             return;
         }
 
-        GetGamepadDeviceNameRaw(context, user_data, gamepad, name);
+        name[0] = 0;
+        driver->m_GetGamepadDeviceName(context, driver, gamepad, name);
         if (!gamepad->m_LayoutLegacy)
         {
             GamepadGuid guid = {};
@@ -399,42 +406,28 @@ namespace dmHID
 
     bool GetGamepadDeviceGuid(HContext context, HGamepad gamepad, GamepadGuid* guid)
     {
-        NativeContextUserData* user_data = (NativeContextUserData*) context->m_NativeContextUserData;
-
-        if (gamepad->m_Driver == DRIVER_HANDLE_FREE)
-        {
-            return false;
-        }
-
-        assert(gamepad->m_Driver < user_data->m_GamepadDrivers.Size());
-        GamepadDriver* driver = user_data->m_GamepadDrivers[gamepad->m_Driver];
-        return driver->m_GetGamepadDeviceGuid(context, driver, gamepad, guid);
+        GamepadDriver* driver = GetGamepadDriver(context, gamepad);
+        return driver && driver->m_GetGamepadDeviceGuid(context, driver, gamepad, guid);
     }
 
     uint32_t GetGamepadMappingSupport(HContext context, HGamepad gamepad)
     {
-        NativeContextUserData* user_data = (NativeContextUserData*) context->m_NativeContextUserData;
-        if (gamepad->m_Driver == DRIVER_HANDLE_FREE)
-            return GAMEPAD_MAPPING_SUPPORT_NONE;
-
-        assert(gamepad->m_Driver < user_data->m_GamepadDrivers.Size());
-        GamepadDriver* driver = user_data->m_GamepadDrivers[gamepad->m_Driver];
-        if (driver->m_GetGamepadMappingSupport)
+        GamepadDriver* driver = GetGamepadDriver(context, gamepad);
+        if (driver && driver->m_GetGamepadMappingSupport)
+        {
             return driver->m_GetGamepadMappingSupport(context, driver, gamepad);
+        }
 
         return GAMEPAD_MAPPING_SUPPORT_NONE;
     }
 
     void SetGamepadMapping(HContext context, HGamepad gamepad, const char* mapping)
     {
-        NativeContextUserData* user_data = (NativeContextUserData*) context->m_NativeContextUserData;
-        if (gamepad->m_Driver == DRIVER_HANDLE_FREE)
-            return;
-
-        assert(gamepad->m_Driver < user_data->m_GamepadDrivers.Size());
-        GamepadDriver* driver = user_data->m_GamepadDrivers[gamepad->m_Driver];
-        if (driver->m_SetGamepadMapping)
+        GamepadDriver* driver = GetGamepadDriver(context, gamepad);
+        if (driver && driver->m_SetGamepadMapping)
+        {
             driver->m_SetGamepadMapping(context, driver, gamepad, mapping);
+        }
     }
 
     void ResetKeyboard(HContext context)

@@ -104,7 +104,7 @@ TEST(RenderCommandFrame, GenericOperandsDefaultToCameraInheritance)
 TEST(RenderCommandFrame, OwnsOperandData)
 {
     RenderFrameLimits limits = { 4096, 16, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     BeginRenderFrame(frame, 31);
     const uint8_t prefix = 0;
     uint32_t prefix_table;
@@ -160,7 +160,7 @@ TEST(RenderCommandFrame, OwnsOperandData)
 TEST(RenderCommandFrame, ConstantsArePerCommand)
 {
     RenderFrameLimits limits = { 4096, 16, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     BeginRenderFrame(frame, 32);
     HNamedConstantBuffer constants = NewNamedConstantBuffer();
     dmhash_t name = dmHashString64("tint");
@@ -188,7 +188,7 @@ TEST(RenderCommandFrame, ConstantsArePerCommand)
 TEST(RenderCommandFrame, ConstantGrowthPreservesSnapshotsAndReusesStorage)
 {
     const RenderFrameLimits limits = { 1, 2, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     const dmhash_t name = dmHashString64("tint");
     dmVMath::Vector4 values[8192];
     uint64_t retained_capacity = 0;
@@ -199,14 +199,14 @@ TEST(RenderCommandFrame, ConstantGrowthPreservesSnapshotsAndReusesStorage)
         values[0] = dmVMath::Vector4((float)capture + 1.0f);
         SetNamedConstant(constants, name, values, 1);
         HNamedConstantBuffer first;
-        ASSERT_EQ(RENDER_FRAME_OK, CopyRenderCommandConstants(frame, constants, &first));
+        ASSERT_EQ(RENDER_FRAME_OK, CopyRenderCommandConstants(frame, constants, &first, 0));
         for (uint32_t i = 0; i < 8192; ++i)
         {
             values[i] = dmVMath::Vector4((float)(capture + i + 3));
         }
         SetNamedConstant(constants, name, values, 8192);
         HNamedConstantBuffer second;
-        ASSERT_EQ(RENDER_FRAME_OK, CopyRenderCommandConstants(frame, constants, &second));
+        ASSERT_EQ(RENDER_FRAME_OK, CopyRenderCommandConstants(frame, constants, &second, 0));
         DeleteNamedConstantBuffer(constants);
         ASSERT_EQ(RENDER_FRAME_OK, SealRenderFrame(frame));
 
@@ -239,11 +239,80 @@ TEST(RenderCommandFrame, ConstantGrowthPreservesSnapshotsAndReusesStorage)
     DeleteRenderFrame(frame);
 }
 
+// Packing mixed-size snapshots must preserve aligned, independent values across
+// block boundaries, even after deleting the source and reusing the frame.
+TEST(RenderCommandFrame, PackedConstantBlocks)
+{
+    const RenderFrameLimits limits = { 0, 8, 0 };
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
+    const dmhash_t tint = dmHashString64("tint");
+    const dmhash_t matrix = dmHashString64("matrix");
+    HNamedConstantBuffer copies[1024];
+    for (uint32_t capture = 0; capture < 2; ++capture)
+    {
+        BeginRenderFrame(frame, capture + 1);
+        HNamedConstantBuffer source = NewNamedConstantBuffer();
+        uint32_t table = UINT32_MAX;
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(copies); ++i)
+        {
+            ClearNamedConstantBuffer(source);
+            dmVMath::Vector4 value((float)(i + capture));
+            SetNamedConstant(source, tint, &value, 1);
+            if (i & 1)
+            {
+                dmVMath::Vector4 columns[] = { value, value, value, value };
+                SetNamedConstant(source, matrix, columns, 4, dmRenderDDF::MaterialDesc::CONSTANT_TYPE_USER_MATRIX4);
+            }
+
+            ASSERT_EQ(RENDER_FRAME_OK, CopyRenderCommandConstants(frame, source, &copies[i], &table));
+        }
+
+        DeleteNamedConstantBuffer(source);
+        ASSERT_EQ(RENDER_FRAME_OK, SealRenderFrame(frame));
+        const RenderFrameView& view = *GetRenderFrameView(frame);
+        ASSERT_GT(view.m_Usage.m_TableCount, 1u);
+        ASSERT_EQ(view.m_Usage.m_TableCount, table + 1);
+        uint64_t bytes = 0;
+        for (uint32_t i = 0; i < view.m_Usage.m_TableCount; ++i)
+        {
+            ASSERT_EQ(1u, view.m_Tables[i].m_Stride);
+            bytes += view.m_Tables[i].m_Count;
+        }
+
+        ASSERT_EQ(bytes, view.m_Usage.m_DynamicPayloadBytes);
+        if (capture)
+        {
+            ASSERT_EQ(0u, view.m_Usage.m_DynamicAllocationCount);
+        }
+
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(copies); ++i)
+        {
+            AssertConstant(copies[i], tint, (float)(i + capture));
+            ASSERT_EQ(1u + (i & 1), GetNamedConstantCount(copies[i]));
+            if (i & 1)
+            {
+                dmVMath::Vector4* values;
+                uint32_t count;
+                dmRenderDDF::MaterialDesc::ConstantType type;
+                ASSERT_TRUE(GetNamedConstant(copies[i], matrix, &values, &count, &type));
+                ASSERT_EQ(0u, (uintptr_t)values & 15);
+                ASSERT_EQ(4u, count);
+                ASSERT_EQ(dmRenderDDF::MaterialDesc::CONSTANT_TYPE_USER_MATRIX4, type);
+                ASSERT_EQ((float)(i + capture), values[3].getW());
+            }
+        }
+
+        ResetRenderFrame(frame);
+    }
+
+    DeleteRenderFrame(frame);
+}
+
 // Verifies partial capture remains unpublished and cancellation reuses all arena storage.
 TEST(RenderCommandFrame, PartialCaptureFailure)
 {
     RenderFrameLimits limits = { sizeof(Predicate), 4, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     BeginRenderFrame(frame, 33);
     Predicate predicate = {};
     FrustumOptions frustum;
@@ -268,7 +337,7 @@ TEST(RenderCommandFrame, PartialCaptureFailure)
 TEST(RenderCommandFrame, ResourceDependencyDescriptors)
 {
     RenderFrameLimits limits = { 1024, 8, 0 };
-    HRenderFrameStorage frame = NewRenderFrame(limits);
+    HRenderFrameStorage frame = NewRenderFrame(limits, false);
     BeginRenderFrame(frame, 35);
     Command sources[] = {
         Command(COMMAND_TYPE_ENABLE_TEXTURE, 0, 0, 11),
@@ -329,7 +398,7 @@ class RenderCommandReplay : public jc_test_base_class
         render_params.m_MaxBatches = 1;
         m_Context = NewRenderContext(m_Graphics, render_params);
         RenderFrameLimits limits = { 16384, 64, 0 };
-        m_Frame = NewRenderFrame(limits);
+        m_Frame = NewRenderFrame(limits, false);
         BeginRenderFrame(m_Frame, 36);
     }
 
@@ -660,7 +729,7 @@ TEST_F(RenderCommandReplay, DerivedLimitsCoverDefaultCommands)
         m_Context->m_Recording.m_RenderScriptContext.m_CommandBufferSize = command_capacity;
         RenderFrameLimits limits;
         ASSERT_EQ(RENDER_FRAME_OK, CalculateRenderFrameLimits(m_Context, component_limits, &limits));
-        HRenderFrameStorage frame = NewRenderFrame(limits);
+        HRenderFrameStorage frame = NewRenderFrame(limits, false);
         ASSERT_NE((HRenderFrameStorage)0, frame);
         BeginRenderFrame(frame, command_capacity + 1);
         RenderFrameInfo info = GetRenderFrameInfo(m_Context);

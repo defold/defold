@@ -172,7 +172,7 @@ namespace dmRender
                     return result;
                 }
                 HNamedConstantBuffer constants;
-                result = CopyRenderCommandConstants(frame, (HNamedConstantBuffer)source.m_Operands[1], &constants);
+                result = CopyRenderCommandConstants(frame, (HNamedConstantBuffer)source.m_Operands[1], &constants, 0);
                 destination->m_Operands[1] = (uint64_t)constants;
                 return result;
             }
@@ -183,7 +183,7 @@ namespace dmRender
             case COMMAND_TYPE_DISPATCH_COMPUTE:
             {
                 HNamedConstantBuffer constants;
-                RenderFrameResult result = CopyRenderCommandConstants(frame, (HNamedConstantBuffer)source.m_Operands[3], &constants);
+                RenderFrameResult result = CopyRenderCommandConstants(frame, (HNamedConstantBuffer)source.m_Operands[3], &constants, 0);
                 destination->m_Operands[3] = (uint64_t)constants;
                 return result;
             }

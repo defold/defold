@@ -113,6 +113,7 @@ namespace
     {
         Probe*                                m_Probe;
         dmGameSystem::HComponentRenderContext m_CaptureOwner;
+        void*                                 m_SharedResource;
         uint32_t                              m_Index;
         uint8_t                               m_FailCapture : 1;
         uint8_t                               m_ObserveRetirement : 1;
@@ -337,6 +338,13 @@ namespace
                 return result;
         }
         return world->m_Type->m_FailCapture ? dmRender::RENDER_FRAME_INVALID_ARGUMENT : dmRender::RENDER_FRAME_OK;
+    }
+
+    static dmRender::RenderFrameResult CaptureSharedResource(const dmGameSystem::ComponentRenderCaptureParams& params)
+    {
+        ArtificialType* type = (ArtificialType*)params.m_Context;
+        dmRender::RenderFrameResult result = dmGameSystem::RetainComponentRenderResource(params, type->m_SharedResource);
+        return result == dmRender::RENDER_FRAME_OK ? Capture(params) : result;
     }
 
     static dmRender::RenderFrameResult CaptureWithNestedAttempt(const dmGameSystem::ComponentRenderCaptureParams& params)
@@ -779,7 +787,7 @@ namespace
         animation.m_DeleteWorldFunction = dmGameObject::CompAnimDeleteWorld;
         animation.m_AddToUpdateFunction = dmGameObject::CompAnimAddToUpdate;
         animation.m_UpdateFunction = dmGameObject::CompAnimUpdate;
-        dmGameObject::Result game_result = dmGameSystem::RegisterComponentType(fixture->m_Context, animation);
+        dmGameObject::Result game_result = dmGameSystem::RegisterComponentType(fixture->m_Context, animation, 0);
         assert(game_result == dmGameObject::RESULT_OK);
 
         (void)game_result;
@@ -1282,8 +1290,50 @@ TEST(ComponentRender, ModeIndependentFramePipeline)
     }
 }
 
-// Only wholly legacy inline rendering bypasses synchronous mutation barriers; captured
-// components, consumer preparation and threaded execution retain protection independently.
+// Two component types share one resource reference per frame. A failed capture
+// releases it immediately and the next capture must acquire it again.
+TEST(ComponentRender, SharedResourceAcrossComponentTypes)
+{
+    ComponentRenderFixture fixture;
+    NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 2, false);
+    WorkerRecreation state = {};
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(fixture.m_Factory, "sharedc", &state, 0,
+                                                              CreateWorkerResource, 0, DestroyUnusedResource, 0));
+    uint32_t value = 0;
+    void* resource = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(fixture.m_Factory, "/test.sharedc", &value, sizeof(value), &resource));
+    dmGameSystem::ComponentRenderType type = MakeRenderType(&fixture.m_Probe);
+    type.m_Capture = CaptureSharedResource;
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        fixture.m_Types[i].m_SharedResource = resource;
+        ASSERT_EQ(dmGameObject::RESULT_OK, dmGameSystem::RegisterComponentRenderType(fixture.m_Render, i, type));
+    }
+
+    dmGameObject::HCollection collection = NewCollection(&fixture, "shared_resources");
+    fixture.m_Types[0].m_FailCapture = true;
+    ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
+    ASSERT_FALSE(dmGameSystem::Render(fixture.m_Context, collection));
+    ASSERT_EQ(1u, dmResource::GetRefCount(fixture.m_Factory, resource));
+    ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
+
+    fixture.m_Types[0].m_FailCapture = false;
+    ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
+    ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
+    ASSERT_EQ(2u, dmResource::GetRefCount(fixture.m_Factory, resource));
+    dmRender::HRenderFrameStorage frame = dmGameSystem::GetComponentRenderFrame(fixture.m_Render);
+    ASSERT_EQ(3u, dmRender::GetRenderFrameUsage(frame).m_ReferenceCount); // Two worlds and one resource.
+    ASSERT_TRUE(dmGameSystem::SubmitRender(fixture.m_Context, 0, 0.0f, 0));
+    ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
+    ASSERT_EQ(2u, CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_CONSUME));
+    ASSERT_EQ(1u, dmResource::GetRefCount(fixture.m_Factory, resource));
+
+    DeleteCollection(&fixture, collection);
+    dmResource::Release(fixture.m_Factory, resource);
+    DeleteComponentRenderFixture(&fixture);
+}
+
+// The mutation policy follows list preparation, even before the first type migrates.
 TEST(ComponentRender, ResourceMutationCompatibilityPolicy)
 {
     const dmRender::ExecutionMode modes[] = { dmRender::EXECUTION_MODE_INLINE, dmRender::EXECUTION_MODE_THREADED };
@@ -1293,6 +1343,11 @@ TEST(ComponentRender, ResourceMutationCompatibilityPolicy)
     {
         for (uint32_t preparation = 0; preparation < 2; ++preparation)
         {
+            if (modes[mode] == dmRender::EXECUTION_MODE_THREADED && preparations[preparation] == dmRender::RENDER_FRAME_PREPARATION_LEGACY)
+            {
+                continue;
+            }
+
             for (uint32_t capture = 0; capture < 2; ++capture)
             {
                 ComponentRenderFixture fixture;
@@ -1303,8 +1358,7 @@ TEST(ComponentRender, ResourceMutationCompatibilityPolicy)
                     StartAutomaticExecutor(&executor, &fixture);
                 }
 
-                const bool guarded = modes[mode] == dmRender::EXECUTION_MODE_THREADED ||
-                                     preparations[preparation] == dmRender::RENDER_FRAME_PREPARATION_CONSUMER || capture != 0;
+                const bool guarded = preparations[preparation] == dmRender::RENDER_FRAME_PREPARATION_CONSUMER;
                 ASSERT_EQ(guarded, dmGameSystem::RequiresComponentRenderResourceBarrier(fixture.m_Render));
 
                 fixture.m_Context->m_GraphicsFramePending = true;
@@ -1324,20 +1378,23 @@ TEST(ComponentRender, ResourceMutationCompatibilityPolicy)
     }
 }
 
-// Registering a captured component must keep a populated frame protected even before
-// the rest of the renderer moves from legacy to consumer-owned list preparation.
-TEST(ComponentRender, LegacyPreparationStillProtectsCapturedInputs)
+// Inline list preparation supports a migrated type alongside an unmigrated one.
+// Each type must render exactly once, even if it supplies both callbacks.
+TEST(ComponentRender, InlinePreparationUsesRegisteredCapture)
 {
     ComponentRenderFixture fixture;
-    NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 1, true, false, dmRender::RENDER_FRAME_PREPARATION_LEGACY);
-    dmGameObject::HCollection collection = NewCollection(&fixture, "legacy_captured_mutation");
+    NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 2, false, false, dmRender::RENDER_FRAME_PREPARATION_LEGACY);
+    ASSERT_EQ(dmGameObject::RESULT_OK, RegisterRenderer(&fixture, 0));
+    dmGameObject::HCollection collection = NewCollection(&fixture, "inline_capture");
     ASSERT_NE((dmGameObject::HCollection)0, collection);
-    ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
-    ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
-    ASSERT_EQ(dmResource::RESULT_NOT_SUPPORTED, dmGameSystem::BeginResourceMutation(fixture.m_Context));
-    ASSERT_TRUE(dmGameSystem::SubmitRender(fixture.m_Context, 0, 0.0f, 0));
+    ASSERT_TRUE(BeginAndRenderComponents(fixture.m_Context, collection));
+    ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::BeginResourceMutation(fixture.m_Context));
+    dmGameSystem::EndResourceMutation(fixture.m_Context);
     ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
-    ASSERT_EQ(10u, GetEvent(&fixture.m_Probe, EVENT_TYPE_RENDER_CONSUME, 0).m_Value);
+    ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_LEGACY_RENDER));
+    ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_CAPTURE));
+    ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_CONSUME));
+    ASSERT_EQ(1u, dmGameSystem::GetComponentRenderWorldCount(fixture.m_Render));
     DeleteCollection(&fixture, collection);
     DeleteComponentRenderFixture(&fixture);
 }
@@ -1351,7 +1408,7 @@ static dmResource::Result RegisterCaptureDuringRecreate(const dmResource::Resour
     return dmResource::RESULT_OK;
 }
 
-// Registering the first capture type during game-thread recreation must not change the barrier mid-scope.
+// Registration waits until game-thread recreation finishes.
 TEST(ComponentRender, GameResourceRecreationWithLegacyGameFactory)
 {
     ComponentRenderFixture fixture;
@@ -1372,8 +1429,7 @@ TEST(ComponentRender, GameResourceRecreationWithLegacyGameFactory)
     DeleteComponentRenderFixture(&fixture);
 }
 
-// A legacy factory permits worker recreation. While the worker is active, it rejects
-// capture registration. After registration succeeds, recreation requires the game owner.
+// Registration cannot race worker recreation or change the legacy mutation policy.
 TEST(ComponentRender, WorkerResourceRecreationWithLegacyGameFactory)
 {
     if (!dmThread::PlatformHasThreadSupport())
@@ -1414,10 +1470,39 @@ TEST(ComponentRender, WorkerResourceRecreationWithLegacyGameFactory)
     EXPECT_EQ(1u, worker.m_Value);
 
     ASSERT_EQ(dmGameObject::RESULT_OK, dmGameSystem::RegisterComponentType(fixture.m_Context, game_type, &render_type));
-    thread = dmThread::New(SetResourceFromWorker, 0x20000, &worker, "CapturedRecreate");
+    thread = dmThread::New(SetResourceFromWorker, 0x20000, &worker, "LegacyRecreate");
+    dmThread::Join(thread);
+    EXPECT_EQ(dmResource::RESULT_OK, worker.m_Result);
+    EXPECT_EQ(2u, worker.m_Value);
+
+    dmResource::Release(fixture.m_Factory, resource);
+    DeleteComponentRenderFixture(&fixture);
+}
+
+// The capture policy is fixed at startup. A worker cannot replace a resource,
+// even before the first captured component has been registered.
+TEST(ComponentRender, CapturedFramesRejectWorkerRecreation)
+{
+    if (!dmThread::PlatformHasThreadSupport())
+    {
+        SKIP();
+    }
+
+    ComponentRenderFixture fixture;
+    NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 0, false, true);
+    WorkerRecreation worker = {};
+    worker.m_Fixture = &fixture;
+    worker.m_Released = true;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::RegisterType(fixture.m_Factory, "workerc", &worker, 0,
+                                                              CreateWorkerResource, 0, DestroyUnusedResource, RecreateWorkerResource));
+    uint32_t initial_value = 0;
+    void* resource = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(fixture.m_Factory, "/test.workerc", &initial_value, sizeof(initial_value), &resource));
+
+    dmThread::Thread thread = dmThread::New(SetResourceFromWorker, 0x20000, &worker, "CapturedRecreate");
     dmThread::Join(thread);
     EXPECT_EQ(dmResource::RESULT_NOT_SUPPORTED, worker.m_Result);
-    EXPECT_EQ(1u, worker.m_Value);
+    EXPECT_FALSE(worker.m_Entered);
 
     dmResource::Release(fixture.m_Factory, resource);
     DeleteComponentRenderFixture(&fixture);
@@ -1734,15 +1819,15 @@ TEST(ComponentRender, RecordingFailureCancelsCapturedComponents)
         ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
         ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_CAPTURE));
 
-        // A constant-like snapshot may already own dynamic storage when a later fixed
-        // payload fails. Neither the snapshot nor the component inputs may be published.
+        // A large array of transforms can spill beyond the initial reserve. A
+        // later table that cannot fit a single allocation must cancel the packet.
         dmRender::HRenderFrameStorage frame = GetWorld(collection)->m_LastCapturedFrame;
         uint32_t table_index;
         void* payload;
-        ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::AllocateRenderFrameDynamicTable(frame, 0, 1, 128 * 1024, 16, &table_index, &payload));
-        memset(payload, 0x5a, 128 * 1024);
+        ASSERT_EQ(dmRender::RENDER_FRAME_OK, dmRender::AllocateRenderFrameTable(frame, 0, 10000, sizeof(dmVMath::Matrix4), 16, &table_index, &payload));
+        memset(payload, 0x5a, 10000 * sizeof(dmVMath::Matrix4));
         const uint64_t dynamic_capacity = dmRender::GetRenderFrameUsage(frame).m_DynamicPayloadCapacity;
-        ASSERT_EQ(dmRender::RENDER_FRAME_CAPACITY_EXCEEDED, dmRender::AllocateRenderFrameTable(frame, 0, 1, 4096, 16, &table_index, &payload));
+        ASSERT_EQ(dmRender::RENDER_FRAME_CAPACITY_EXCEEDED, dmRender::AllocateRenderFrameTable(frame, 0, 2, UINT32_MAX, 16, &table_index, &payload));
         ASSERT_FALSE(dmGameSystem::SubmitRender(fixture.m_Context, 0, 0.0f, 0));
         ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
         ASSERT_EQ((uint64_t)0, dmRender::GetRenderFrameUsage(frame).m_DynamicPayloadBytes);
@@ -1814,7 +1899,7 @@ TEST(ComponentRender, NonDrawingFramesReleaseSlotsAndServiceWorlds)
 TEST(ComponentRender, GraphicsFreeContextWithoutRenderTypesAllocatesNoFrames)
 {
     ComponentRenderFixture fixture;
-    NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 1, false);
+    NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 1, false, false, dmRender::RENDER_FRAME_PREPARATION_LEGACY);
     ASSERT_EQ((dmRender::HRenderFrameQueue)0, dmGameSystem::GetComponentRenderQueue(fixture.m_Render));
     dmGameObject::HCollection collection = NewCollection(&fixture, "no_render_callbacks");
     ASSERT_NE((dmGameObject::HCollection)0, collection);
@@ -1829,59 +1914,35 @@ TEST(ComponentRender, GraphicsFreeContextWithoutRenderTypesAllocatesNoFrames)
     DeleteComponentRenderFixture(&fixture);
 }
 
-// Verify legacy component callbacks remain inline-only until they stop exposing mutable game-world data to rendering.
-TEST(ComponentRender, LegacyCallbacksRequireInlineExecution)
+// Consumer preparation must skip direct submissions even when both owners run inline.
+TEST(ComponentRender, ConsumerPreparationSkipsLegacyRenderers)
 {
     const dmRender::ExecutionMode modes[] = { dmRender::EXECUTION_MODE_INLINE, dmRender::EXECUTION_MODE_THREADED };
     const uint32_t mode_count = HasThreads() ? 2 : 1;
     for (uint32_t i = 0; i < mode_count; ++i)
     {
         ComponentRenderFixture fixture;
-        NewComponentRenderFixture(&fixture, modes[i], 2, false);
+        NewComponentRenderFixture(&fixture, modes[i], 2, false, true);
         ASSERT_EQ(dmGameObject::RESULT_OK, RegisterRenderer(&fixture, 0));
         AutomaticExecutor executor;
         StartAutomaticExecutor(&executor, &fixture);
 
-        dmGameObject::HCollection collection = NewCollection(&fixture, "legacy_render_admission");
+        dmGameObject::HCollection collection = NewCollection(&fixture, "legacy_renderer");
         ASSERT_NE((dmGameObject::HCollection)0, collection);
-        ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
-        if (modes[i] == dmRender::EXECUTION_MODE_INLINE)
-        {
-            ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
-            ASSERT_TRUE(dmGameSystem::SubmitRender(fixture.m_Context, 0, 0.0f, 0));
-            ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_LEGACY_RENDER));
-            ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_CONSUME));
-        }
-        else
-        {
-            ASSERT_FALSE(dmGameSystem::Render(fixture.m_Context, collection));
-            ASSERT_EQ(0u, CountEvents(&fixture.m_Probe, EVENT_TYPE_LEGACY_RENDER));
-            ASSERT_EQ(0u, CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_CONSUME));
-            dmRender::RenderFrameQueueStatus status = dmRender::GetRenderFrameQueueStatus(dmGameSystem::GetComponentRenderQueue(fixture.m_Render));
-            ASSERT_EQ((uint64_t)0, status.m_Published);
-        }
 
+        ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
+        dmGameSystem::BeginRender(fixture.m_Context, 1.0f, 0.125f, false);
+        ASSERT_TRUE(dmGameSystem::Render(fixture.m_Context, collection));
+        ASSERT_TRUE(dmGameSystem::SubmitRender(fixture.m_Context, 0, 0.125f, 0));
         ASSERT_TRUE(dmGameSystem::PostUpdate(fixture.m_Context, collection));
+        dmGameSystem::EndRender(fixture.m_Context);
+        ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::BeginResourceMutation(fixture.m_Context));
+        dmGameSystem::EndResourceMutation(fixture.m_Context);
+        ASSERT_EQ(0u, CountEvents(&fixture.m_Probe, EVENT_TYPE_LEGACY_RENDER));
+        ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_CONSUME));
         DeleteCollection(&fixture, collection);
         DeleteComponentRenderFixture(&fixture);
     }
-}
-
-// Verify consumer-owned preparation rejects legacy submissions instead of clearing them before drawing.
-TEST(ComponentRender, ConsumerPreparationRejectsLegacyRenderCallbacks)
-{
-    ComponentRenderFixture fixture;
-    NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 1, false, true);
-    dmGameObject::HCollection collection = NewCollection(&fixture, "legacy_consumer_preparation");
-    ASSERT_NE((dmGameObject::HCollection)0, collection);
-
-    ASSERT_TRUE(dmGameSystem::BeginFrame(fixture.m_Context));
-    ASSERT_FALSE(dmGameSystem::Render(fixture.m_Context, collection));
-    ASSERT_EQ(0u, CountEvents(&fixture.m_Probe, EVENT_TYPE_LEGACY_RENDER));
-    ASSERT_EQ((uint64_t)0, dmRender::GetRenderFrameQueueStatus(dmGameSystem::GetComponentRenderQueue(fixture.m_Render)).m_Published);
-
-    DeleteCollection(&fixture, collection);
-    DeleteComponentRenderFixture(&fixture);
 }
 
 // Verify threaded setup cannot preserve a list that an inline producer would prepare.
@@ -2668,7 +2729,7 @@ TEST(ComponentRender, OwnedGraphicsServiceSurvivesFailedGameSystemCreation)
     params.m_RenderContext = render;
     // Force limit calculation to fail without attempting a huge allocation.
     render->m_Recording.m_RenderScriptContext.m_CommandBufferSize = UINT32_MAX;
-    ASSERT_EQ((dmGameSystem::HContext)0, dmGameSystem::NewContext(params));
+    ASSERT_EQ((dmGameSystem::HContext)0, dmGameSystem::NewContext(params, dmRender::RENDER_FRAME_PREPARATION_LEGACY));
     render->m_Recording.m_RenderScriptContext.m_CommandBufferSize = render_params.m_CommandBufferSize;
 
     dmRender::GraphicsTask task = {};
@@ -2743,7 +2804,7 @@ TEST(ComponentRender, DefaultPassWithoutComponents)
     context_params.m_Factory = factory;
     context_params.m_Register = component_register;
     context_params.m_RenderContext = render;
-    dmGameSystem::HContext context = dmGameSystem::NewContext(context_params);
+    dmGameSystem::HContext context = dmGameSystem::NewContext(context_params, dmRender::RENDER_FRAME_PREPARATION_LEGACY);
     ASSERT_NE((dmGameSystem::HContext)0, context);
     ASSERT_EQ(0u, dmGameObject::GetNumComponentTypes(component_register));
     dmRender::HRenderFrameQueue queue = dmGameSystem::GetComponentRenderQueue(context->m_ComponentRenderContext);
@@ -2921,12 +2982,12 @@ TEST(ComponentRender, PairedRegistrationRollsBack)
     ASSERT_TRUE(BeginAndRenderComponents(fixture.m_Context, collection));
     ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_CAPTURE));
     ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_CONSUME));
-    ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_LEGACY_RENDER));
+    ASSERT_EQ(0u, CountEvents(&fixture.m_Probe, EVENT_TYPE_LEGACY_RENDER));
 
     DeleteComponentRenderFixture(&fixture);
 }
 
-// Verify a render-enabled type cannot be added after world creation and leaves the original legacy path intact.
+// Late registration must leave the register unchanged and the unused legacy world idle.
 TEST(ComponentRender, LatePairedRegistrationLeavesTypesUnchanged)
 {
     ComponentRenderFixture fixture;
@@ -2945,7 +3006,7 @@ TEST(ComponentRender, LatePairedRegistrationLeavesTypesUnchanged)
 
     ASSERT_TRUE(BeginAndRenderComponents(fixture.m_Context, collection));
     ASSERT_EQ(0u, CountEvents(&fixture.m_Probe, EVENT_TYPE_CAPTURE));
-    ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_LEGACY_RENDER));
+    ASSERT_EQ(0u, CountEvents(&fixture.m_Probe, EVENT_TYPE_LEGACY_RENDER));
     DeleteComponentRenderFixture(&fixture);
 }
 
@@ -3005,7 +3066,7 @@ TEST(ComponentRender, RegistrationValidation)
     ASSERT_EQ(dmGameObject::RESULT_INVALID_OPERATION, RegisterRenderer(&fixture, 1));
     ASSERT_TRUE(BeginAndRenderComponents(fixture.m_Context, collection));
     ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_RENDER_CONSUME));
-    ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_LEGACY_RENDER));
+    ASSERT_EQ(0u, CountEvents(&fixture.m_Probe, EVENT_TYPE_LEGACY_RENDER));
 
     dmGameSystem::EndComponentRenderFrame(fixture.m_Render);
     DeleteCollection(&fixture, collection);
@@ -3013,7 +3074,7 @@ TEST(ComponentRender, RegistrationValidation)
     DeleteComponentRenderFixture(&fixture);
 }
 
-// Verify a rejected first registration releases its provisional queue and preserves the no-opt-in legacy path.
+// A rejected registration leaves no capture queue and cannot enable legacy rendering.
 TEST(ComponentRender, FirstRejectedRegistrationReleasesProvisionalQueue)
 {
     ComponentRenderFixture fixture;
@@ -3025,7 +3086,7 @@ TEST(ComponentRender, FirstRejectedRegistrationReleasesProvisionalQueue)
     ASSERT_EQ(0u, dmGameSystem::GetComponentRenderWorldCount(fixture.m_Render));
     ASSERT_TRUE(BeginAndRenderComponents(fixture.m_Context, collection));
     ASSERT_EQ(0u, CountEvents(&fixture.m_Probe, EVENT_TYPE_CAPTURE));
-    ASSERT_EQ(1u, CountEvents(&fixture.m_Probe, EVENT_TYPE_LEGACY_RENDER));
+    ASSERT_EQ(0u, CountEvents(&fixture.m_Probe, EVENT_TYPE_LEGACY_RENDER));
 
     DeleteCollection(&fixture, collection);
     dmGameSystem::ServiceComponentRenderContext(fixture.m_Render);
@@ -3168,13 +3229,14 @@ TEST(ComponentRender, FinalTransformsAndOrderedInlineCapture)
     DeleteComponentRenderFixture(&fixture);
 }
 
-// Verify proxy-style legacy traversal inherits one capture frame, skips disabled/unrelated collections and refreshes child transforms.
+// Proxy traversal inherits one capture frame, skips disabled collections and refreshes child transforms.
 TEST(ComponentRender, RecursiveRenderInheritsCaptureFrame)
 {
     ComponentRenderFixture fixture;
     NewComponentRenderFixture(&fixture, dmRender::EXECUTION_MODE_INLINE, 2, false);
     ASSERT_EQ(dmGameObject::RESULT_OK, RegisterRenderer(&fixture, 0));
 
+    dmGameObject::GetComponentType(fixture.m_Register, 1)->m_RenderTraversal = true;
     dmGameObject::HCollection root = NewCollection(&fixture, "render_root");
     dmGameObject::HCollection child = NewCollection(&fixture, "render_child");
     dmGameObject::HCollection disabled = NewCollection(&fixture, "render_disabled");
