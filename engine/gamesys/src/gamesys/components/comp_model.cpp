@@ -1349,6 +1349,8 @@ namespace dmGameSystem
             }
             return dmGameObject::CREATE_RESULT_UNKNOWN_ERROR;
         }
+
+        dmRig::SetEnabled(component->m_RigInstance, component->m_Enabled);
         return dmGameObject::CREATE_RESULT_OK;
     }
 
@@ -1412,6 +1414,7 @@ namespace dmGameSystem
     {
         ModelComponent* component = world->m_Components.Get(index);
         ClearAnimationCallbacks(component);
+
         RemapBoneInstances(component, 0);
 
         for (uint32_t i = 0; i < component->m_MeshAttributeRenderDatas.Size(); ++i)
@@ -3246,8 +3249,15 @@ namespace dmGameSystem
                     OnResourceReloaded(world, component, i);
                     continue;
                 }
-                RigSceneResource *rig_scene_res = component->m_Resource->m_RigScene;
-                if((rig_scene_res) && (rig_scene_res->m_AnimationSetRes == dmResource::GetResource(params->m_Resource)))
+
+                RigSceneResource* scene = component->m_Resource->m_RigScene;
+                if (scene && scene->m_SkeletonRes == resource)
+                {
+                    // Recreate replaces the DDF inside the retained skeleton resource.
+                    dmRig::CopyBindPose(*scene->m_SkeletonRes->m_Skeleton, scene->m_BindPose);
+                    OnResourceReloaded(world, component, i);
+                }
+                else if (scene && scene->m_AnimationSetRes == resource)
                 {
                     // Model resource reload because animset used in rig was reloaded
                     OnResourceReloaded(world, component, i);
