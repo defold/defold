@@ -241,6 +241,7 @@ static void DiscoverGamepads(const int32_t* device_ids, int count)
         dmNativeAndroidConnectJoystick(new_ids[i], "Test Gamepad", "", 0, 0, 0);
     }
 
+    dmPlatform::AndroidFlushJoystickConnections();
     dmNativeWin.gamepadCallback = previous;
 }
 

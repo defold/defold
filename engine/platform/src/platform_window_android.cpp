@@ -26,6 +26,7 @@
 extern "C" {
     extern void dmNativeAndroidSetInputMethod(int);
     extern void dmNativeAndroidSetFullscreenParameters(int, int);
+    extern void dmNativeAndroidFlushJoystickConnections(void);
     extern void dmNativeAndroidSetJoystickLayoutLegacy(int, int);
     extern void dmNativeAndroidInitializeJoystickAxes(int, const float*, int);
 }
@@ -37,6 +38,11 @@ namespace dmPlatform
         static const char* extensions[] = { "VK_KHR_surface", "VK_KHR_android_surface" };
         *count = DM_ARRAY_SIZE(extensions);
         return extensions;
+    }
+
+    void AndroidFlushJoystickConnections()
+    {
+        dmNativeAndroidFlushJoystickConnections();
     }
 
     void SetAndroidJoystickLayoutLegacy(uint32_t joystick_index, bool legacy)

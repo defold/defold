@@ -478,6 +478,10 @@ namespace dmPlatform
         (void) display_cutout;
     }
 
+    void AndroidFlushJoystickConnections()
+    {
+    }
+
     void SetAndroidJoystickLayoutLegacy(uint32_t joystick_index, bool legacy)
     {
         (void) joystick_index;

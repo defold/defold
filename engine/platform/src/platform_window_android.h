@@ -39,6 +39,8 @@ namespace dmPlatform
     bool           GetSafeAreaAndroid(HWindow window, WindowSafeArea* out);
     void           SetAndroidInputMethod(bool use_hidden_inputfield);
     void           SetAndroidFullscreenParameters(bool immersive_mode, bool display_cutout);
+    // Publish replacements after input dispatch has consumed the disconnects for their slots.
+    void           AndroidFlushJoystickConnections();
     // Select the legacy Defold input layout or the SDL Android database layout for a connected joystick.
     void           SetAndroidJoystickLayoutLegacy(uint32_t joystick_index, bool legacy);
     // Set initial axes from normalized mapping values, unless a motion event has already supplied them.

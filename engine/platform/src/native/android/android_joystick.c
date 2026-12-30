@@ -21,6 +21,10 @@
 
 #define DEVICE_ID_NONE (-1000)
 
+// HID has one connectivity notification per slot. Keep replacements hidden
+// until input dispatch consumes the disconnect, even across multiple polls.
+static uint32_t g_PendingDisconnects;
+
 enum
 {
     ANDROID_SDL_BUTTON_RECORD = 15,
@@ -29,13 +33,11 @@ enum
     ANDROID_BUTTON_RECORD,
 };
 
-static int dmNativeAndroidJoystickPresent( int joy )
+static int dmNativeAndroidJoystickPresent(int joy)
 {
-    if (joy >= 0 && joy <= NATIVE_JOYSTICK_LAST && dmNativeJoy[joy].State == NATIVE_ANDROID_GAMEPAD_CONNECTED)
-    {
-        return GL_TRUE;
-    }
-    return GL_FALSE;
+    return joy >= 0 && joy <= NATIVE_JOYSTICK_LAST &&
+           dmNativeJoy[joy].State == NATIVE_ANDROID_GAMEPAD_CONNECTED &&
+           (g_PendingDisconnects & (1u << joy)) == 0;
 }
 
 static int dmNativeAndroidFindJoystick(const int32_t deviceId)
@@ -103,7 +105,10 @@ int32_t dmNativeAndroidConnectJoystick(int32_t deviceId, const char* deviceName,
             if (buttonMask == 0xffffffffU)
                 dmNativeJoy[joystickIndex].NumButtons = NATIVE_ANDROID_GAMEPAD_NUMBUTTONS;
 
-            dmNativeWin.gamepadCallback(joystickIndex, 1);
+            if (dmNativeAndroidJoystickPresent(joystickIndex))
+            {
+                dmNativeWin.gamepadCallback(joystickIndex, 1);
+            }
             return joystickIndex;
         }
     }
@@ -142,11 +147,34 @@ static void dmNativeAndroidDisconnectJoystick(const int joystickIndex)
 {
     if (dmNativeJoy[joystickIndex].State != NATIVE_ANDROID_GAMEPAD_DISCONNECTED)
     {
+        int was_present = dmNativeAndroidJoystickPresent(joystickIndex);
         dmNativeJoy[joystickIndex].State = NATIVE_ANDROID_GAMEPAD_DISCONNECTED;
         dmNativeJoy[joystickIndex].DeviceId = DEVICE_ID_NONE;
         dmNativeJoy[joystickIndex].NumAxes = 0;
         dmNativeJoy[joystickIndex].NumButtons = 0;
-        dmNativeWin.gamepadCallback(joystickIndex, 0);
+        if (was_present)
+        {
+            g_PendingDisconnects |= 1u << joystickIndex;
+            dmNativeWin.gamepadCallback(joystickIndex, 0);
+        }
+    }
+}
+
+void dmNativeAndroidFlushJoystickConnections(void)
+{
+    if (!g_PendingDisconnects)
+    {
+        return;
+    }
+
+    uint32_t disconnected = g_PendingDisconnects;
+    g_PendingDisconnects = 0;
+    for (int slot = 0; slot <= NATIVE_JOYSTICK_LAST; ++slot)
+    {
+        if ((disconnected & (1u << slot)) && dmNativeAndroidJoystickPresent(slot))
+        {
+            dmNativeWin.gamepadCallback(slot, 1);
+        }
     }
 }
 
@@ -787,6 +815,7 @@ int dmNativeGetJoystickDeviceGuid( int joy, char** device_guid )
 void dmNativeTerminateJoysticks( void )
 {
     LOGI("dmNativeTerminateJoysticks");
+    g_PendingDisconnects = 0;
     int32_t joystickIndex = -1;
     for( joystickIndex = 0; joystickIndex <= NATIVE_JOYSTICK_LAST; joystickIndex++ )
     {

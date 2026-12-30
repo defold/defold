@@ -22,10 +22,12 @@
 #include <input/input.h>
 #include <platform/window.hpp>
 #include <platform/platform_window_constants.h>
+#include <platform/platform_window_android.h>
 
 extern "C"
 {
 #include "internal.h"
+#include "android_joystick.h"
 }
 
 // CMake links this test with --wrap=<symbol>, redirecting calls from the real
@@ -61,6 +63,9 @@ protected:
         g_AndroidSDKVersion = 29;
         m_Window = dmPlatform::NewWindow();
         ASSERT_NE((void*)0, (void*)m_Window);
+        // Install the real platform gamepad callback without creating a graphics surface.
+        WindowCreateParams window_params = {};
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, window_params));
         memset(dmNativeJoy, 0, sizeof(dmNativeJoy));
         dmNativeJoy[0].State = 1;
         dmNativeJoy[0].DeviceId = 11;
@@ -92,7 +97,25 @@ protected:
     {
         dmHID::Final(m_Context);
         dmHID::DeleteContext(m_Context);
+        dmPlatform::CloseWindow(m_Window);
         dmPlatform::DeleteWindow(m_Window);
+    }
+
+    dmInput::HBinding BindGamepadTriggers(dmInputDDF::GamepadTrigger* triggers, uint32_t count, dmInput::HContext* input_context)
+    {
+        dmInput::NewContextParams params = {};
+        params.m_HidContext = m_Context;
+        *input_context = dmInput::NewContext(params);
+        dmInputDDF::GamepadMapsRuntime maps = {};
+        dmInput::RegisterGamepads(*input_context, &maps);
+        dmHID::SetGamepadConnectivityCallback(m_Context, dmInput::GamepadConnectivityCallback, *input_context);
+
+        dmInputDDF::InputBinding ddf = {};
+        ddf.m_GamepadTrigger.m_Data = triggers;
+        ddf.m_GamepadTrigger.m_Count = count;
+        dmInput::HBinding binding = dmInput::NewBinding(*input_context);
+        dmInput::SetBinding(binding, &ddf);
+        return binding;
     }
 
     void SelectAutomaticMapping()
@@ -286,24 +309,71 @@ static float GetInputValue(dmInput::HContext context, dmhash_t id)
     return 0.0f;
 }
 
+// Reusing a slot in one Android scan must deliver the old pad's disconnect
+// and the new pad's connect in consecutive input updates at the same index.
+TEST_F(AndroidGamepadTest, ReplaceGamepadInOneScan)
+{
+    dmInputDDF::GamepadTrigger triggers[] = {
+        { dmInputDDF::GAMEPAD_CONNECTED, "connected" },
+        { dmInputDDF::GAMEPAD_DISCONNECTED, "disconnected" },
+    };
+    dmInput::HContext input_context;
+    dmInput::HBinding binding = BindGamepadTriggers(triggers, DM_ARRAY_SIZE(triggers), &input_context);
+
+    dmHID::Update(m_Context);
+    dmInput::UpdateBinding(binding, 1.0f / 60.0f);
+    dmInput::ActionIterator iterator = dmInput::IterateActions(input_context);
+    ASSERT_TRUE(dmInput::ActionIterateNext(&iterator));
+    ASSERT_TRUE(dmInput::ActionIsGamepadConnected(&iterator));
+    dmhash_t old_name = dmInput::ActionGetGamepadNameHash(&iterator);
+
+    int32_t device_ids[] = { 12 };
+    int32_t new_ids[NATIVE_JOYSTICK_LAST + 1];
+    ASSERT_EQ(1, dmNativeAndroidPrepareJoystickConnections(device_ids, 1, new_ids));
+    ASSERT_EQ(0, dmNativeAndroidConnectJoystick(new_ids[0], "Replacement", "", 1, 0, 0));
+    dmNativeJoy[0].Button[0] = 1;
+
+    // Polling again while paused must not overwrite the unread disconnect.
+    dmHID::Update(m_Context);
+    dmHID::Update(m_Context);
+    ASSERT_FALSE(dmHID::GetGamepadButton(&m_Gamepad->m_Packet, 0));
+    dmInput::UpdateBinding(binding, 1.0f / 60.0f);
+    iterator = dmInput::IterateActions(input_context);
+    uint32_t index = 0;
+    ASSERT_TRUE(dmInput::ActionIterateNext(&iterator));
+    ASSERT_TRUE(dmInput::ActionIsGamepadDisconnected(&iterator));
+    ASSERT_EQ(dmHashString64("disconnected"), dmInput::ActionGetId(&iterator));
+    ASSERT_TRUE(dmInput::ActionGetGamepadIndex(&iterator, &index));
+    ASSERT_EQ(0u, index);
+    ASSERT_EQ(old_name, dmInput::ActionGetGamepadNameHash(&iterator));
+    ASSERT_FALSE(dmInput::ActionIterateNext(&iterator));
+
+    dmPlatform::AndroidFlushJoystickConnections();
+    dmHID::Update(m_Context);
+    ASSERT_TRUE(dmHID::GetGamepadButton(&m_Gamepad->m_Packet, 0));
+    dmInput::UpdateBinding(binding, 1.0f / 60.0f);
+    iterator = dmInput::IterateActions(input_context);
+    ASSERT_TRUE(dmInput::ActionIterateNext(&iterator));
+    ASSERT_TRUE(dmInput::ActionIsGamepadConnected(&iterator));
+    ASSERT_EQ(dmHashString64("connected"), dmInput::ActionGetId(&iterator));
+    ASSERT_TRUE(dmInput::ActionGetGamepadIndex(&iterator, &index));
+    ASSERT_EQ(0u, index);
+    ASSERT_EQ(dmHashString64("Replacement"), dmInput::ActionGetGamepadNameHash(&iterator));
+    ASSERT_FALSE(dmInput::ActionIterateNext(&iterator));
+
+    dmInput::DeleteBinding(binding);
+    dmInput::DeleteContext(input_context);
+}
+
 // Verifies reconnect mapping precedes the first packet and preserves motion already received on reconnect.
 TEST_F(AndroidGamepadTest, ReconnectTriggerActions)
 {
-    dmInput::NewContextParams params = {};
-    params.m_HidContext = m_Context;
-    dmInput::HContext input_context = dmInput::NewContext(params);
-    dmInputDDF::GamepadMapsRuntime maps = {};
-    dmInput::RegisterGamepads(input_context, &maps);
-    dmHID::SetGamepadConnectivityCallback(m_Context, dmInput::GamepadConnectivityCallback, input_context);
-    dmInput::HBinding binding = dmInput::NewBinding(input_context);
     dmInputDDF::GamepadTrigger triggers[] = {
         { dmInputDDF::GAMEPAD_LTRIGGER, "left_trigger" },
         { dmInputDDF::GAMEPAD_RTRIGGER, "right_trigger" },
     };
-    dmInputDDF::InputBinding ddf = {};
-    ddf.m_GamepadTrigger.m_Data = triggers;
-    ddf.m_GamepadTrigger.m_Count = DM_ARRAY_SIZE(triggers);
-    dmInput::SetBinding(binding, &ddf);
+    dmInput::HContext input_context;
+    dmInput::HBinding binding = BindGamepadTriggers(triggers, DM_ARRAY_SIZE(triggers), &input_context);
     const dmhash_t left_trigger = dmHashString64("left_trigger");
     const dmhash_t right_trigger = dmHashString64("right_trigger");
     dmHID::Update(m_Context);
