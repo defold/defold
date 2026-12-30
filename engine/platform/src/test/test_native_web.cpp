@@ -17,6 +17,7 @@
 #include <emscripten.h>
 
 #include "../native/native.h"
+#include "../window.hpp"
 
 // Native web lookup must reach the linked Emscripten resolver after the GLFW API rename.
 TEST(NativeWeb, GetProcAddress)
@@ -36,6 +37,22 @@ TEST(NativeWeb, GetProcAddressExtensionAlias)
 TEST(NativeWeb, GetProcAddressUnknownFunction)
 {
     ASSERT_EQ((void*)0, dmNativeGetProcAddress("glNonexistentFunction"));
+}
+
+// The WebAssembly import must retain fractions while the legacy wheel query truncates toward zero.
+TEST(NativeWeb, FractionalMouseScroll)
+{
+    HWindow window = dmPlatform::NewWindow();
+    ASSERT_NE((HWindow)0, window);
+    double previous = dmPlatform::GetMouseScroll(window);
+    EM_ASM({ DefoldPlatform.wheelPos = 0.75; });
+    EXPECT_EQ(0.75, dmPlatform::GetMouseScroll(window));
+    EXPECT_EQ(0, dmPlatform::GetMouseWheel(window));
+    EM_ASM({ DefoldPlatform.wheelPos = -1.75; });
+    EXPECT_EQ(-1.75, dmPlatform::GetMouseScroll(window));
+    EXPECT_EQ(-1, dmPlatform::GetMouseWheel(window));
+    EM_ASM({ DefoldPlatform.wheelPos = $0; }, previous);
+    dmPlatform::DeleteWindow(window);
 }
 
 class NativeWebTouchTest : public jc_test_base_class

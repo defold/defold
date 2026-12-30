@@ -293,13 +293,16 @@ namespace dmHID
                 }
                 packet.m_LeftButtonFromTouch = dmPlatform::IsMouseLeftButtonFromTouch(context->m_Window);
                 int32_t wheel = dmPlatform::GetMouseWheel(context->m_Window);
+                double scroll = dmPlatform::GetMouseScroll(context->m_Window);
 
                 if (context->m_FlipScrollDirection)
                 {
                     wheel *= -1;
+                    scroll = -scroll;
                 }
 
                 packet.m_Wheel = wheel;
+                mouse->m_Scroll = scroll;
 
                 dmPlatform::GetMousePosition(context->m_Window, &packet.m_PositionX, &packet.m_PositionY);
                 packet.m_PositionFromTouch = dmPlatform::IsMousePositionFromTouch(context->m_Window);

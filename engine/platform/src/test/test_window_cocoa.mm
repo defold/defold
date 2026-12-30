@@ -1237,8 +1237,10 @@ TEST_F(CocoaWindowTest, TextModifiersAndPointer)
         ASSERT_EQ(0, dmPlatform::GetKey(window, dmPlatform::PLATFORM_KEY_RSHIFT));
         DMTestPointerEvent* pointer = [[[DMTestPointerEvent alloc] init] autorelease];
         [view scrollWheel:pointer];
+        ASSERT_NEAR(0.6, dmPlatform::GetMouseScroll(window), 0.000001);
         [view scrollWheel:pointer];
         [view scrollWheel:pointer];
+        ASSERT_NEAR(1.8, dmPlatform::GetMouseScroll(window), 0.000001);
         ASSERT_EQ(2, dmPlatform::GetMouseWheel(window));
         dmPlatform::SetDeviceState(window, WINDOW_DEVICE_STATE_CURSOR, false);
         ASSERT_TRUE(dmPlatform::GetDeviceState(window, WINDOW_DEVICE_STATE_CURSOR_LOCK));
@@ -1279,6 +1281,7 @@ TEST_F(CocoaWindowTest, TextModifiersAndPointer)
         view = (NSView<NSTextInputClient>*)dmPlatform::GetOSXNSView(window);
         ASSERT_EQ(2, dmPlatform::GetMouseWheel(window));
         [view scrollWheel:pointer];
+        ASSERT_NEAR(2.4, dmPlatform::GetMouseScroll(window), 0.000001);
         ASSERT_EQ(2, dmPlatform::GetMouseWheel(window)); // Four precise events total 2.4 steps.
         [view setMarkedText:@"y" selectedRange:NSMakeRange(0, 1) replacementRange:empty];
         ASSERT_STREQ("y", events.m_Marked);

@@ -479,7 +479,7 @@ namespace dmGameObject
 
         /// Action id, hashed action name
         dmhash_t m_ActionId;
-        /// Value of the input [0,1]
+        /// Input value, normally [0,1] or a signed delta in wheel steps for MOUSE_SCROLL.
         float m_Value;
         /// Cursor X coordinate, in virtual screen space
         float m_X;

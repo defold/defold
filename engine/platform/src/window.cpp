@@ -137,6 +137,11 @@ namespace dmPlatform
     }
 
 #if defined(DM_PLATFORM_VENDOR)
+    double GetMouseScroll(HWindow window)
+    {
+        return GetMouseWheel(window);
+    }
+
     // Vendor backends can omit the query and use the reference display density.
     float GetDisplayDensity(HWindow window)
     {

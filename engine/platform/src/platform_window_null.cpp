@@ -43,6 +43,11 @@ struct dmWindow
 namespace dmPlatform
 {
 #if !defined(DM_PLATFORM_VENDOR)
+    double GetMouseScroll(HWindow window)
+    {
+        return 0.0;
+    }
+
     bool GetWindowClientSize(HWindow window, uint32_t* width, uint32_t* height)
     {
         if (!window->m_WindowOpened)

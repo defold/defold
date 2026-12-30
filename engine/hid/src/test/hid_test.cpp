@@ -65,6 +65,11 @@ namespace dmHID
         mouse->m_Packet.m_PositionFromTouch = from_touch;
     }
 
+    void TestSetMouseScroll(HMouse mouse, double position)
+    {
+        mouse->m_Scroll = position;
+    }
+
     void TestSetGamepadConnected(HGamepad gamepad, bool connected)
     {
         gamepad->m_Connected = connected;

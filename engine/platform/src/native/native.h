@@ -242,7 +242,7 @@ int  dmNativeGetMouseButton( int button );
 int  dmNativeIsMouseLeftButtonFromTouch( void );
 int  dmNativeIsMousePositionFromTouch( void );
 void dmNativeGetMousePos( int *xpos, int *ypos );
-int  dmNativeGetMouseWheel( void );
+double dmNativeGetMouseWheel( void );
 int  dmNativeSetCharCallback( Nativecharfun cbfun );
 int  dmNativeSetMarkedTextCallback( Nativemarkedtextfun cbfun );
 void dmNativeShowKeyboard( int show, int type, int auto_close );

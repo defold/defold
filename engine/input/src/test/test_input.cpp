@@ -1433,6 +1433,91 @@ TEST_F(InputTest, SharedButtonSourcesFollowActiveInputs)
 }
 #endif
 
+// Fractional movement must reach the action iterator without changing the discrete wheel actions.
+TEST_F(InputTest, MouseScroll)
+{
+    dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+    dmInput::SetBinding(binding, m_TestDDF);
+    dmHID::HMouse mouse = dmHID::GetMouse(m_HidContext, 0);
+    dmHID::SetMousePosition(mouse, 20, 30);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_DT);
+
+    struct Step
+    {
+        double  m_Scroll;
+        int32_t m_Wheel;
+        float   m_Delta;
+        float   m_Up;
+        float   m_Down;
+    };
+    const Step steps[] = {
+        {  0.25,  0,  0.25f, 0.0f, 0.0f },
+        {  0.50,  1,  0.25f, 1.0f, 0.0f },
+        {  0.75,  1,  0.25f, 0.0f, 0.0f },
+        {  0.25,  0, -0.50f, 0.0f, 1.0f },
+        { -2.00, -2, -2.25f, 0.0f, 1.0f },
+        {  1.50,  2,  3.50f, 1.0f, 0.0f },
+        {  1.50,  2,  0.00f, 0.0f, 0.0f },
+    };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(steps); ++i)
+    {
+        const Step& step = steps[i];
+        dmHID::SetMouseWheel(mouse, step.m_Wheel);
+        dmHID::TestSetMouseScroll(mouse, step.m_Scroll);
+        ASSERT_EQ(step.m_Delta != 0.0f, dmHID::Update(m_HidContext));
+        dmInput::UpdateBinding(binding, m_DT);
+        ASSERT_EQ(step.m_Up, dmInput::GetValue(binding, dmHashString64("up")));
+        ASSERT_EQ(step.m_Down, dmInput::GetValue(binding, dmHashString64("down")));
+
+        dmInput::ActionIterator iterator = dmInput::IterateActions(m_Context);
+        uint32_t count = 0;
+        while (dmInput::ActionIterateNext(&iterator))
+        {
+            if (dmInput::ActionGetId(&iterator) == dmHashString64("scroll"))
+            {
+                ++count;
+                ASSERT_EQ(step.m_Delta, dmInput::ActionGetValue(&iterator));
+                ASSERT_EQ(dmInput::ACTION_SOURCE_MOUSE, dmInput::ActionGetSource(&iterator));
+                ASSERT_FALSE(dmInput::ActionIsPressed(&iterator));
+                ASSERT_FALSE(dmInput::ActionIsReleased(&iterator));
+                ASSERT_FALSE(dmInput::ActionIsRepeated(&iterator));
+                const dmInput::InputAction* action = dmInput::GetInputAction(&iterator);
+                ASSERT_TRUE(action->m_PositionSet);
+                ASSERT_EQ(20.0f, action->m_Position.m_X);
+                ASSERT_EQ(30.0f, action->m_Position.m_Y);
+            }
+        }
+        ASSERT_EQ(step.m_Delta != 0.0f ? 1u : 0u, count);
+    }
+    dmInput::DeleteBinding(binding);
+}
+
+// A new binding starts at the current position and must retain small deltas after long scrolling sessions.
+TEST_F(InputTest, MouseScrollInitialPosition)
+{
+    dmHID::HMouse mouse = dmHID::GetMouse(m_HidContext, 0);
+    dmHID::SetMouseWheel(mouse, 10000000);
+    dmHID::Update(m_HidContext);
+    dmInputDDF::MouseTrigger trigger = { dmInputDDF::MOUSE_SCROLL, "scroll" };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_MouseTrigger.m_Data = &trigger;
+    ddf.m_MouseTrigger.m_Count = 1;
+    dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+    dmInput::SetBinding(binding, &ddf);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_EQ(0u, m_Context->m_InputActions.Size());
+
+    // Two polls before the next binding update should deliver only the net change.
+    dmHID::TestSetMouseScroll(mouse, 10000000.25);
+    dmHID::Update(m_HidContext);
+    dmHID::TestSetMouseScroll(mouse, 9999999.875);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_EQ(-0.125f, dmInput::GetValue(binding, dmHashString64("scroll")));
+    dmInput::DeleteBinding(binding);
+}
+
 // Verifies wheel releases retain mouse source even without a new wheel delta.
 TEST_F(InputTest, WheelSourceRelease)
 {

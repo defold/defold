@@ -885,6 +885,11 @@ namespace dmPlatform
         return (int32_t) round(window->m_MouseScrollY);
     }
 
+    double GetMouseScroll(HWindow window)
+    {
+        return window->m_MouseScrollY;
+    }
+
     int32_t GetMouseButton(HWindow window, int32_t button)
     {
         return glfwGetMouseButton(window->m_Window, button);
