@@ -2616,6 +2616,70 @@ TEST_F(ModelTest, AnimationLayers)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+// Lazy lookups must preserve the bone hierarchy and local coordinates without creating unrelated bones.
+TEST_F(ModelTest, LazyBoneInstances)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance owner = Spawn(m_Factory, m_Collection, "/model/benchmark_animated.goc", dmHashString64("/fox"));
+    ASSERT_NE((dmGameObject::HInstance)0, owner);
+    dmGameObject::SetPosition(owner, Point3(17, 2, 1));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(0u, dmGameObject::GetChildCount(owner));
+
+    uint32_t type;
+    dmGameObject::HComponent component;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(owner, dmHashString64("model"), &type, &component, 0));
+    dmGameSystem::HModelComponent model = (dmGameSystem::HModelComponent)component;
+    dmGameSystem::ModelResource* resource = dmGameSystem::CompModelGetModelResource(model);
+    const uint32_t* bone_index = resource->m_RigScene->m_SkeletonRes->m_BoneIndices.Get(dmHashString64("b_Spine01_02"));
+    ASSERT_NE((const uint32_t*)0, bone_index);
+    uint32_t index = *bone_index;
+    ASSERT_NE(0u, index);
+    ASSERT_EQ((dmGameObject::HInstance)0, dmGameSystem::CompModelGetNodeInstance(model, 0xffffffff));
+    ASSERT_EQ(0u, dmGameObject::GetChildCount(owner));
+
+    dmGameObject::HInstance bone = dmGameSystem::CompModelGetNodeInstance(model, index);
+    ASSERT_NE((dmGameObject::HInstance)0, bone);
+    ASSERT_TRUE(dmGameObject::IsBone(bone));
+    const dmRigDDF::Skeleton* skeleton = resource->m_RigScene->m_SkeletonRes->m_Skeleton;
+    uint32_t parent = skeleton->m_Bones[index].m_Parent;
+    ASSERT_NE(dmRig::INVALID_BONE_INDEX, parent);
+    ASSERT_EQ(dmGameSystem::CompModelGetNodeInstance(model, parent), dmGameObject::GetParent(bone));
+    ASSERT_EQ(0u, dmGameObject::GetChildCount(bone));
+    Point3 local(skeleton->m_Bones[index].m_Local.GetTranslation());
+    ASSERT_NEAR(0.0f, length(dmGameObject::GetPosition(bone) - local), 0.0001f);
+    ASSERT_EQ(bone, dmGameSystem::CompModelGetNodeInstance(model, index));
+    ASSERT_EQ(1u, dmGameObject::GetChildCount(owner));
+    dmhash_t id = dmGameObject::GetIdentifier(bone);
+    ASSERT_EQ(bone, dmGameObject::GetInstanceFromIdentifier(m_Collection, id));
+    ASSERT_EQ(owner, dmGameObject::GetParent(dmGameSystem::CompModelGetNodeInstance(model, 0)));
+    ASSERT_EQ(1u, dmGameObject::GetChildCount(owner));
+
+    dmGameObject::HInstance attachment = dmGameObject::New(m_Collection, 0);
+    ASSERT_NE((dmGameObject::HInstance)0, attachment);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetParent(attachment, bone));
+    Point3 start = dmGameObject::GetWorldPosition(bone);
+    dmGameObject::SetPosition(owner, Point3(27, 2, 1));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_GT(dmGameObject::GetWorldPosition(bone).getX() - start.getX(), 5.0f);
+    ASSERT_NEAR(0.0f, length(dmGameObject::GetPosition(bone) - local), 0.0001f);
+    ASSERT_NEAR(0.0f, length(dmGameObject::GetWorldPosition(attachment) - dmGameObject::GetWorldPosition(bone)), 0.0001f);
+
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/model/fox.modelc", 0));
+    ASSERT_EQ(bone, dmGameSystem::CompModelGetNodeInstance(model, index));
+    ASSERT_EQ(dmGameSystem::CompModelGetNodeInstance(model, parent), dmGameObject::GetParent(bone));
+    ASSERT_EQ(bone, dmGameObject::GetParent(attachment));
+
+    dmGameObject::Delete(m_Collection, owner, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ((dmGameObject::HInstance)0, dmGameObject::GetInstanceFromIdentifier(m_Collection, id));
+    dmGameObject::Delete(m_Collection, attachment, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 // Verifies handles survive Lua collection and context teardown cleans up definitions left without explicit destruction.
 TEST_F(ModelTest, AnimationLayerContextLifetime)
 {

@@ -3285,6 +3285,16 @@ namespace dmGameObject
             UpdateTransforms(collection);
     }
 
+    void UpdateTransformsForInstance(HInstance hinstance)
+    {
+        Collection* collection = 0;
+        Instance* instance = GetInstanceFromHandle(hinstance, &collection);
+        if (instance)
+        {
+            UpdateTransformsForInstance(collection, instance);
+        }
+    }
+
     void UpdateTransformsForInstance(Collection* collection, Instance* instance)
     {
         DM_PROFILE("UpdateTransformsForInstance");

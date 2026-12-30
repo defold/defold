@@ -723,7 +723,9 @@ namespace dmGameSystem
     /*# retrieve the game object corresponding to a model skeleton bone
      * Gets the id of the game object that corresponds to a model skeleton bone.
      * The returned game object can be used for parenting and transform queries.
-     * This function has complexity `O(n)`, where `n` is the number of bones in the model skeleton.
+     * The first lookup creates game objects for the bone and any missing ancestors.
+     * Local transforms are relative to the parent bone. The root is a child of the
+     * model's owner. Repeated lookups return the same id.
      * Game objects corresponding to a model skeleton bone can not be individually deleted.
      *
      * @name model.get_go

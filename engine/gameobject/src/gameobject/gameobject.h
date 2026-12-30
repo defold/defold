@@ -396,6 +396,9 @@ namespace dmGameObject
      */
     void UpdateTransforms(HCollection hcollection);
 
+    // Refresh a single branch immediately, including its ancestors.
+    void UpdateTransformsForInstance(HInstance instance);
+
     /**
      * Remove the reference to a dynamically created resource from all collections
      * in the collection register. This implies that the resource has been externally

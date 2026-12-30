@@ -122,6 +122,13 @@ namespace dmGameSystem
         void*                          m_Context;
     };
 
+    struct ModelBoneInstance
+    {
+        dmhash_t                m_Id;
+        dmGameObject::HInstance m_Instance;
+        uint32_t                m_Index;
+    };
+
     struct ModelComponent
     {
         // Keep the fields scanned by CompModelUpdate and UpdateTransforms together.
@@ -144,8 +151,8 @@ namespace dmGameSystem
         uint8_t                              m_RenderItemsDirty : 1;
 
         dmTransform::Transform               m_Transform;
-        /// Node instances corresponding to the bones
-        dmArray<dmGameObject::HInstance>     m_NodeInstances;
+        // Bones requested through model.get_go() and their ancestors.
+        dmArray<ModelBoneInstance>           m_BoneInstances;
         /// Script morph weights - applied in ApplyMorphWeights.
         dmArray<float>                       m_BlendWeightsOverride;
         dmArray<ModelAnimationCallbacks>     m_AnimationCallbacks;
@@ -181,8 +188,6 @@ namespace dmGameSystem
         dmArray<uint8_t>*                m_VertexBufferData;
         uint32_t*                        m_VertexBufferDispatchCounts;
         uint32_t                         m_InstanceBufferDispatchCount;
-        // Temporary scratch array for instances, only used during the creation phase of components
-        dmArray<dmGameObject::HInstance> m_ScratchInstances;
         dmArray<HComponentRenderConstants> m_ScratchConstantBuffers;
         dmArray<dmVMath::Vector4>        m_ScratchMorphWeightsConstants;
         dmRig::HRigContext               m_RigContext;
@@ -427,24 +432,28 @@ namespace dmGameSystem
         }
     }
 
+    static void SetBonePose(ModelComponent* component, dmGameObject::HInstance instance, dmRig::BonePose& pose)
+    {
+        // Only the root includes the model component's transform.
+        dmTransform::Transform identity;
+        identity.SetIdentity();
+        dmTransform::Transform& transform = pose.m_ParentIndex == dmRig::INVALID_BONE_INDEX ? component->m_Transform : identity;
+        dmGameObject::SetBoneTransforms(instance, transform, &pose.m_Local, 1);
+    }
+
     static void CompModelPoseCallback(void* user_data1, void* user_data2)
     {
         ModelComponent* component = (ModelComponent*)user_data1;
+        if (component->m_BoneInstances.Empty())
+        {
+            return;
+        }
 
-        // Include instance transform in the GO instance reflecting the root bone
         dmArray<dmRig::BonePose>& pose = *dmRig::GetPose(component->m_RigInstance);
-
-        if (!pose.Empty()) {
-            uint32_t bone_count = pose.Size();
-            dmArray<dmTransform::Transform> transforms;
-            transforms.SetCapacity(bone_count);
-            transforms.SetSize(bone_count);
-            for (uint32_t i = 0; i < bone_count; ++i)
-            {
-                transforms[i] = pose[i].m_Local;
-            }
-
-            dmGameObject::SetBoneTransforms(component->m_NodeInstances[0], component->m_Transform, transforms.Begin(), transforms.Size());
+        for (uint32_t i = 0; i < component->m_BoneInstances.Size(); ++i)
+        {
+            const ModelBoneInstance& bone = component->m_BoneInstances[i];
+            SetBonePose(component, bone.m_Instance, pose[bone.m_Index]);
         }
     }
 
@@ -765,92 +774,59 @@ namespace dmGameSystem
         component->m_ReHash = 0;
     }
 
-    static bool CreateGOBones(ModelWorld* world, ModelComponent* component)
+    static dmGameObject::HInstance FindBoneInstance(const dmArray<ModelBoneInstance>& bones, uint32_t index)
     {
-        if ((!component->m_Resource->m_Model->m_CreateGoBones) || (!component->m_Resource->m_RigScene->m_SkeletonRes))
+        for (uint32_t i = 0; i < bones.Size(); ++i)
         {
-            return true;
-        }
-
-        dmGameObject::HInstance instance = component->m_Instance;
-        dmGameObject::HCollection collection = dmGameObject::GetCollection(instance);
-
-        const dmRigDDF::Skeleton* skeleton = component->m_Resource->m_RigScene->m_SkeletonRes->m_Skeleton;
-        uint32_t bone_count = skeleton->m_Bones.m_Count;
-
-        // When reloading, we want to preserve the existing instances.
-        // We need to be able to dynamically add objects on reloading since we can mix mesh, skeleton, animations. We could possibly delete all and recreate all,
-        // but except for performance it would also need double the instance count (which is preallocated) since we're using deferred deletes, which would not reflect the actual max instance need.
-        uint32_t prev_bone_count = component->m_NodeInstances.Size();
-        if (bone_count > component->m_NodeInstances.Capacity()) {
-            component->m_NodeInstances.OffsetCapacity(bone_count - prev_bone_count);
-        }
-        component->m_NodeInstances.SetSize(bone_count);
-        if (bone_count > world->m_ScratchInstances.Capacity()) {
-            world->m_ScratchInstances.SetCapacity(bone_count);
-        }
-        world->m_ScratchInstances.SetSize(0);
-        for (uint32_t i = 0; i < bone_count; ++i)
-        {
-            dmGameObject::HInstance bone_inst;
-            if(i < prev_bone_count)
+            if (bones[i].m_Index == index)
             {
-                bone_inst = component->m_NodeInstances[i];
+                return bones[i].m_Instance;
+            }
+        }
+
+        return 0;
+    }
+
+    // Retain attachments by name when a reloaded skeleton changes bone order.
+    static void RemapBoneInstances(ModelComponent* component, SkeletonResource* skeleton)
+    {
+        dmArray<ModelBoneInstance>& bones = component->m_BoneInstances;
+        for (uint32_t i = bones.Size(); i > 0; --i)
+        {
+            ModelBoneInstance& bone = bones[i - 1];
+            const uint32_t* index = skeleton ? skeleton->m_BoneIndices.Get(bone.m_Id) : 0;
+            if (index)
+            {
+                bone.m_Index = *index;
             }
             else
             {
-                bone_inst = dmGameObject::New(collection, 0x0);
-                if (bone_inst == 0x0) {
-                    component->m_NodeInstances.SetSize(i);
-                    return false;
-                }
-
-                uint32_t index = dmGameObject::AcquireInstanceIndex(collection);
-                if (index == dmGameObject::INVALID_INSTANCE_POOL_INDEX)
-                {
-                    dmGameObject::Delete(collection, bone_inst, false);
-                    component->m_NodeInstances.SetSize(i);
-                    return false;
-                }
-                dmGameObject::AssignInstanceIndex(index, bone_inst);
-                dmhash_t id = dmGameObject::CreateInstanceId();
-                dmGameObject::Result result = dmGameObject::SetIdentifier(collection, bone_inst, id);
-                if (dmGameObject::RESULT_OK != result)
-                {
-                    dmGameObject::Delete(collection, bone_inst, false);
-                    component->m_NodeInstances.SetSize(i);
-                    return false;
-                }
-                dmGameObject::SetBone(bone_inst, true);
-                component->m_NodeInstances[i] = bone_inst;
+                dmGameObject::Delete(dmGameObject::GetCollection(component->m_Instance), bone.m_Instance, false);
+                bones.EraseSwap(i - 1);
             }
-
-            dmTransform::Transform transform;
-            transform.SetIdentity(); // TODO: Get the first frame of the playing animation?
-            if (i == 0)
-            {
-                transform = dmTransform::Mul(component->m_Transform, transform);
-            }
-            dmGameObject::SetPosition(bone_inst, Point3(transform.GetTranslation()));
-            dmGameObject::SetRotation(bone_inst, transform.GetRotation());
-            dmGameObject::SetScale(bone_inst, transform.GetScale());
-
-            world->m_ScratchInstances.Push(bone_inst);
         }
-        // Set parents in reverse to account for child-prepending
-        for (uint32_t i = 0; i < bone_count; ++i)
+
+        if (bones.Empty())
         {
-            uint32_t index = bone_count - 1 - i;
-            dmGameObject::HInstance inst = world->m_ScratchInstances[index];
-            dmGameObject::HInstance parent = instance;
-            if (index > 0)
-            {
-                parent = world->m_ScratchInstances[skeleton->m_Bones[index].m_Parent];
-            }
-            dmGameObject::SetParent(inst, parent);
+            return;
         }
 
-        return true;
+        // Reconnect parents in skeleton order, including any newly inserted ancestors.
+        for (uint32_t i = 0; i < skeleton->m_Skeleton->m_Bones.m_Count; ++i)
+        {
+            dmGameObject::HInstance instance = FindBoneInstance(bones, i);
+            if (!instance)
+            {
+                continue;
+            }
+
+            uint32_t parent_index = skeleton->m_Skeleton->m_Bones[i].m_Parent;
+            dmGameObject::HInstance parent = parent_index == dmRig::INVALID_BONE_INDEX ? component->m_Instance : CompModelGetNodeInstance(component, parent_index);
+            if (!parent || (parent != dmGameObject::GetParent(instance) && dmGameObject::SetParent(instance, parent) != dmGameObject::RESULT_OK))
+            {
+                dmLogError("Failed to restore the parent of model bone '%s'.", dmHashReverseSafe64(skeleton->m_Skeleton->m_Bones[i].m_Id));
+            }
+        }
     }
 
     static bool HasCustomVertexAttributes(dmRender::HMaterial material)
@@ -1399,18 +1375,6 @@ namespace dmGameSystem
         component->m_DoRender = 0;
         component->m_RenderConstants = 0;
 
-        // Create GO<->bone representation
-        // We need to make sure that bone GOs are created before we start the default animation.
-        if (component->m_Resource->m_Model->m_CreateGoBones)
-        {
-            if (!CreateGOBones(world, component))
-            {
-                dmLogError("Failed to create game objects for bones in model. Consider increasing collection max instances (collection.max_instances).");
-                DestroyComponent(world, index);
-                return dmGameObject::CREATE_RESULT_UNKNOWN_ERROR;
-            }
-        }
-
         // Create rig instance
         component->m_RigInstance = 0;
 
@@ -1448,9 +1412,7 @@ namespace dmGameSystem
     {
         ModelComponent* component = world->m_Components.Get(index);
         ClearAnimationCallbacks(component);
-        dmGameObject::DeleteBones(component->m_Instance);
-        // If we're going to use memset, then we should explicitly clear pose and instance arrays.
-        component->m_NodeInstances.SetCapacity(0);
+        RemapBoneInstances(component, 0);
 
         for (uint32_t i = 0; i < component->m_MeshAttributeRenderDatas.Size(); ++i)
         {
@@ -2981,19 +2943,6 @@ namespace dmGameSystem
             component->m_RigInstance = 0;
         }
 
-        // Delete old bones, recreate with new data.
-        // Make sure that bone GOs are created before we start the default animation.
-        dmGameObject::DeleteBones(component->m_Instance);
-        if (!CreateGOBones(world, component))
-        {
-            dmLogError("Failed to create game objects for bones in model. Consider increasing collection max instances (collection.max_instances).");
-            DestroyComponent(world, index);
-            return false;
-        }
-
-        // Create rig instance
-        component->m_RigInstance = 0;
-
         ModelResource* resource = component->m_Resource;
         dmGameObject::CreateResult res = SetupRigInstance(world->m_RigContext, component, resource->m_RigScene, dmHashString64(resource->m_Model->m_DefaultAnimation));
         if (res != dmGameObject::CREATE_RESULT_OK)
@@ -3002,6 +2951,8 @@ namespace dmGameSystem
             return false;
         }
 
+        RemapBoneInstances(component, resource->m_Model->m_CreateGoBones ? resource->m_RigScene->m_SkeletonRes : 0);
+        CompModelPoseCallback(component, 0);
         SetupRenderItems(world, component, component->m_Resource);
 
         component->m_ReHash = 1;
@@ -3357,16 +3308,95 @@ namespace dmGameSystem
         return component->m_Resource;
     }
 
+    static dmGameObject::HInstance CreateBoneInstance(dmGameObject::HCollection collection, dmGameObject::HInstance parent)
+    {
+        dmGameObject::HInstance instance = dmGameObject::New(collection, 0);
+        if (!instance)
+        {
+            return 0;
+        }
+
+        uint32_t index = dmGameObject::AcquireInstanceIndex(collection);
+        if (index == dmGameObject::INVALID_INSTANCE_POOL_INDEX)
+        {
+            dmGameObject::Delete(collection, instance, false);
+            return 0;
+        }
+
+        dmGameObject::AssignInstanceIndex(index, instance);
+        if (dmGameObject::SetIdentifier(collection, instance, dmGameObject::CreateInstanceId()) != dmGameObject::RESULT_OK ||
+            dmGameObject::SetParent(instance, parent) != dmGameObject::RESULT_OK)
+        {
+            dmGameObject::Delete(collection, instance, false);
+            return 0;
+        }
+
+        dmGameObject::SetBone(instance, true);
+        return instance;
+    }
+
     dmGameObject::HInstance CompModelGetNodeInstance(ModelComponent* component, uint32_t bone_index)
     {
-        if (component->m_Resource->m_Model->m_CreateGoBones)
+        ModelResource* resource = component->m_Resource;
+        SkeletonResource* skeleton = resource->m_RigScene->m_SkeletonRes;
+        if (!resource->m_Model->m_CreateGoBones || !skeleton || bone_index >= skeleton->m_Skeleton->m_Bones.m_Count)
         {
-            return component->m_NodeInstances[bone_index];
+            return 0;
         }
-        else
+
+        dmArray<ModelBoneInstance>& bones = component->m_BoneInstances;
+        dmGameObject::HInstance parent = FindBoneInstance(bones, bone_index);
+        if (parent)
         {
-            return 0x0;
+            return parent;
         }
+
+        // Follow the missing path up to a live ancestor, then create it parent first.
+        dmArray<dmRig::BonePose>& pose = *dmRig::GetPose(component->m_RigInstance);
+        dmArray<uint32_t> path;
+        path.SetCapacity(pose.Size());
+        while (!parent)
+        {
+            if (bone_index >= pose.Size() || path.Full())
+            {
+                return 0;
+            }
+
+            path.Push(bone_index);
+            bone_index = pose[bone_index].m_ParentIndex;
+            parent = bone_index == dmRig::INVALID_BONE_INDEX ? component->m_Instance : FindBoneInstance(bones, bone_index);
+        }
+
+        dmGameObject::HCollection collection = dmGameObject::GetCollection(component->m_Instance);
+        uint32_t previous_size = bones.Size();
+        if (bones.Remaining() < path.Size())
+        {
+            bones.SetCapacity(previous_size + path.Size());
+        }
+
+        for (uint32_t i = path.Size(); i > 0; --i)
+        {
+            uint32_t index = path[i - 1];
+            dmGameObject::HInstance instance = CreateBoneInstance(collection, parent);
+            if (!instance)
+            {
+                while (bones.Size() > previous_size)
+                {
+                    dmGameObject::Delete(collection, bones.Back().m_Instance, false);
+                    bones.Pop();
+                }
+
+                return 0;
+            }
+
+            ModelBoneInstance bone = { skeleton->m_Skeleton->m_Bones[index].m_Id, instance, index };
+            bones.Push(bone);
+            SetBonePose(component, instance, pose[index]);
+            parent = instance;
+        }
+
+        dmGameObject::UpdateTransformsForInstance(parent);
+        return parent;
     }
 
     bool CompModelSetMeshEnabled(ModelWorld* world, ModelComponent* component, dmhash_t mesh_id, bool enabled)
