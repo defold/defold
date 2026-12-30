@@ -1422,16 +1422,22 @@ namespace dmGui
     {
         InternalNode* in = GetNode(scene, node);
         Node& n = in->m_Node;
-        if(n.m_TextureType != NODE_TEXTURE_TYPE_TEXTURE_SET || n.m_TextureSetAnimDesc.m_TexCoords == 0x0)
+        if (n.m_TextureType != NODE_TEXTURE_TYPE_TEXTURE_SET || !n.m_TextureSetAnimDesc.m_FetchFrame)
+        {
             return 0;
+        }
+
         return &n.m_TextureSetAnimDesc;
     }
 
     static inline int32_t GetNodeAnimationFrameInternal(InternalNode* in)
     {
         Node& n = in->m_Node;
-        if(n.m_TextureType != NODE_TEXTURE_TYPE_TEXTURE_SET || n.m_TextureSetAnimDesc.m_TexCoords == 0x0)
+        if (n.m_TextureType != NODE_TEXTURE_TYPE_TEXTURE_SET || !n.m_TextureSetAnimDesc.m_FetchFrame)
+        {
             return -1;
+        }
+
         TextureSetAnimDesc* anim_desc = &n.m_TextureSetAnimDesc;
         int32_t anim_frames = anim_desc->m_State.m_End - anim_desc->m_State.m_Start;
         int32_t anim_frame = (int32_t) (n.m_FlipbookAnimPosition * (float)anim_frames);
@@ -1454,21 +1460,21 @@ namespace dmGui
     }
 
 
-    static inline const float* GetNodeFlipbookAnimUVInternal(InternalNode* in)
+    static inline const float* GetNodeFlipbookAnimUVInternal(InternalNode* in, TextureSetFrame* out_frame)
     {
         int32_t anim_frame = GetNodeAnimationFrameInternal(in);
-        if (anim_frame < 0)
-            return 0;
-
         Node& n = in->m_Node;
-        TextureSetAnimDesc* anim_desc = &n.m_TextureSetAnimDesc;
-        // Each frame is a quad, with 2 floats for each coord (== 8 floats)
-        return anim_desc->m_TexCoords + anim_frame * 8;
+        if (anim_frame < 0 || !n.m_Texture)
+        {
+            return 0;
+        }
+
+        return n.m_TextureSetAnimDesc.m_FetchFrame(n.m_Texture, anim_frame, out_frame);
     }
 
-    const float* GetNodeFlipbookAnimUV(HScene scene, HNode node)
+    const float* GetNodeFlipbookAnimUV(HScene scene, HNode node, TextureSetFrame* out_frame)
     {
-        return GetNodeFlipbookAnimUVInternal(GetNode(scene, node));
+        return GetNodeFlipbookAnimUVInternal(GetNode(scene, node), out_frame);
     }
 
     Vector4 CalculateReferenceScale(HScene scene, InternalNode* node)
@@ -1491,31 +1497,33 @@ namespace dmGui
     {
         Node& n = in->m_Node;
         //TODO: Custom/ParticleFX shouldn't be singled out. It's the others that should be included
-        if(n.m_SizeMode == SIZE_MODE_MANUAL || n.m_NodeType == NODE_TYPE_CUSTOM ||
-           n.m_NodeType == NODE_TYPE_PARTICLEFX || n.m_TextureType != NODE_TEXTURE_TYPE_TEXTURE_SET ||
-           n.m_TextureSetAnimDesc.m_TexCoords == 0x0)
+        if (n.m_SizeMode == SIZE_MODE_MANUAL || n.m_NodeType == NODE_TYPE_CUSTOM || n.m_NodeType == NODE_TYPE_PARTICLEFX)
         {
             return;
         }
 
-        const float* tc = GetNodeFlipbookAnimUVInternal(in);
-        TextureSetAnimDesc* anim_desc = &n.m_TextureSetAnimDesc;
+        TextureSetFrame frame;
+        const float* tc = GetNodeFlipbookAnimUVInternal(in, &frame);
+        if (!tc)
+        {
+            return;
+        }
 
-        float w,h;
-        if(tc[0] != tc[2] && tc[3] != tc[5])
+        float w, h;
+        if (tc[0] != tc[2] && tc[3] != tc[5])
         {
             // uv-rotated
-            w = tc[2]-tc[0];
-            h = tc[1]-tc[5];
-            n.m_Properties[PROPERTY_SIZE][0] = h * (float)anim_desc->m_State.m_OriginalTextureHeight;
-            n.m_Properties[PROPERTY_SIZE][1] = w * (float)anim_desc->m_State.m_OriginalTextureWidth;
+            w = tc[2] - tc[0];
+            h = tc[1] - tc[5];
+            n.m_Properties[PROPERTY_SIZE][0] = h * (float)frame.m_OriginalTextureHeight;
+            n.m_Properties[PROPERTY_SIZE][1] = w * (float)frame.m_OriginalTextureWidth;
         }
         else
         {
-            w = tc[4]-tc[0];
-            h = tc[3]-tc[1];
-            n.m_Properties[PROPERTY_SIZE][0] = w * (float)anim_desc->m_State.m_OriginalTextureWidth;
-            n.m_Properties[PROPERTY_SIZE][1] = h * (float)anim_desc->m_State.m_OriginalTextureHeight;
+            w = tc[4] - tc[0];
+            h = tc[3] - tc[1];
+            n.m_Properties[PROPERTY_SIZE][0] = w * (float)frame.m_OriginalTextureWidth;
+            n.m_Properties[PROPERTY_SIZE][1] = h * (float)frame.m_OriginalTextureHeight;
         }
     }
 

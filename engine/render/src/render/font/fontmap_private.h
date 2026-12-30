@@ -79,16 +79,24 @@ namespace dmRender
             if (m_VectorSdfTexture)
                 dmGraphics::DeleteTexture(m_GraphicsContext, m_VectorSdfTexture);
 
+            ClearGlyphs();
+        }
+
+        void ClearGlyphs()
+        {
             dmHashTable<uint64_t, FontGlyph*>::Iterator iter = m_Glyphs.GetIterator();
             while (iter.Next())
             {
                 DeleteMapGlyph(iter.GetValue());
             }
 
+            m_Glyphs.Clear();
             for (uint32_t i = 0; i < m_PendingGlyphs.Size(); ++i)
             {
                 DeleteMapGlyph(m_PendingGlyphs[i].m_Glyph);
             }
+
+            m_PendingGlyphs.SetSize(0);
         }
 
         dmMutex::HMutex         m_Mutex;

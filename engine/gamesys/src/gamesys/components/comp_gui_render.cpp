@@ -158,8 +158,8 @@ namespace dmGameSystem
 
     static bool RenderBoxNodes(dmGraphics::HContext graphics_context, GuiRenderState* state, const GuiBatch& batch, dmGraphics::HTexture texture)
     {
-        const float org_width = (float)dmGraphics::GetOriginalTextureWidth(graphics_context, texture);
-        const float org_height = (float)dmGraphics::GetOriginalTextureHeight(graphics_context, texture);
+        const float org_width = texture ? (float)dmGraphics::GetOriginalTextureWidth(graphics_context, texture) : 0;
+        const float org_height = texture ? (float)dmGraphics::GetOriginalTextureHeight(graphics_context, texture) : 0;
         for (uint32_t i = 0; i < batch.m_Count; ++i)
         {
             const GuiShape& shape = batch.m_Shapes[i];
@@ -168,7 +168,7 @@ namespace dmGameSystem
             bool use_slice_nine = sum(slice9) != 0;
             const float default_tc[8] = { 0, 0, 0, 1, 1, 1, 1, 0 };
             const float* tc = shape.m_HasUV ? shape.m_TexCoords : default_tc;
-            if ((!use_slice_nine && !shape.m_HasUV) || !batch.m_Texture)
+            if ((!use_slice_nine && !shape.m_HasUV) || !texture)
             {
                 if (!ReserveVertices(state, 6))
                 {
@@ -496,7 +496,7 @@ namespace dmGameSystem
         return true;
     }
 
-    static bool BuildGuiBatch(dmRender::HRenderContext context, GuiRenderState* state, const GuiBatch& batch, bool clear_stencil)
+    static bool BuildGuiBatch(dmRender::HRenderContext context, GuiRenderState* state, const GuiBatch& batch)
     {
         const uint32_t index = state->m_GuiRenderObjects.Size();
         if (state->m_GuiRenderObjects.Full())
@@ -518,11 +518,12 @@ namespace dmGameSystem
         ro.m_PrimitiveType = dmGraphics::PRIMITIVE_TRIANGLES;
         ro.m_VertexStart = state->m_ClientVertexBuffer.Size();
         ro.m_Material = batch.m_Material->m_Material;
-        ro.m_Textures[0] = batch.m_Texture ? batch.m_Texture->m_Texture : state->m_WhiteTexture;
+        // A retained attachment can outlive its render target and have no handle.
+        dmGraphics::HTexture texture = batch.m_Texture ? batch.m_Texture->m_Texture : batch.m_ExternalTexture;
+        ro.m_Textures[0] = texture ? texture : state->m_WhiteTexture;
         ro.m_ConstantBuffer = batch.m_Constants;
         ro.m_SetStencilTest = 1;
         ro.m_StencilTestParams = batch.m_Stencil;
-        ro.m_StencilTestParams.m_ClearBuffer = clear_stencil;
         ro.m_SourceBlendFactor = batch.m_SourceBlend;
         ro.m_DestinationBlendFactor = batch.m_DestinationBlend;
         ro.m_SetBlendFactors = 1;
@@ -531,7 +532,7 @@ namespace dmGameSystem
         {
             case dmGui::NODE_TYPE_BOX:
             {
-                if (!RenderBoxNodes(dmRender::GetGraphicsContext(context), state, batch, ro.m_Textures[0]))
+                if (!RenderBoxNodes(dmRender::GetGraphicsContext(context), state, batch, texture))
                 {
                     return false;
                 }
@@ -620,14 +621,13 @@ namespace dmGameSystem
     // draw was skipped, pass the clear on to the next surviving stencil draw.
     static bool TakeStencilClear(const dmRender::StencilTestParams& stencil, bool* pending)
     {
-        if (stencil.m_Front.m_Func != dmGraphics::COMPARE_FUNC_EQUAL)
+        if (!*pending || stencil.m_Front.m_Func != dmGraphics::COMPARE_FUNC_EQUAL)
         {
             return false;
         }
 
-        bool clear = *pending || stencil.m_ClearBuffer;
         *pending = false;
-        return clear;
+        return true;
     }
 
     static dmRender::RenderFrameResult ConsumeGui(void* render_context, void* renderer_state, const ComponentRenderFrame& frame)
@@ -658,10 +658,10 @@ namespace dmGameSystem
                 {
                     const GuiText& text = texts[j];
                     const dmRender::StencilTestParams& stencil = text.m_Params.m_StencilTestParams;
-                    // An inline font reload can replace the collection used by this layout.
+                    pending_clear |= stencil.m_ClearBuffer;
+                    // A reload can replace the map or a face used by this layout.
                     if (text.m_FontMapGeneration != ResFontGetMapGeneration(text.m_Font) || HasInvalidTextMask(text.m_TextMask))
                     {
-                        pending_clear |= stencil.m_ClearBuffer;
                         continue;
                     }
 
@@ -685,9 +685,9 @@ namespace dmGameSystem
             else if (table.m_Type == GUI_TABLE_BATCH)
             {
                 const GuiBatch& batch = *(const GuiBatch*)table.m_Data;
+                pending_clear |= batch.m_Stencil.m_ClearBuffer;
                 if (HasInvalidTextMask(batch.m_TextMask))
                 {
-                    pending_clear |= batch.m_Stencil.m_ClearBuffer;
                     continue;
                 }
 
@@ -700,11 +700,14 @@ namespace dmGameSystem
                     }
                 }
 
-                bool clear_stencil = TakeStencilClear(batch.m_Stencil, &pending_clear);
-                if (!BuildGuiBatch(context, state, batch, clear_stencil))
+                if (!BuildGuiBatch(context, state, batch))
                 {
                     return dmRender::RENDER_FRAME_OUT_OF_MEMORY;
                 }
+
+                // Empty batches are skipped before the renderer applies stencil state.
+                dmRender::RenderObject& ro = state->m_GuiRenderObjects.Back().m_RenderObject;
+                ro.m_StencilTestParams.m_ClearBuffer = ro.m_VertexCount && TakeStencilClear(batch.m_Stencil, &pending_clear);
             }
         }
 

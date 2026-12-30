@@ -8637,6 +8637,43 @@ TEST_F(FontTest, SkribidiPassesLanguagesFromMixedParagraphsToFallback)
     FontCollectionSetFallbackCallback(m_FontCollection, 0, 0);
 }
 
+// Reloading a fallback must refresh its shaping face without changing priority or losing the fallback callback.
+TEST_F(FontTest, SkribidiReplacesFallbackFace)
+{
+    HFont original, replacement, last;
+    LoadFont("src/test/data/NotoSans-Regular.ttf", &original);
+    LoadFont("src/test/data/NotoSansArabic-Regular.ttf", &replacement);
+    LoadFont("src/test/data/NotoSansArabic-Regular.ttf", &last);
+    ASSERT_EQ(FONT_RESULT_OK, FontCollectionAddFont(m_FontCollection, original));
+    ASSERT_EQ(FONT_RESULT_OK, FontCollectionAddFont(m_FontCollection, last));
+    MixedFontFallbackContext fallback = {};
+    FontCollectionSetFallbackCallback(m_FontCollection, CaptureMixedFontFallback, &fallback);
+
+    FontCollectionReplaceFont(m_FontCollection, original, replacement);
+    FontDestroy(original);
+    ASSERT_EQ(3u, FontCollectionGetFontCount(m_FontCollection));
+    ASSERT_EQ(m_Font, FontCollectionGetFont(m_FontCollection, 0));
+    ASSERT_EQ(replacement, FontCollectionGetFont(m_FontCollection, 1));
+    ASSERT_EQ(last, FontCollectionGetFont(m_FontCollection, 2));
+
+    dmArray<uint32_t> codepoints;
+    TextToCodePoints("العربية\n\n日本語です", codepoints);
+    TextLayoutSettings settings = {};
+    settings.m_Size = 24.0f;
+    HTextLayout layout = 0;
+    ASSERT_EQ(TEXT_RESULT_OK, TestLayout(m_FontCollection, codepoints, &settings, &layout));
+    ASSERT_GT(TextLayoutGetGlyphCount(layout), 0u);
+    ASSERT_EQ(replacement, TextLayoutGetGlyphs(layout)[0].m_Font);
+    ASSERT_STREQ("ja", fallback.m_JapaneseLanguage);
+    TextLayoutRelease(layout);
+
+    FontCollectionSetFallbackCallback(m_FontCollection, 0, 0);
+    FontCollectionRemoveFont(m_FontCollection, replacement);
+    FontCollectionRemoveFont(m_FontCollection, last);
+    FontDestroy(replacement);
+    FontDestroy(last);
+}
+
 TEST_F(FontTest, SkribidiLayoutHeightMatchesLegacyLineHeight)
 {
     dmArray<uint32_t> codepoints;

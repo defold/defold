@@ -186,6 +186,38 @@ FontResult FontCollectionAddFont(HFontCollection coll, HFont hfont)
     return FONT_RESULT_OK;
 }
 
+void FontCollectionReplaceFont(HFontCollection coll, HFont old_font, HFont new_font)
+{
+    for (uint32_t i = 0; i < coll->m_Fonts.Size(); ++i)
+    {
+        if (coll->m_Fonts[i] != old_font)
+        {
+            continue;
+        }
+
+        coll->m_Fonts[i] = new_font;
+#if defined(FONT_USE_SKRIBIDI)
+        // Skribidi matches faces in slot order. Rebuild both families in order
+        // since a replacement can gain or lose its emoji alias.
+        skb_font_collection_destroy(coll->m_Collection);
+        coll->m_Collection = skb_font_collection_create();
+        coll->m_FontLookup.Clear();
+        FontCollectionSetFallbackCallback(coll, coll->m_FallbackCallback, coll->m_FallbackContext);
+        for (uint32_t j = 0; j < coll->m_Fonts.Size(); ++j)
+        {
+            coll->m_EmojiHandles[j] = 0;
+            if (coll->m_LayoutType == TEXT_LAYOUT_TYPE_FULL)
+            {
+                AddSkribidiFont(coll, coll->m_Fonts[j], SKB_FONT_FAMILY_DEFAULT);
+                coll->m_EmojiHandles[j] = AddEmojiFont(coll, coll->m_Fonts[j]);
+            }
+        }
+
+#endif
+        return;
+    }
+}
+
 void FontCollectionSetColorEmojiEnabled(HFontCollection coll, bool enabled)
 {
     if (coll->m_ColorEmojiEnabled == enabled)

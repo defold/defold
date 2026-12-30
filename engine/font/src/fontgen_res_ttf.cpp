@@ -12,7 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include <dmsdk/gamesys/resources/res_ttf.h>
+#include <gamesys/resources/res_ttf.h>
 #include <dmsdk/dlib/log.h>
 #include <dmsdk/font/font.h>
 #include <dmsdk/resource/resource.h>
@@ -20,14 +20,18 @@
 namespace dmGameSystem
 {
 
-    struct TTFResource
+    static TTFFace* NewFace(TTFResource* resource, HFont font)
     {
-        HFont m_Font;
-    };
+        TTFFace* face = new TTFFace;
+        face->m_Resource = resource;
+        face->m_Font = font;
+        face->m_RefCount = 1;
+        return face;
+    }
 
     static void DeleteResource(TTFResource* resource)
     {
-        FontDestroy(resource->m_Font);
+        ReleaseTTFFace(resource->m_Face);
         delete resource;
     }
 
@@ -40,10 +44,10 @@ namespace dmGameSystem
             return dmResource::RESULT_INVALID_DATA;
         }
         TTFResource* resource = new TTFResource;
-        resource->m_Font = font;
+        resource->m_Face = NewFace(resource, font);
 
         dmResource::SetResource(params->m_Resource, resource);
-        dmResource::SetResourceSize(params->m_Resource, FontGetResourceSize(resource->m_Font));
+        dmResource::SetResourceSize(params->m_Resource, FontGetResourceSize(font));
         return dmResource::RESULT_OK;
     }
 
@@ -56,21 +60,27 @@ namespace dmGameSystem
 
     static dmResource::Result TTF_Recreate(const dmResource::ResourceRecreateParams* params)
     {
-        HFont new_font = FontLoadFromMemory(params->m_Filename, (void*)params->m_Buffer, params->m_BufferSize, true);
+        TTFResource* resource = (TTFResource*)dmResource::GetResource(params->m_Resource);
+        TTFFace* previous = resource->m_Face;
+        // resource.set supplies bytes without a filename. Preserve the font's
+        // original path so fallback lookups keep using the same key.
+        const char* path = FontGetPath(previous->m_Font);
+        HFont new_font = FontLoadFromMemory(path, (void*)params->m_Buffer, params->m_BufferSize, true);
         if (!new_font)
         {
-            dmLogError("Failed to reload font from '%s'", params->m_Filename);
+            dmLogError("Failed to reload font from '%s'", path);
             return dmResource::RESULT_INVALID_DATA;
         }
 
-        // We need to keep the original pointer as it may be used elsewhere
-        TTFResource* resource = (TTFResource*)dmResource::GetResource(params->m_Resource);
-        HFont old_font = resource->m_Font;
-        resource->m_Font = new_font;
+        resource->m_Face = NewFace(resource, new_font);
+        for (uint32_t i = 0; i < resource->m_Listeners.Size(); ++i)
+        {
+            const TTFListener& listener = resource->m_Listeners[i];
+            listener.m_Reload(listener.m_Context, previous->m_Font, new_font);
+        }
 
-        FontDestroy(old_font);
-
-        dmResource::SetResourceSize(params->m_Resource, FontGetResourceSize(resource->m_Font));
+        ReleaseTTFFace(previous);
+        dmResource::SetResourceSize(params->m_Resource, FontGetResourceSize(new_font));
         return dmResource::RESULT_OK;
     }
 
@@ -96,7 +106,7 @@ namespace dmGameSystem
 
     HFont GetFont(TTFResource* resource)
     {
-        return resource->m_Font;
+        return resource->m_Face->m_Font;
     }
 
 } // namespace

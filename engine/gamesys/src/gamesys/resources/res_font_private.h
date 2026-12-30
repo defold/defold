@@ -24,6 +24,7 @@
 #include <dmsdk/dlib/hashtable.h>
 #include <dmsdk/resource/resource.h>
 #include <dmsdk/render/render.h>
+#include <dmsdk/gamesys/resources/res_font.h>
 #include <dmsdk/gamesys/resources/res_ttf.h>
 
 #include <dlib/jobsystem.h>
@@ -34,10 +35,11 @@ namespace dmGameSystem
     struct MaterialResource;
     struct GlyphBankResource;
     struct FontResource;
+    struct TTFFace;
 
     struct FontJobResourceInfo
     {
-        dmArray<void*>          m_Resources; // the resources that are incref'ed for this job
+        dmArray<TTFFace*>       m_Faces; // Keep the exact faces used by the worker alive
         FontGenJobData*         m_FontGenJobData; // scratch data retained until completion or cancellation
         FontResource*           m_Resource;
         HJob                    m_Job;
@@ -58,7 +60,7 @@ namespace dmGameSystem
         uint32_t                m_CacheCellPadding;
         uint32_t                m_ResourceSize;         // For correct resource usage reporting
         uint32_t                m_Version;              // Monotonic layout version for label cache invalidation
-        uint32_t                m_MapGeneration;        // Changes only when a reload replaces the font map
+        uint32_t                m_MapGeneration;        // Invalidates captured text when a map or face is reloaded
         bool                    m_IsDynamic;            // Are the glyphs populated at runtime?
         uint8_t                 m_Padding;              // Extra space for outline + shadow
         uint8_t                 m_Prewarming:1;         // If true, it is currently waiting for glyphs to be prewamed (dynamic fonts only)

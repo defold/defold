@@ -44,8 +44,8 @@ namespace dmGameSystem
         for (uint32_t i = 0; i < table.m_Count; ++i)
         {
             const LabelRenderData& label = labels[i];
-            // An inline font reload replaces the map and its font collection.
-            // The game rebuilds layouts for the new collection on the next capture.
+            // A reload can replace the map or any face used by this layout.
+            // The game rebuilds the layout on the next capture.
             if (label.m_FontMapGeneration != ResFontGetMapGeneration(label.m_Font))
             {
                 continue;

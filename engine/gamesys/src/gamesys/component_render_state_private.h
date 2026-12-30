@@ -35,6 +35,9 @@ namespace dmGameSystem
     typedef ComponentRenderStateContext* HComponentRenderStateContext;
     typedef ComponentRenderWorld* HComponentRenderWorld;
 
+    /** Register a release callback once per frame. Take a reference only when added is true. */
+    dmRender::RenderFrameResult AddComponentRenderReference(const ComponentRenderCaptureParams& params, void* resource, dmRender::FRenderFrameRelease release, bool* added);
+
     /**
      * Create gamesys's component-rendering context before any collections are created.
      * There is one per register. It stores render callbacks, tracks each collection's
@@ -124,6 +127,9 @@ namespace dmGameSystem
      * @return Frame preparation selected when the context was created
      */
     dmRender::RenderFramePreparation GetComponentRenderFramePreparation(HComponentRenderContext context);
+
+    /** Return true if the game owner also draws the frame during submission. */
+    bool IsComponentRenderInline(HComponentRenderContext context);
 
     /**
      * Submit the frame after its component data and render commands are recorded.

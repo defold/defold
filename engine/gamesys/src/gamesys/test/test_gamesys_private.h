@@ -233,6 +233,7 @@ void DrawInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollect
 void BeginInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollection collection);
 void DrawAndInspectInlineCollection(dmGameSystem::HContext context, dmGameObject::HCollection collection);
 void EndInlineCollection(dmGameSystem::HContext context);
+dmDDF::Result MakeRenderTargetBuffer(uint32_t color_count, uint32_t size, bool depth, dmArray<uint8_t>& buffer);
 dmGameSystem::GuiRenderState* GetGuiRenderState(dmRender::HRenderContext context);
 void* GetSpriteRenderState(dmRender::HRenderContext context);
 

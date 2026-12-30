@@ -99,11 +99,15 @@ Use `RetainComponentRenderResource(params, resource)` to
    effects and decorations use a separate draw snapshot that can be reused
    until it changes. Hit testing uses the game layout.
 2. **Capture the GUI scene.** The game walks the nodes in draw order and saves
-   transforms, opacity, clipping and animation data. It copies box pivots and
-   the atlas polygons used by the frame so a reload cannot change their shape.
+   transforms, opacity, clipping and animation data. Even a stopped flipbook
+   reads the current atlas when sizing or capturing a node. The frame copies
+   UVs, box pivots and polygons so a later reload cannot change their shape.
    Adjacent nodes that share draw state form a batch. Custom node callbacks
    still need a live node, and GUI particles need the simulation. The game
-   saves their vertices in the frame.
+   saves their vertices in the frame. The frame retains textures loaded by
+   the resource factory. For textures supplied directly by a native extension,
+   inline rendering copies the graphics handle. The extension must keep that
+   handle alive through drawing.
 3. **Draw the frame.** `comp_label_render.cpp` and `comp_gui_render.cpp` submit
    text to the shared font renderer. Labels draw in world order. GUI text stays
    between the surrounding shapes, with the same clipping. The GUI renderer builds
@@ -112,10 +116,14 @@ Use `RetainComponentRenderResource(params, resource)` to
 
 The game requests missing glyphs during capture. If a glyph job finishes while
 the renderer is using the font atlas, the renderer applies the change after the
-last pass. A font reload that replaces a layout's font map between capture and
-drawing skips that text for this frame. If the text was a clipping mask, the
-renderer also skips its children and passes any pending stencil clear to the
-next clipping draw. The next capture uses the new font.
+last pass. If a font map or a font file changes between capture and drawing,
+the renderer skips the affected text for this frame. If the text was a clipping
+mask, the renderer also skips its children and passes any pending stencil clear
+to the next clipping draw with geometry. The next capture uses the new font.
+
+Reloading a font file updates each collection that uses it and clears its cached
+glyphs. Removing a fallback affects new layouts. A frame or glyph job that still
+uses the removed fallback keeps that version of the font alive until it finishes.
 
 In the inline engine, render-script text messages arrive before the renderer
 submits labels and GUI text. The renderer sets those messages aside until

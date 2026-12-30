@@ -42,6 +42,9 @@ struct TextNamedStyleDecoration
 
 TextLayoutType FontCollectionGetLayoutType(HFontCollection coll);
 
+/** Replace a reloaded face in place, preserving fallback priority and collection settings. */
+void FontCollectionReplaceFont(HFontCollection coll, HFont old_font, HFont new_font);
+
 /** Allow COLR fonts in emoji selection for new full layouts (default true).
  * Existing layouts retain their selected fonts and must be recreated by the caller. */
 void FontCollectionSetColorEmojiEnabled(HFontCollection coll, bool enabled);

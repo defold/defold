@@ -13,11 +13,12 @@
 // specific language governing permissions and limitations under the License.
 
 #include "comp_private.h"
-#include "../component_render.h"
+#include "../component_render_state_private.h"
+#include "resources/res_font_private.h"
+#include "resources/res_ttf.h"
 #include "resources/res_textureset.h"
 #include <dlib/log.h>
 #include <dmsdk/dlib/vmath.h>
-#include <dmsdk/gamesys/resources/res_font.h>
 #include <render/render.h>
 #include <dmsdk/resource/resource.h>
 
@@ -26,29 +27,40 @@ namespace dmGameSystem
 
 using namespace dmVMath;
 
+static void ReleaseFrameTTF(void* context, void* face)
+{
+    ReleaseTTFReference((dmResource::HFactory)context, (TTFFace*)face);
+}
+
 dmRender::RenderFrameResult RetainComponentRenderFont(const ComponentRenderCaptureParams& params, FontResource* font)
 {
     dmRender::RenderFrameResult result = RetainComponentRenderResource(params, font);
-    if (result != dmRender::RENDER_FRAME_OK)
+    if (result != dmRender::RENDER_FRAME_OK || font->m_TTFResources.Size() <= 1)
     {
         return result;
     }
 
-    // The font resource owns the default font at index zero. Scripts can
-    // remove any of the other fonts while the renderer still needs them.
-    HFontCollection collection = ResFontGetFontCollection(font);
-    uint32_t count = FontCollectionGetFontCount(collection);
-    for (uint32_t i = 1; i < count; ++i)
+    // The font owns its primary face. A script can remove a fallback and
+    // reload its file while a captured layout still points to the old face.
+    dmHashTable64<TTFResource*>::Iterator iter = font->m_TTFResources.GetIterator();
+    while (iter.Next())
     {
-        HFont fallback = FontCollectionGetFont(collection, i);
-        TTFResource* ttf = ResFontGetTTFResourceFromFont(font, fallback);
-        if (ttf)
+        TTFResource* ttf = iter.GetValue();
+        if (ttf == font->m_TTFResource)
         {
-            result = RetainComponentRenderResource(params, ttf);
-            if (result != dmRender::RENDER_FRAME_OK)
-            {
-                return result;
-            }
+            continue;
+        }
+
+        bool added;
+        result = AddComponentRenderReference(params, ttf->m_Face, ReleaseFrameTTF, &added);
+        if (result != dmRender::RENDER_FRAME_OK)
+        {
+            return result;
+        }
+
+        if (added)
+        {
+            AcquireTTFReference(dmGameObject::GetFactory(params.m_Collection), ttf);
         }
     }
 

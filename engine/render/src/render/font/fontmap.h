@@ -170,6 +170,10 @@ namespace dmRender
      */
     void DeleteFontMap(HFontMap font_map);
 
+    // Reset all cached glyphs and refresh the primary font metrics after
+    // replacing a font in the collection. Stop outstanding glyph jobs first.
+    void ResetFontMapGlyphs(HFontMap font_map);
+
     /**
      * Get texture from a font map
      * @param font_map Font map handle

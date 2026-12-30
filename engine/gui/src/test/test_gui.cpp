@@ -108,11 +108,20 @@ void OnWindowResizeCallback(const dmGui::HScene scene, uint32_t width, uint32_t 
     dmGui::SetDefaultResolution(scene->m_Context, width, height);
 }
 
+static const float* FetchTextureSetFrame(dmGui::HTextureSource texture_source, uint32_t anim_frame, dmGui::TextureSetFrame* out_frame)
+{
+    static const float uv_quad[] = { 0, 1, 0, 0, 1, 0, 1, 1 };
+    out_frame->m_TextureSet = (const void*)texture_source;
+    out_frame->m_FrameIndex = anim_frame;
+    out_frame->m_OriginalTextureWidth = 1;
+    out_frame->m_OriginalTextureHeight = 1;
+    return uv_quad;
+}
+
 dmGui::FetchTextureSetAnimResult FetchTextureSetAnimCallback(dmGui::HTextureSource texture_source, dmhash_t animation, dmGui::TextureSetAnimDesc* out_data)
 {
     out_data->Init();
-    static float uv_quad[] = {0,1,0,0, 1,0,1,1};
-    out_data->m_TexCoords = &uv_quad[0];
+    out_data->m_FetchFrame = FetchTextureSetFrame;
     out_data->m_State.m_End = 1;
     out_data->m_State.m_FPS = 30;
     if (animation == dmHashString64("ta_large_frame_index"))
@@ -547,8 +556,11 @@ TEST_F(dmGuiTest, FlipbookAnim)
     fb_id = dmGui::GetNodeFlipbookAnimId(m_Scene, node);
     ASSERT_EQ(dmHashString64("ta1"), fb_id);
 
-    const float* fb_uv = dmGui::GetNodeFlipbookAnimUV(m_Scene, node);
+    dmGui::TextureSetFrame frame;
+    const float* fb_uv = dmGui::GetNodeFlipbookAnimUV(m_Scene, node, &frame);
     ASSERT_NE((const float*) 0, fb_uv);
+    ASSERT_EQ((const void*)&t1, frame.m_TextureSet);
+    ASSERT_EQ(0u, frame.m_FrameIndex);
     ASSERT_EQ(0, fb_uv[0]);
     ASSERT_EQ(1, fb_uv[1]);
     ASSERT_EQ(0, fb_uv[2]);
@@ -567,6 +579,12 @@ TEST_F(dmGuiTest, FlipbookAnim)
 
     fb_id = dmGui::GetNodeFlipbookAnimId(m_Scene, node);
     ASSERT_EQ(0U, fb_id);
+
+    // Canceling keeps the selected frame, even when the texture source changes.
+    int replacement;
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::AddTexture(m_Scene, dmHashString64("t1"), (dmGui::HTextureSource)&replacement, dmGui::NODE_TEXTURE_TYPE_TEXTURE_SET, 1, 1));
+    ASSERT_NE((const float*)0, dmGui::GetNodeFlipbookAnimUV(m_Scene, node, &frame));
+    ASSERT_EQ((const void*)&replacement, frame.m_TextureSet);
 
     r = dmGui::PlayNodeFlipbookAnim(m_Scene, node, "ta1", 0.0f, 1.0f, 0x0);
     ASSERT_EQ(r, dmGui::RESULT_OK);

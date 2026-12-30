@@ -674,7 +674,9 @@ TEST_F(GuiTest, TextureSetterOverrideRefreshesAtlasState)
 
     dmGui::TextureSetAnimDesc* anim_desc = dmGui::GetNodeTextureSet(gui_comp->m_Scene, box);
     ASSERT_NE((void*)0x0, anim_desc);
-    ASSERT_EQ((const void*) expected_atlas, anim_desc->m_TextureSet);
+    dmGui::TextureSetFrame frame;
+    ASSERT_NE((const float*)0, dmGui::GetNodeFlipbookAnimUV(gui_comp->m_Scene, box, &frame));
+    ASSERT_EQ((const void*)expected_atlas, frame.m_TextureSet);
     ASSERT_EQ(64, anim_desc->m_State.m_OriginalTextureWidth);
     ASSERT_EQ(64, anim_desc->m_State.m_OriginalTextureHeight);
 
@@ -716,7 +718,9 @@ TEST_F(GuiTest, TextureReloadRefreshesAtlasState)
 
     dmGui::TextureSetAnimDesc* anim_desc = dmGui::GetNodeTextureSet(gui_comp->m_Scene, box);
     ASSERT_NE((void*)0x0, anim_desc);
-    ASSERT_EQ((const void*) expected_atlas, anim_desc->m_TextureSet);
+    dmGui::TextureSetFrame frame;
+    ASSERT_NE((const float*)0, dmGui::GetNodeFlipbookAnimUV(gui_comp->m_Scene, box, &frame));
+    ASSERT_EQ((const void*)expected_atlas, frame.m_TextureSet);
     ASSERT_EQ(64, anim_desc->m_State.m_OriginalTextureWidth);
     ASSERT_EQ(64, anim_desc->m_State.m_OriginalTextureHeight);
 
@@ -1379,6 +1383,20 @@ TEST_F(FontTest, RecreateAddsPrewarmAfterEmptyPostCreate)
     dmResource::Release(m_Factory, font);
 }
 
+static bool FinishPendingFontJobs(dmGameSystem::FontResource* font, HJobContext jobs)
+{
+    const uint64_t deadline = dmTime::GetMonotonicTime() + 5000000;
+    bool deadline_reached = false;
+    while (!font->m_PendingJobs.Empty() && !deadline_reached)
+    {
+        // Dispatch queued completions even if the test thread resumes after the deadline.
+        deadline_reached = dmTime::GetMonotonicTime() >= deadline;
+        JobSystemUpdate(jobs, 0);
+    }
+
+    return font->m_PendingJobs.Empty();
+}
+
 static void CheckRecreatedFontGeneratesGlyph(dmGameSystem::FontResource* font, HJobContext jobs)
 {
     dmRender::HFontMap font_map = dmGameSystem::ResFontGetHandle(font);
@@ -1390,16 +1408,7 @@ static void CheckRecreatedFontGeneratesGlyph(dmGameSystem::FontResource* font, H
     ASSERT_EQ(FONT_RESULT_OK, GetGlyph(font_map, hfont, 'A', &glyph));
     ASSERT_EQ(1u, font->m_PendingJobs.Size());
 
-    const uint64_t deadline = dmTime::GetMonotonicTime() + 5000000;
-    bool deadline_reached = false;
-    while (!font->m_PendingJobs.Empty() && !deadline_reached)
-    {
-        // Dispatch queued completions even if the test thread resumes after the deadline.
-        deadline_reached = dmTime::GetMonotonicTime() >= deadline;
-        JobSystemUpdate(jobs, 0);
-    }
-
-    ASSERT_TRUE(font->m_PendingJobs.Empty());
+    ASSERT_TRUE(FinishPendingFontJobs(font, jobs));
     ASSERT_EQ(FONT_RESULT_OK, GetGlyph(font_map, hfont, 'A', &glyph));
     ASSERT_NE((FontGlyph*)0, glyph);
     ASSERT_GT(glyph->m_Bitmap.m_DataSize, 0u);
@@ -1446,6 +1455,72 @@ TEST_F(FontTest, RecreateSwitchesBetweenStaticAndDynamicFonts)
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, path, 0));
     CheckRecreatedFontGeneratesGlyph(font, m_JobContext);
     dmResource::Release(m_Factory, font);
+}
+
+// Replacing a shared TTF must refresh every fallback and primary slot, even with glyph jobs in flight.
+TEST_F(FontTest, ReloadSharedTrueTypeFace)
+{
+    const char* path = "/font/IBMPlexMono-Bold.ttf";
+    const dmhash_t hash = dmHashString64(path);
+    dmGameSystem::FontResource* fonts[3];
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/font/dyn_glyph_bank_test_1.fontc", (void**)&fonts[0]));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/font/dynamic_vector.fontc", (void**)&fonts[1]));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/font/dyn_negative_ascent_empty.fontc", (void**)&fonts[2]));
+    dmGameSystem::TTFResource* ttf = fonts[2]->m_TTFResource;
+    HFont original = dmGameSystem::GetFont(ttf);
+    ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::ResFontAddFontByPath(m_Factory, fonts[0], path));
+    ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::ResFontAddFontByPathHash(m_Factory, fonts[1], hash));
+    ASSERT_EQ(3u, dmResource::GetRefCount(m_Factory, hash));
+
+    const uint32_t slots[] = { 1, 1, 0 };
+    const uint64_t key = dmRender::MakeGlyphIndexKey(original, FontGetGlyphIndex(original, 'A'));
+    HFontCollection collections[DM_ARRAY_SIZE(fonts)];
+    uint32_t versions[DM_ARRAY_SIZE(fonts)], generations[DM_ARRAY_SIZE(fonts)];
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(fonts); ++i)
+    {
+        collections[i] = dmGameSystem::ResFontGetFontCollection(fonts[i]);
+        ASSERT_EQ(original, FontCollectionGetFont(collections[i], slots[i]));
+        versions[i] = dmGameSystem::ResFontGetVersion(fonts[i]);
+        generations[i] = dmGameSystem::ResFontGetMapGeneration(fonts[i]);
+        FontGlyph* glyph = 0;
+        ASSERT_EQ(FONT_RESULT_OK, GetGlyph(fonts[i]->m_FontMap, original, 'A', &glyph));
+        ASSERT_NE((FontGlyph*)0, dmRender::TestGetCachedFontGlyph(fonts[i]->m_FontMap, key));
+    }
+
+    ASSERT_FALSE(fonts[0]->m_PendingJobs.Empty());
+
+    // resource.set supplies only the hash and replacement bytes.
+    void* bytes = 0;
+    uint32_t size = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::GetRaw(m_Factory, "/font/valid.ttf", &bytes, &size));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(m_Factory, hash, bytes, size));
+    free(bytes);
+    HFont replacement = dmGameSystem::GetFont(ttf);
+    ASSERT_NE(original, replacement);
+    ASSERT_EQ(size, FontGetResourceSize(replacement));
+    ASSERT_STREQ(path, FontGetPath(replacement));
+
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(fonts); ++i)
+    {
+        ASSERT_TRUE(FinishPendingFontJobs(fonts[i], m_JobContext));
+        ASSERT_EQ(collections[i], dmGameSystem::ResFontGetFontCollection(fonts[i]));
+        ASSERT_EQ(replacement, FontCollectionGetFont(collections[i], slots[i]));
+        ASSERT_EQ(hash, dmGameSystem::ResFontGetPathHashFromFont(fonts[i], replacement));
+        ASSERT_GT(dmGameSystem::ResFontGetVersion(fonts[i]), versions[i]);
+        ASSERT_GT(dmGameSystem::ResFontGetMapGeneration(fonts[i]), generations[i]);
+        ASSERT_EQ((FontGlyph*)0, dmRender::TestGetCachedFontGlyph(fonts[i]->m_FontMap, key));
+    }
+
+    ASSERT_EQ(3u, dmResource::GetRefCount(m_Factory, hash));
+    ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::ResFontRemoveFont(m_Factory, fonts[0], hash));
+    ASSERT_EQ(dmResource::RESULT_OK, dmGameSystem::ResFontRemoveFont(m_Factory, fonts[1], hash));
+    ASSERT_EQ(1u, dmResource::GetRefCount(m_Factory, hash));
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(fonts); ++i)
+    {
+        dmResource::Release(m_Factory, fonts[i]);
+    }
+
+    ASSERT_EQ(0u, dmResource::GetRefCount(m_Factory, hash));
 }
 
 TEST_F(FontTest, DynamicFontPrewarmedGlyphsFitCacheRows)
@@ -2203,6 +2278,70 @@ TEST_F(GuiComponentTest, GuiTextSingleFlushAndOrder)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+// A stopped flipbook must use the reloaded atlas for slice 9 and pie UVs,
+// falling back to the full texture if the selected frame no longer exists.
+TEST_F(GuiTest, ReloadStoppedFlipbookBeforeCapture)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/gui/render_box_test1.goc", dmHashString64("/go")));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    dmGui::HScene scene = GetGuiComponent(m_Collection)->m_Scene;
+    dmGui::HNode box = dmGui::GetNodeById(scene, "box");
+    dmGui::HNode pie = dmGui::NewNode(scene, Point3(0, 0, 0), Vector3(32, 32, 0), dmGui::NODE_TYPE_PIE, 0);
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeTexture(scene, pie, "render_box"));
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::PlayNodeFlipbookAnim(scene, pie, "anim", 1.0f, 1.0f));
+    dmGui::SetNodeFlipbookCursor(scene, box, 1.0f);
+    dmGui::CancelNodeFlipbookAnim(scene, box);
+    dmGui::CancelNodeFlipbookAnim(scene, pie);
+    dmGui::TextureSetAnimDesc* animation = dmGui::GetNodeTextureSet(scene, box);
+    animation->m_FlipHorizontal = 1;
+    dmGui::GetNodeTextureSet(scene, pie)->m_FlipHorizontal = 1;
+    const uint32_t anim_frame = dmGui::GetNodeAnimationFrame(scene, box);
+    ASSERT_EQ(anim_frame, (uint32_t)dmGui::GetNodeAnimationFrame(scene, pie));
+
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/gui/render_box_test1.t.texturesetc", 0));
+    dmGui::NodeTextureType texture_type;
+    dmGameSystem::TextureSetResource* resource = (dmGameSystem::TextureSetResource*)dmGui::GetNodeTexture(scene, box, &texture_type);
+    dmGameSystemDDF::TextureSet* atlas = resource->m_TextureSet;
+    // The new frame occupies 24 x 32 pixels of the 64 x 64 texture.
+    const float uv[] = { 0.25f, 0.125f, 0.25f, 0.625f, 0.625f, 0.625f, 0.625f, 0.125f };
+    const uint32_t frame_count = atlas->m_FrameIndices.m_Count;
+    const uint32_t uv_bytes = atlas->m_TexCoords.m_Count;
+    ASSERT_LT(anim_frame, frame_count);
+    ASSERT_LT(anim_frame, uv_bytes / sizeof(uv));
+    memcpy(atlas->m_TexCoords.m_Data + anim_frame * sizeof(uv), uv, sizeof(uv));
+    atlas->m_PageIndices[atlas->m_FrameIndices[anim_frame]] = 2;
+
+    // Shorten each table independently to exercise both bounds checks.
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        atlas->m_FrameIndices.m_Count = i == 1 ? anim_frame : frame_count;
+        atlas->m_TexCoords.m_Count = i == 2 ? anim_frame * sizeof(uv) : uv_bytes;
+        DrawInlineCollection(m_GameSystem, m_Collection, 0, 1);
+        ASSERT_NEAR(24.0f, dmGui::GetNodeSize(scene, box).getX(), EPSILON);
+        ASSERT_NEAR(32.0f, dmGui::GetNodeSize(scene, box).getY(), EPSILON);
+        dmGameSystem::GuiRenderState* state = GetGuiRenderState(m_RenderContext);
+        ASSERT_NE((dmGameSystem::GuiRenderState*)0, state);
+        ASSERT_EQ(2u, state->m_GuiRenderObjects.Size());
+        const dmRender::RenderObject& grid = state->m_GuiRenderObjects[0].m_RenderObject;
+        const dmRender::RenderObject& slice = state->m_GuiRenderObjects[1].m_RenderObject;
+        ASSERT_EQ(dmGameSystem::SLICE9_INDEX_COUNT, grid.m_VertexCount);
+        ASSERT_GT(slice.m_VertexCount, 0u);
+        const dmGameSystem::BoxVertex& corner = state->m_ClientVertexBuffer[grid.m_VertexStart];
+        const dmGameSystem::BoxVertex& rim = state->m_ClientVertexBuffer[slice.m_VertexStart];
+        ASSERT_NEAR(i == 0 ? 0.625f : 0.0f, corner.m_UV[0], EPSILON);
+        ASSERT_NEAR(i == 0 ? 0.125f : 0.0f, corner.m_UV[1], EPSILON);
+        ASSERT_NEAR(i == 0 ? 0.25f : 1.0f, rim.m_UV[0], EPSILON);
+        ASSERT_NEAR(i == 0 ? 0.375f : 0.5f, rim.m_UV[1], EPSILON);
+        ASSERT_EQ(i == 0 ? 2.0f : 0.0f, corner.m_PageIndex);
+        ASSERT_EQ(corner.m_PageIndex, rim.m_PageIndex);
+    }
+
+    atlas->m_FrameIndices.m_Count = frame_count;
+    atlas->m_TexCoords.m_Count = uv_bytes;
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 // Reloading the atlas after capture must preserve the mask's shape, pivot and UVs.
 TEST_F(GuiTest, ReloadClipperAtlasAfterCapture)
 {
@@ -2219,8 +2358,9 @@ TEST_F(GuiTest, ReloadClipperAtlasAfterCapture)
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeParent(scene, child, box, false));
 
     // Trim the 64-pixel box to one triangle. Reloading restores the original quad.
-    dmGui::TextureSetAnimDesc* animation = dmGui::GetNodeTextureSet(scene, box);
-    dmGameSystemDDF::TextureSet* atlas = ((dmGameSystem::TextureSetResource*)animation->m_TextureSet)->m_TextureSet;
+    dmGui::NodeTextureType texture_type;
+    dmGameSystem::TextureSetResource* resource = (dmGameSystem::TextureSetResource*)dmGui::GetNodeTexture(scene, box, &texture_type);
+    dmGameSystemDDF::TextureSet* atlas = resource->m_TextureSet;
     const uint32_t frame = atlas->m_FrameIndices[dmGui::GetNodeAnimationFrame(scene, box)];
     dmGameSystemDDF::SpriteGeometry& geometry = atlas->m_Geometries[frame];
     geometry.m_Indices.m_Count = 3;
@@ -2245,8 +2385,8 @@ TEST_F(GuiTest, ReloadClipperAtlasAfterCapture)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
-// A reloaded font invalidates its text mask and children. The next independent
-// mask must clear the stencil before drawing its own children.
+// Reloading a font skips its text mask and children. An empty pie mask must
+// pass the pending stencil clear to its child, the first draw with vertices.
 TEST_F(GuiTest, ReloadClipperFontAfterCapture)
 {
     ASSERT_TRUE(dmGameObject::Init(m_Collection));
@@ -2255,9 +2395,10 @@ TEST_F(GuiTest, ReloadClipperFontAfterCapture)
     dmGui::HNode text = dmGui::GetNodeById(scene, "text");
     ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeFont(scene, text, "secondary_font"));
     dmGui::SetNodeText(scene, text, "AB");
+    dmGui::HNode pie = dmGui::NewNode(scene, Point3(0, 0, 0), Vector3(0, 60, 0), dmGui::NODE_TYPE_PIE, 0);
     dmGui::HNode box = dmGui::NewNode(scene, Point3(0, 0, 0), Vector3(60, 60, 0), dmGui::NODE_TYPE_BOX, 0);
 
-    dmGui::HNode masks[] = { text, box };
+    dmGui::HNode masks[] = { text, pie, box };
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(masks); ++i)
     {
         dmGui::SetNodeClippingMode(scene, masks[i], dmGui::CLIPPING_MODE_STENCIL);
@@ -2289,10 +2430,19 @@ TEST_F(GuiTest, ReloadClipperFontAfterCapture)
     ASSERT_EQ(0u, dmRender::TestGetQueuedTextCount(m_RenderContext));
     dmGameSystem::GuiRenderState* state = GetGuiRenderState(m_RenderContext);
     ASSERT_NE((dmGameSystem::GuiRenderState*)0, state);
-    ASSERT_EQ(2u, state->m_GuiRenderObjects.Size());
-    const dmRender::StencilTestParams& mask = state->m_GuiRenderObjects[0].m_RenderObject.m_StencilTestParams;
-    const dmRender::StencilTestParams& child = state->m_GuiRenderObjects[1].m_RenderObject.m_StencilTestParams;
-    ASSERT_TRUE(mask.m_ClearBuffer);
+    ASSERT_EQ(4u, state->m_GuiRenderObjects.Size());
+    const dmRender::RenderObject& pie_mask = state->m_GuiRenderObjects[0].m_RenderObject;
+    const dmRender::RenderObject& pie_child = state->m_GuiRenderObjects[1].m_RenderObject;
+    ASSERT_EQ(0u, pie_mask.m_VertexCount);
+    ASSERT_FALSE(pie_mask.m_StencilTestParams.m_ClearBuffer);
+    ASSERT_GT(pie_child.m_VertexCount, 0u);
+    ASSERT_TRUE(pie_child.m_StencilTestParams.m_ClearBuffer);
+    ASSERT_EQ(0u, pie_child.m_StencilTestParams.m_BufferMask);
+    ASSERT_EQ(pie_mask.m_StencilTestParams.m_Ref, pie_child.m_StencilTestParams.m_Ref);
+
+    const dmRender::StencilTestParams& mask = state->m_GuiRenderObjects[2].m_RenderObject.m_StencilTestParams;
+    const dmRender::StencilTestParams& child = state->m_GuiRenderObjects[3].m_RenderObject.m_StencilTestParams;
+    ASSERT_FALSE(mask.m_ClearBuffer);
     ASSERT_GT(mask.m_BufferMask, 0u);
     ASSERT_FALSE(child.m_ClearBuffer);
     ASSERT_EQ(0u, child.m_BufferMask);
@@ -2485,6 +2635,69 @@ TEST_F(CapturedGuiTest, ClippedTextAndPieAfterSceneDeletion)
     ASSERT_TRUE(Capture());
     ASSERT_TRUE(Draw());
     ASSERT_EQ(0u, dmGraphics::GetDrawCount());
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// A render target can drop an attachment while the frame retains its wrapper.
+// The box should use the white texture and the plain quad in that case.
+TEST_F(GuiTest, RemovedAttachmentUsesWhiteTexture)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/gui/render_box_test1.goc", dmHashString64("/go")));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    dmGui::HScene scene = GetGuiComponent(m_Collection)->m_Scene;
+    dmGui::HNode box = dmGui::GetNodeById(scene, "box");
+
+    const char* path = "/attachments.render_targetc";
+    dmArray<uint8_t> buffer;
+    dmGameSystem::RenderTargetResource* target = 0;
+    ASSERT_EQ(dmDDF::RESULT_OK, MakeRenderTargetBuffer(2, 4, false, buffer));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::CreateResource(m_Factory, path, buffer.Begin(), buffer.Size(), (void**)&target));
+    dmGameSystem::TextureResource* attachment = target->m_ColorAttachmentResources[1];
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeTexture(scene, box, dmGui::NODE_TEXTURE_TYPE_TEXTURE, (dmGui::HTextureSource)attachment));
+
+    CaptureInlineFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT);
+    ASSERT_EQ(dmDDF::RESULT_OK, MakeRenderTargetBuffer(1, 8, false, buffer));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(m_Factory, dmHashString64(path), buffer.Begin(), buffer.Size()));
+    ASSERT_EQ((dmGraphics::HTexture)0, attachment->m_Texture);
+    ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, 0, m_UpdateContext.m_DT, 0));
+
+    dmGameSystem::GuiRenderState* state = GetGuiRenderState(m_RenderContext);
+    ASSERT_NE((dmGameSystem::GuiRenderState*)0, state);
+    ASSERT_EQ(1u, state->m_GuiRenderObjects.Size());
+    const dmRender::RenderObject& draw = state->m_GuiRenderObjects[0].m_RenderObject;
+    ASSERT_EQ(state->m_WhiteTexture, draw.m_Textures[0]);
+    ASSERT_EQ(6u, draw.m_VertexCount);
+    EndInlineCollection(m_GameSystem);
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+    dmResource::Release(m_Factory, target);
+}
+
+// Native extensions can supply a wrapper outside the factory. The inline
+// renderer should only need the handle that was set at capture time.
+TEST_F(GuiTest, InlineExtensionTexture)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    ASSERT_NE((dmGameObject::HInstance)0, Spawn(m_Factory, m_Collection, "/gui/render_box_test1.goc", dmHashString64("/go")));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    dmGui::HScene scene = GetGuiComponent(m_Collection)->m_Scene;
+    dmGui::HNode box = dmGui::GetNodeById(scene, "box");
+    dmGui::NodeTextureType type;
+    dmGui::HTextureSource source = dmGui::GetNodeTexture(scene, box, &type);
+    ASSERT_EQ(dmGui::NODE_TEXTURE_TYPE_TEXTURE_SET, type);
+    dmGraphics::HTexture handle = ((dmGameSystem::TextureSetResource*)source)->m_Texture->m_Texture;
+    dmGameSystem::TextureResource external;
+    external.m_Texture = handle;
+    ASSERT_EQ(dmGui::RESULT_OK, dmGui::SetNodeTexture(scene, box, dmGui::NODE_TEXTURE_TYPE_TEXTURE, (dmGui::HTextureSource)&external));
+
+    CaptureInlineFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT);
+    external.m_Texture = 0;
+    ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, 0, m_UpdateContext.m_DT, 0));
+    dmGameSystem::GuiRenderState* state = GetGuiRenderState(m_RenderContext);
+    ASSERT_NE((dmGameSystem::GuiRenderState*)0, state);
+    ASSERT_EQ(1u, state->m_GuiRenderObjects.Size());
+    ASSERT_EQ(handle, state->m_GuiRenderObjects[0].m_RenderObject.m_Textures[0]);
+    EndInlineCollection(m_GameSystem);
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
@@ -4238,6 +4451,7 @@ TEST_F(LabelComponentTest, LabelPreparedTextLayoutDestroyedBeforeDraw)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+// A reloaded fallback invalidates its captured layout, while a removed fallback stays drawable until retirement.
 TEST_F(LabelComponentTest, LabelPreparedTextLayoutFallbackMutation)
 {
     const dmhash_t go_id = dmHashString64("/go");
@@ -4300,16 +4514,56 @@ TEST_F(LabelComponentTest, LabelPreparedTextLayoutFallbackMutation)
     ASSERT_EQ(default_ttf_hash, added_font_hash);
 #endif
 
-    // Removing a fallback after capture drops the font collection's reference.
-    // The frame still needs its own reference until the last draw has finished.
-    uint32_t before = dmResource::GetRefCount(m_Factory, extra_ttf_hash);
+    // Reload just the fallback between capture and submission. No .fontc reload follows it.
+    const uint32_t generation = dmGameSystem::ResFontGetMapGeneration(dynamic_font_resource);
     CaptureInlineFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT);
-    uint32_t captured = dmResource::GetRefCount(m_Factory, extra_ttf_hash);
-    ASSERT_GT(captured, before);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, extra_ttf_path, 0));
+    HFont reloaded = dmGameSystem::GetFont(extra_ttf_resource);
+    ASSERT_NE(extra_font, reloaded);
+    ASSERT_EQ(reloaded, FontCollectionGetFont(font_collection, 1));
+    ASSERT_GT(dmGameSystem::ResFontGetMapGeneration(dynamic_font_resource), generation);
+    ASSERT_TRUE(dmGameSystem::SubmitRender(m_GameSystem, 0, m_UpdateContext.m_DT, 0));
+    ASSERT_EQ(0u, dmRender::TestGetQueuedTextCount(m_RenderContext));
+    ASSERT_TRUE(dmGameSystem::PostUpdate(m_GameSystem, m_Collection));
+    dmGameSystem::EndRender(m_GameSystem);
+
+    // Let glyph jobs release their references so only the captured frame can keep the removed face alive.
+    ASSERT_NE((HTextLayout)0, PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection));
+    ASSERT_TRUE(FinishPendingFontJobs(dynamic_font_resource, m_JobContext));
+    const uint32_t primary_refs = dmResource::GetRefCount(m_Factory, default_ttf_hash);
+    const uint32_t before = dmResource::GetRefCount(m_Factory, extra_ttf_hash);
+    dmGameSystem::TTFFace* captured_face = extra_ttf_resource->m_Face;
+    ASSERT_EQ(1u, captured_face->m_RefCount);
+    CaptureInlineFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT);
+    ASSERT_EQ(primary_refs, dmResource::GetRefCount(m_Factory, default_ttf_hash));
+    const uint32_t captured = dmResource::GetRefCount(m_Factory, extra_ttf_hash);
+    ASSERT_EQ(before + 1, captured);
+    ASSERT_EQ(2u, captured_face->m_RefCount);
+    HTextLayout reloaded_layout = dmGameSystem::CompLabelGetTextLayout(GetLabelComponent(go, label_id));
+    ASSERT_NE((HTextLayout)0, reloaded_layout);
+    ASSERT_EQ(added_font_hash, GetTextLayoutGlyphFontPathHash(dynamic_font_resource, reloaded_layout));
+#if defined(FONT_USE_HARFBUZZ) && defined(FONT_USE_SKRIBIDI)
+    ASSERT_EQ(reloaded, TextLayoutGetGlyphs(reloaded_layout)[0].m_Font);
+#endif
 
     ASSERT_TRUE(RunString(L, "font.remove_font(hash(\"/font/dyn_glyph_bank_test_1.fontc\"), \"/font/NotoSansArabic-Regular.ttf\")"));
     ASSERT_EQ(captured - 1, dmResource::GetRefCount(m_Factory, extra_ttf_hash));
-    DrawTextFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT, added_layout);
+
+    // The collection no longer observes the resource. The frame must hold the exact face it captured.
+    const uint32_t removed_generation = dmGameSystem::ResFontGetMapGeneration(dynamic_font_resource);
+    const uint32_t glyph_index = FontGetGlyphIndex(reloaded, fallback_codepoint);
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, extra_ttf_path, 0));
+    ASSERT_NE(reloaded, dmGameSystem::GetFont(extra_ttf_resource));
+    ASSERT_EQ(1u, captured_face->m_RefCount);
+    ASSERT_EQ(glyph_index, FontGetGlyphIndex(reloaded, fallback_codepoint));
+    ASSERT_EQ(removed_generation, dmGameSystem::ResFontGetMapGeneration(dynamic_font_resource));
+    ASSERT_EQ(captured - 1, dmResource::GetRefCount(m_Factory, extra_ttf_hash));
+
+    // A glyph missing from this retired face cannot be queued for a later frame.
+    FontGlyph* missing = 0;
+    ASSERT_EQ(FONT_RESULT_ERROR, GetGlyph(dynamic_font_resource->m_FontMap, reloaded, 0x0628, &missing));
+    ASSERT_TRUE(dynamic_font_resource->m_PendingJobs.Empty());
+    DrawTextFrame(m_GameSystem, m_Collection, m_UpdateContext.m_DT, reloaded_layout);
     ASSERT_EQ(captured - 2, dmResource::GetRefCount(m_Factory, extra_ttf_hash));
 
     HTextLayout removed_layout = PrepareLabelAndGetTextLayout(m_GameSystem, m_Collection);
@@ -4510,7 +4764,8 @@ TEST_F(GuiTest, Slice9PivotSizeAndFlips)
     dmGui::SetNodeProperty(scene, node, dmGui::PROPERTY_SLICE9, Vector4(2, 3, 4, 5));
 
     dmGui::TextureSetAnimDesc* animation = dmGui::GetNodeTextureSet(scene, node);
-    dmGameSystem::TextureSetResource* resource = (dmGameSystem::TextureSetResource*) animation->m_TextureSet;
+    dmGui::NodeTextureType texture_type;
+    dmGameSystem::TextureSetResource* resource = (dmGameSystem::TextureSetResource*)dmGui::GetNodeTexture(scene, node, &texture_type);
     dmGameSystemDDF::TextureSet* texture_set = resource->m_TextureSet;
     const uint32_t frame = texture_set->m_FrameIndices[dmGui::GetNodeAnimationFrame(scene, node)];
     dmGameSystemDDF::SpriteGeometry& geometry = texture_set->m_Geometries[frame];

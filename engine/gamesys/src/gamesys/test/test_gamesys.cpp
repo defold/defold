@@ -220,7 +220,7 @@ TEST_F(TileGrid3DResourceTest, LoadTileGrid)
     dmResource::Release(m_Factory, resource);
 }
 
-static dmDDF::Result MakeRenderTargetBuffer(uint32_t color_count, uint32_t size, bool depth, dmArray<uint8_t>& buffer)
+dmDDF::Result MakeRenderTargetBuffer(uint32_t color_count, uint32_t size, bool depth, dmArray<uint8_t>& buffer)
 {
     dmRenderDDF::RenderTargetDesc desc = {};
     desc.m_Type = dmGraphics::TextureImage::TYPE_2D;

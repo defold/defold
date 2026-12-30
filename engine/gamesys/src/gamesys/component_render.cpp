@@ -422,7 +422,7 @@ namespace dmGameSystem
         // A skipped inline frame can still receive debug lines and text. Only
         // clear them here if the cancelled consumer would have done so inline.
         if (context->m_RenderContext && context->m_FramePreparation == dmRender::RENDER_FRAME_PREPARATION_CONSUMER &&
-            dmRender::GetRenderExecutionMode(context->m_Execution) == dmRender::EXECUTION_MODE_INLINE)
+            IsComponentRenderInline(context))
         {
             dmRender::ClearRenderObjects(context->m_RenderContext);
         }
@@ -492,6 +492,11 @@ namespace dmGameSystem
     dmRender::RenderFramePreparation GetComponentRenderFramePreparation(HComponentRenderContext context)
     {
         return context->m_FramePreparation;
+    }
+
+    bool IsComponentRenderInline(HComponentRenderContext context)
+    {
+        return dmRender::GetRenderExecutionMode(context->m_Execution) == dmRender::EXECUTION_MODE_INLINE;
     }
 
     dmRender::RenderFrameResult SubmitComponentRenderFrame(HComponentRenderContext context)
@@ -596,7 +601,7 @@ namespace dmGameSystem
                     break;
                 }
 
-                if (dmRender::GetRenderExecutionMode(context->m_Execution) == dmRender::EXECUTION_MODE_INLINE)
+                if (IsComponentRenderInline(context))
                 {
                     // Inline cannot finish an active reader by waiting on itself.
                     dmRender::EndRenderFrameMutation(context->m_Queue);
@@ -646,8 +651,9 @@ namespace dmGameSystem
         return context->m_TextDispatch;
     }
 
-    dmRender::RenderFrameResult RetainComponentRenderResource(const ComponentRenderCaptureParams& params, void* resource)
+    dmRender::RenderFrameResult AddComponentRenderReference(const ComponentRenderCaptureParams& params, void* resource, dmRender::FRenderFrameRelease release, bool* added)
     {
+        *added = false;
         dmHashTable64<uint8_t>& retained = params.m_CaptureContext->m_RetainedResources;
         const uintptr_t key = (uintptr_t)resource;
         if (retained.Get(key))
@@ -655,7 +661,7 @@ namespace dmGameSystem
             return dmRender::RENDER_FRAME_OK;
         }
 
-        dmRender::RenderFrameResult result = RetainComponentRenderResource(dmGameObject::GetFactory(params.m_Collection), params.m_Frame, resource);
+        dmRender::RenderFrameResult result = dmRender::AddRenderFrameReference(params.m_Frame, resource, release, dmGameObject::GetFactory(params.m_Collection));
         if (result != dmRender::RENDER_FRAME_OK)
         {
             return result;
@@ -667,12 +673,25 @@ namespace dmGameSystem
         }
 
         retained.Put(key, 1);
+        *added = true;
         return dmRender::RENDER_FRAME_OK;
     }
 
     static void ReleaseComponentRenderResourceCallback(void* context, void* resource)
     {
         dmResource::Release((dmResource::HFactory)context, resource);
+    }
+
+    dmRender::RenderFrameResult RetainComponentRenderResource(const ComponentRenderCaptureParams& params, void* resource)
+    {
+        bool added;
+        dmRender::RenderFrameResult result = AddComponentRenderReference(params, resource, ReleaseComponentRenderResourceCallback, &added);
+        if (added)
+        {
+            dmResource::IncRef(dmGameObject::GetFactory(params.m_Collection), resource);
+        }
+
+        return result;
     }
 
     dmRender::RenderFrameResult RetainComponentRenderResource(dmResource::HFactory factory, dmRender::HRenderFrameStorage frame, void* resource)

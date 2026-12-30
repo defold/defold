@@ -20,8 +20,8 @@
 namespace dmGameSystem
 {
     /**
-     * Identify the font map used by a captured layout. Unlike the layout version,
-     * this stays the same when glyphs finish loading or fallback fonts change.
+     * A reload of the font map or a font file invalidates captured text.
+     * Adding glyphs or changing the fallback list only affects new layouts.
      */
     uint32_t ResFontGetMapGeneration(FontResource* resource);
 }

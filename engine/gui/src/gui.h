@@ -61,6 +61,18 @@ namespace dmGui
      */
     extern const dmhash_t DEFAULT_LAYOUT;
 
+    // Resolve the frame against the current texture source. Reloading an atlas
+    // can replace the UVs and change the texture dimensions during playback.
+    struct TextureSetFrame
+    {
+        const void* m_TextureSet;
+        uint32_t    m_FrameIndex;
+        uint16_t    m_OriginalTextureWidth;
+        uint16_t    m_OriginalTextureHeight;
+    };
+
+    typedef const float* (*FetchTextureSetFrameCallback)(HTextureSource texture_source, uint32_t anim_frame, TextureSetFrame* out_frame);
+
     /**
      * Textureset animation
      */
@@ -94,10 +106,9 @@ namespace dmGui
             uint8_t  m_FPS;
         } m_State;
 
-        const float* m_TexCoords;
-        const void*  m_TextureSet;
-        uint8_t m_FlipHorizontal : 1;
-        uint8_t m_FlipVertical : 1;
+        FetchTextureSetFrameCallback m_FetchFrame;
+        uint8_t                      m_FlipHorizontal : 1;
+        uint8_t                      m_FlipVertical : 1;
         uint8_t : 6;
     };
 
@@ -995,7 +1006,8 @@ namespace dmGui
     void CancelNodeFlipbookAnim(HScene scene, HNode node, bool keep_anim_hash);
     void CancelNodeFlipbookAnim(HScene scene, HNode node);
     dmhash_t GetNodeFlipbookAnimId(HScene scene, HNode node);
-    const float* GetNodeFlipbookAnimUV(HScene scene, HNode node);
+    // Returns the current quad UVs or null if the atlas no longer has the frame.
+    const float* GetNodeFlipbookAnimUV(HScene scene, HNode node, TextureSetFrame* out_frame);
     void GetNodeFlipbookAnimUVFlip(HScene scene, HNode node, bool& flip_horizontal, bool& flip_vertical);
     int32_t GetNodeAnimationFrame(HScene scene, HNode node);
     int32_t GetNodeAnimationFrameCount(HScene scene, HNode node);

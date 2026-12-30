@@ -1134,7 +1134,7 @@ namespace dmRender
         dmGraphics::SetTexture(font_map->m_GraphicsContext, texture, tex_params);
     }
 
-    static void ResetVectorCache(HFontMap font_map)
+    static void InvalidateGlyphCache(HFontMap font_map)
     {
         ++font_map->m_AtlasVersion;
         font_map->m_GlyphCache.Clear();
@@ -1156,6 +1156,33 @@ namespace dmRender
         {
             FontVectorSlugBegin(font_map->m_SlugData);
             FontVectorPaintClear(font_map->m_VectorPaint);
+        }
+    }
+
+    void ResetFontMapGlyphs(HFontMap font_map)
+    {
+        DM_MUTEX_SCOPED_LOCK(font_map->m_Mutex);
+        // Glyph keys include the path, which stays the same across a reload.
+        // Reuse the allocated cells and textures as new glyphs overwrite them.
+        InvalidateGlyphCache(font_map);
+        font_map->ClearGlyphs();
+        font_map->m_SlugResetPending = false;
+        font_map->m_IsCacheSizeTooSmall = 0;
+
+        if (font_map->m_IsDynamic && font_map->m_Size > 0)
+        {
+            HFont font = FontCollectionGetFont(font_map->m_FontCollection, 0);
+            float scale = FontGetScaleFromSize(font, font_map->m_Size);
+            font_map->m_MaxAscent = FontGetAscent(font, scale);
+            font_map->m_MaxDescent = -FontGetDescent(font, scale);
+        }
+    }
+
+    static void ResetVectorCache(HFontMap font_map)
+    {
+        InvalidateGlyphCache(font_map);
+        if (font_map->m_SlugData)
+        {
             const uint32_t height = font_map->m_SlugData->m_MaxTexels / FONT_VECTOR_SLUG_WIDTH;
             if (font_map->m_SlugResetPending && height < FONT_VECTOR_SLUG_MAX_HEIGHT)
                 ResizeSlugTextures(font_map, dmMath::Min(height * 2, FONT_VECTOR_SLUG_MAX_HEIGHT));

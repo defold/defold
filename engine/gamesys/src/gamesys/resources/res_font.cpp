@@ -168,7 +168,6 @@ namespace dmGameSystem
         b = tmp;
     }
 
-    static void DecRefJobResourceInfo(dmResource::HFactory factory, FontResource* resource, FontJobResourceInfo* job_info);
     static void TextCallbackJobInfo(void* cbk_ctx, int result, const char* errmsg);
 
     FontResource::FontResource()
@@ -222,9 +221,15 @@ namespace dmGameSystem
         }
     }
 
-    static void DeallocateJobResourceInfo(FontJobResourceInfo* job_info)
+    static void DeallocateJobResourceInfo(dmResource::HFactory factory, FontJobResourceInfo* job_info)
     {
+        // Job cleanup can still use the face to free unfinished glyphs.
         FontGenDestroyJobData(job_info->m_FontGenJobData);
+        for (uint32_t i = 0; i < job_info->m_Faces.Size(); ++i)
+        {
+            ReleaseTTFReference(factory, job_info->m_Faces[i]);
+        }
+
         delete job_info;
     }
 
@@ -251,21 +256,47 @@ namespace dmGameSystem
                 }
             }
 
-            // Caller-updated batches must stop before their referenced fonts are released.
-            FontGenDestroyJobData(job_info->m_FontGenJobData);
-            DecRefJobResourceInfo(font->m_Factory, font, job_info);
-            delete job_info;
+            DeallocateJobResourceInfo(font->m_Factory, job_info);
         }
         font->m_PendingJobs.SetSize(0);
         font->m_PrewarmJob = 0;
         font->m_Destroying = 0;
     }
 
-    static void ReleaseResourceIter(void* ctx, const uint64_t* hash, TTFResource** presource)
+    static void OnTTFReload(void* context, HFont previous, HFont replacement);
+
+    // A .fontc reload swaps maps between resources. Follow the map so the
+    // listener always finds the owner of the collection that uses this face.
+    static void ListenToTTF(TTFResource* ttf, dmRender::HFontMap map)
+    {
+        if (ttf->m_Listeners.Full())
+        {
+            ttf->m_Listeners.OffsetCapacity(2);
+        }
+
+        TTFListener listener;
+        listener.m_Reload = OnTTFReload;
+        listener.m_Context = map;
+        ttf->m_Listeners.Push(listener);
+    }
+
+    static void StopListeningToTTF(TTFResource* ttf, dmRender::HFontMap map)
+    {
+        for (uint32_t i = 0; i < ttf->m_Listeners.Size(); ++i)
+        {
+            if (ttf->m_Listeners[i].m_Context == map)
+            {
+                ttf->m_Listeners.EraseSwap(i);
+                return;
+            }
+        }
+    }
+
+    static void ReleaseResourceIter(FontResource* font, const uint64_t* hash, TTFResource** presource)
     {
         (void)hash;
-        dmResource::HFactory factory = (dmResource::HFactory)ctx;
-        dmResource::Release(factory, *presource);
+        StopListeningToTTF(*presource, font->m_FontMap);
+        dmResource::Release(font->m_Factory, *presource);
     }
 
     static void ReleaseResources(dmResource::HFactory factory, FontResource* resource)
@@ -282,7 +313,7 @@ namespace dmGameSystem
             dmResource::Release(factory, (void*) resource->m_GlyphBankResource);
         resource->m_GlyphBankResource = 0;
 
-        resource->m_TTFResources.Iterate(ReleaseResourceIter, (void*)factory);
+        resource->m_TTFResources.Iterate(ReleaseResourceIter, resource);
         resource->m_TTFResources.Clear();
         resource->m_FontHashes.Clear();
     }
@@ -309,19 +340,11 @@ namespace dmGameSystem
         job_info->m_CallbackContext = cbk_ctx;
         job_info->m_Resource = resource;
 
-        HFontCollection fontcollection = ResFontGetFontCollection(resource);
-        uint32_t num_fonts = FontCollectionGetFontCount(fontcollection);
-
-        job_info->m_Resources.SetCapacity(num_fonts);
-        job_info->m_Resources.SetSize(num_fonts);
-
-        for (uint32_t i = 0; i < num_fonts; ++i)
+        job_info->m_Faces.SetCapacity(resource->m_TTFResources.Size());
+        dmHashTable64<TTFResource*>::Iterator iter = resource->m_TTFResources.GetIterator();
+        while (iter.Next())
         {
-            HFont hfont = FontCollectionGetFont(fontcollection, i);
-            TTFResource* ttfresource = ResFontGetTTFResourceFromFont(resource, hfont);
-
-            dmResource::IncRef(factory, ttfresource);
-            job_info->m_Resources[i] = ttfresource;
+            job_info->m_Faces.Push(AcquireTTFReference(factory, iter.GetValue()));
         }
 
         FontInfo font_info;
@@ -348,14 +371,6 @@ namespace dmGameSystem
         return job_info;
     }
 
-    static void DecRefJobResourceInfo(dmResource::HFactory factory, FontResource* resource, FontJobResourceInfo* job_info)
-    {
-        for (uint32_t i = 0; i < job_info->m_Resources.Size(); ++i)
-        {
-            dmResource::Release(factory, job_info->m_Resources[i]);
-        }
-    }
-
     static void PrewarmGlyphsCallback(void* ctx, int, const char*)
     {
         FontResource* font = (FontResource*)ctx;
@@ -368,9 +383,8 @@ namespace dmGameSystem
         FontResource* resource = job_info->m_Resource;
         if (resource->m_PrewarmJob == job_info)
             resource->m_PrewarmJob = 0;
-        DecRefJobResourceInfo(resource->m_Factory, resource, job_info);
         RemovePendingJob(resource, job_info);
-        DeallocateJobResourceInfo(job_info);
+        DeallocateJobResourceInfo(resource->m_Factory, job_info);
     }
 
     static void TextCallbackJobInfo(void* cbk_ctx, int result, const char* errmsg)
@@ -753,7 +767,14 @@ namespace dmGameSystem
 
         if (!is_vector)
         {
-            // Increment all child resources (i.e. .ttf) before we send them to the thread
+            // A captured layout can still use a removed fallback. A cache miss
+            // must not start a job that outlives the frame holding that face.
+            TTFResource* ttf = ResFontGetTTFResourceFromFont(resource, font);
+            if (!ttf || GetFont(ttf) != font)
+            {
+                return FONT_RESULT_ERROR;
+            }
+
             FontJobResourceInfo* job_info = CreateJobResourceInfo(resource->m_Factory, resource, 1, 0, 0);
             job_info->m_Job = FontGenAddGlyphByIndex(job_info->m_FontGenJobData, font, glyph_index);
             if (!job_info->m_Job)
@@ -876,6 +897,11 @@ namespace dmGameSystem
         }
 
         dmRender::SetFontMapUserData(resource->m_FontMap, resource);
+        if (resource->m_TTFResource)
+        {
+            ListenToTTF(resource->m_TTFResource, resource->m_FontMap);
+        }
+
         return dmResource::RESULT_OK;
     }
 
@@ -906,6 +932,22 @@ namespace dmGameSystem
             return dmResource::RESULT_OK;
         }
         return dmResource::RESULT_PENDING;
+    }
+
+    static void OnTTFReload(void* context, HFont previous, HFont replacement)
+    {
+        dmRender::HFontMap map = (dmRender::HFontMap)context;
+        FontResource* font = (FontResource*)dmRender::GetFontMapUserData(map);
+
+        // A reloaded face can give the same glyph index a different shape.
+        // Stop old jobs before clearing the cache and rebuilding layouts.
+        CancelPendingJobs(font);
+        font->m_Prewarming = 0;
+        FontCollectionReplaceFont(dmRender::GetFontCollection(map), previous, replacement);
+        dmRender::ResetFontMapGlyphs(map);
+        ++font->m_Version;
+        ++font->m_MapGeneration;
+        PrewarmFont(font->m_Factory, dmHashReverseSafe64(font->m_PathHash), font, font->m_PostCreatePending);
     }
 
     static dmResource::Result ResFontPreload(const dmResource::ResourcePreloadParams* params)
@@ -1141,6 +1183,7 @@ namespace dmGameSystem
         }
         resource->m_TTFResources.Put(ttf_hash, ttfresource);
         resource->m_FontHashes.Put(FontGetPathHash(hfont), ttf_hash);
+        ListenToTTF(ttfresource, resource->m_FontMap);
 
         return dmResource::RESULT_OK;
     }
@@ -1225,6 +1268,7 @@ namespace dmGameSystem
 
         HFontCollection font_collection = dmRender::GetFontCollection(font->m_FontMap);
         FontResult fr = FontCollectionRemoveFont(font_collection, hfont);
+        StopListeningToTTF(ttfresource, font->m_FontMap);
 
         dmResource::Release(factory, ttfresource);
 

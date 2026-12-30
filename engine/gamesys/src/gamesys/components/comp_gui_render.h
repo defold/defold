@@ -92,6 +92,7 @@ namespace dmGameSystem
             const GuiCustomNode* m_Custom;
             const BoxVertex*     m_Particles;
         };
+        dmGraphics::HTexture           m_ExternalTexture;
         MaterialResource*              m_Material;
         TextureResource*               m_Texture;
         const GuiTextMask*             m_TextMask;

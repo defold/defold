@@ -2209,51 +2209,46 @@ namespace dmGameSystem
                 shape.m_FillAngle = dmGui::GetNodePieFillAngle(scene, node);
             }
 
-            // The flipbook can advance or be replaced before this frame is drawn.
-            const float* uv = dmGui::GetNodeFlipbookAnimUV(scene, node);
-            shape.m_HasUV = uv != 0;
+            shape.m_HasUV = 0;
             shape.m_FlipU = 0;
             shape.m_FlipV = 0;
-            if (uv)
-            {
-                memcpy(shape.m_TexCoords, uv, sizeof(shape.m_TexCoords));
-                bool flip_u, flip_v;
-                dmGui::GetNodeFlipbookAnimUVFlip(scene, node, flip_u, flip_v);
-                shape.m_FlipU = flip_u;
-                shape.m_FlipV = flip_v;
-            }
-
-            dmGui::TextureSetAnimDesc* anim = dmGui::GetNodeTextureSet(scene, node);
-            TextureSetResource* texture_set = anim ? (TextureSetResource*)anim->m_TextureSet : 0;
             shape.m_Geometry = 0;
             shape.m_PivotX = 0;
             shape.m_PivotY = 0;
             shape.m_PageIndex = 0;
-            if (!texture_set)
+
+            dmGui::TextureSetFrame frame;
+            const float* uv = dmGui::GetNodeFlipbookAnimUV(scene, node, &frame);
+            if (!uv)
             {
                 continue;
             }
 
-            const dmGameSystemDDF::TextureSet* atlas = texture_set->m_TextureSet;
-            const uint32_t frame_index = atlas->m_FrameIndices[dmGui::GetNodeAnimationFrame(scene, node)];
+            bool flip_u, flip_v;
+            dmGui::GetNodeFlipbookAnimUVFlip(scene, node, flip_u, flip_v);
+            shape.m_HasUV = 1;
+            shape.m_FlipU = flip_u;
+            shape.m_FlipV = flip_v;
+            const dmGameSystemDDF::TextureSet* atlas = ((const TextureSetResource*)frame.m_TextureSet)->m_TextureSet;
+            const uint32_t frame_index = frame.m_FrameIndex;
             // Single-page atlases created at runtime can omit the page table.
             if (frame_index < atlas->m_PageIndices.m_Count)
             {
                 shape.m_PageIndex = atlas->m_PageIndices[frame_index];
             }
 
-            if (batch->m_Type != dmGui::NODE_TYPE_BOX || frame_index >= atlas->m_Geometries.m_Count)
+            const dmGameSystemDDF::SpriteGeometry* source = 0;
+            if (batch->m_Type == dmGui::NODE_TYPE_BOX && frame_index < atlas->m_Geometries.m_Count)
             {
-                continue;
+                source = &atlas->m_Geometries[frame_index];
+                shape.m_PivotX = source->m_PivotX;
+                shape.m_PivotY = source->m_PivotY;
             }
 
-            const dmGameSystemDDF::SpriteGeometry* source = &atlas->m_Geometries[frame_index];
-            shape.m_PivotX = source->m_PivotX;
-            shape.m_PivotY = source->m_PivotY;
-
-            // Slice 9 builds its own grid and only needs the pivot.
-            if (!shape.m_HasUV || sum(shape.m_Slice9) != 0)
+            // Pies and slice 9 use the quad UVs. Polygons have their own UVs.
+            if (!source || sum(shape.m_Slice9) != 0)
             {
+                memcpy(shape.m_TexCoords, uv, sizeof(shape.m_TexCoords));
                 continue;
             }
 
@@ -2383,6 +2378,27 @@ namespace dmGameSystem
         return dmRender::RENDER_FRAME_OK;
     }
 
+    static dmRender::RenderFrameResult CaptureTexture(const ComponentRenderCaptureParams& params, TextureResource* texture, GuiBatch* batch)
+    {
+        dmhash_t path;
+        if (dmResource::GetPath(dmGameObject::GetFactory(params.m_Collection), texture, &path) == dmResource::RESULT_OK)
+        {
+            batch->m_Texture = texture;
+            return RetainComponentRenderResource(params, texture);
+        }
+
+        // SetNodeTexture also accepts extension-owned wrappers. Only the
+        // graphics handle needs to stay alive through the inline draw.
+        if (IsComponentRenderInline(params.m_CaptureContext))
+        {
+            batch->m_ExternalTexture = texture->m_Texture;
+            return dmRender::RENDER_FRAME_OK;
+        }
+
+        dmLogError("Cannot retain an extension-owned GUI texture for threaded rendering.");
+        return dmRender::RENDER_FRAME_INVALID_ARGUMENT;
+    }
+
     static dmRender::RenderFrameResult CaptureBatch(GuiCaptureContext* context, dmGui::HScene scene, const GuiBatchKey& key,
                                                     const dmGui::RenderEntry* entries, const Matrix4* transforms, const float* opacities, const dmGui::StencilScope** stencils, uint32_t count)
     {
@@ -2393,11 +2409,6 @@ namespace dmGameSystem
 
         const ComponentRenderCaptureParams& params = *context->m_Params;
         dmRender::RenderFrameResult result = RetainComponentRenderResource(params, key.m_Material);
-        if (result == dmRender::RENDER_FRAME_OK && key.m_Texture)
-        {
-            result = RetainComponentRenderResource(params, key.m_Texture);
-        }
-
         if (result != dmRender::RENDER_FRAME_OK)
         {
             return result;
@@ -2414,7 +2425,15 @@ namespace dmGameSystem
         context->m_HasGeometry = 1;
         GuiBatch* batch = new (data) GuiBatch();
         batch->m_Material = key.m_Material;
-        batch->m_Texture = key.m_Texture;
+        if (key.m_Texture)
+        {
+            result = CaptureTexture(params, key.m_Texture, batch);
+            if (result != dmRender::RENDER_FRAME_OK)
+            {
+                return result;
+            }
+        }
+
         batch->m_TextMask = context->m_TextMask;
         batch->m_Type = key.m_Type;
         batch->m_Order = MakeFinalRenderOrder(context->m_GuiWorld->m_RenderOrder, dmGui::GetRenderOrder(scene), context->m_NextSortOrder++);
@@ -2694,6 +2713,25 @@ namespace dmGameSystem
         }
     }
 
+    // A stopped flipbook keeps its cursor across atlas reloads. The selected
+    // frame may have moved or disappeared since the animation was started.
+    static const float* FetchTextureSetFrame(dmGui::HTextureSource texture_source, uint32_t anim_frame, dmGui::TextureSetFrame* out_frame)
+    {
+        const TextureSetResource* resource = (const TextureSetResource*)texture_source;
+        const dmGameSystemDDF::TextureSet* atlas = resource->m_TextureSet;
+        const uint32_t quad_bytes = 8 * sizeof(float);
+        if (anim_frame >= atlas->m_FrameIndices.m_Count || anim_frame >= atlas->m_TexCoords.m_Count / quad_bytes)
+        {
+            return 0;
+        }
+
+        out_frame->m_TextureSet = resource;
+        out_frame->m_FrameIndex = atlas->m_FrameIndices[anim_frame];
+        out_frame->m_OriginalTextureWidth = resource->m_Texture->m_OriginalWidth;
+        out_frame->m_OriginalTextureHeight = resource->m_Texture->m_OriginalHeight;
+        return (const float*)(atlas->m_TexCoords.m_Data + anim_frame * quad_bytes);
+    }
+
     static dmGui::FetchTextureSetAnimResult FetchTextureSetAnimCallback(dmGui::HTextureSource texture_source, dmhash_t animation, dmGui::TextureSetAnimDesc* out_data)
     {
         TextureSetResource* texture_set_res = (TextureSetResource*)texture_source;
@@ -2711,7 +2749,7 @@ namespace dmGameSystem
             if(playback_index >= dmGui::PLAYBACK_COUNT)
                 return dmGui::FETCH_ANIMATION_INVALID_PLAYBACK;
 
-            out_data->m_TexCoords = (const float*) texture_set->m_TexCoords.m_Data;
+            out_data->m_FetchFrame = FetchTextureSetFrame;
             out_data->m_State.m_Start = animation->m_Start;
             out_data->m_State.m_End = animation->m_End;
 
@@ -2721,7 +2759,6 @@ namespace dmGameSystem
             out_data->m_State.m_FPS = animation->m_Fps;
             out_data->m_FlipHorizontal = animation->m_FlipHorizontal;
             out_data->m_FlipVertical = animation->m_FlipVertical;
-            out_data->m_TextureSet = (void*) texture_set_res;
             return dmGui::FETCH_ANIMATION_OK;
         }
         else

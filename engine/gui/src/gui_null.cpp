@@ -344,7 +344,7 @@ namespace dmGui
         return 0;
     }
 
-    const float* GetNodeFlipbookAnimUV(HScene scene, HNode node)
+    const float* GetNodeFlipbookAnimUV(HScene scene, HNode node, TextureSetFrame* out_frame)
     {
         return 0;
     }
