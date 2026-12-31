@@ -36,7 +36,7 @@ static inline void dmNativeAndroidCreateJoystickDeviceGuid(unsigned short vendor
 
 // Return nonzero for a handled gamepad key to suppress Android navigation fallback events.
 int dmNativeAndroidUpdateJoystick(const AInputEvent* event);
-void dmNativeAndroidDiscoverJoysticks();
+int dmNativeAndroidDiscoverJoysticks(void);
 void dmNativeAndroidSetJoystickLayoutLegacy(int joy, int legacy);
 void dmNativeAndroidInitializeJoystickAxes(int joy, const float* axes, int num_axes);
 

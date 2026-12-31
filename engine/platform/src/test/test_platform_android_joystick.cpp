@@ -28,6 +28,39 @@ extern "C"
 }
 #include "../platform_window_android.h"
 
+extern "C" void Java_com_dynamo_android_DefoldActivity_nativeOnInputDevicesChanged(JNIEnv*, jclass);
+
+static int g_DiscoveryCount;
+
+extern "C" int __wrap_dmNativeAndroidDiscoverJoysticks(void)
+{
+    // Fail the initial scan so the next poll must retry without a notification.
+    ++g_DiscoveryCount;
+    return g_DiscoveryCount > 1;
+}
+
+// Verifies discovery retries on failure, skips idle polls and batches device changes.
+TEST(AndroidJoystick, DiscoveryOnDeviceChange)
+{
+    Nativewndconfig config = {};
+    config.clientAPI = NATIVE_NO_API;
+    g_DiscoveryCount = 0;
+    ASSERT_TRUE(dmNativeOSOpenWindow(0, 0, &config, 0));
+    dmNativeOSPollEvents();
+    ASSERT_EQ(1, g_DiscoveryCount);
+    dmNativeOSPollEvents();
+    dmNativeOSPollEvents();
+    ASSERT_EQ(2, g_DiscoveryCount);
+
+    Java_com_dynamo_android_DefoldActivity_nativeOnInputDevicesChanged(0, 0);
+    Java_com_dynamo_android_DefoldActivity_nativeOnInputDevicesChanged(0, 0);
+    ASSERT_EQ(2, g_DiscoveryCount);
+    dmNativeOSPollEvents();
+    dmNativeOSPollEvents();
+    ASSERT_EQ(3, g_DiscoveryCount);
+    dmNativeOSCloseWindow();
+}
+
 struct TestInputEvent
 {
     int   m_Type;
