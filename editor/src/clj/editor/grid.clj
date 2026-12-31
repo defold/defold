@@ -50,8 +50,8 @@
   "Returns the transform from grid-local coordinates, where x and y span the
   grid plane and z is its normal, to world coordinates."
   ^Matrix4d [^long fixed-axis]
-  (let [u-axis (mod (inc fixed-axis) 3)
-        v-axis (mod (inc u-axis) 3)
+  (let [u-axis (long (mod (inc fixed-axis) 3))
+        v-axis (long (mod (inc u-axis) 3))
         transform (Matrix4d.)]
     (.setElement transform u-axis 0 1.0)
     (.setElement transform v-axis 1 1.0)
@@ -59,16 +59,37 @@
     (.setElement transform 3 3 1.0)
     transform))
 
-(defn- plane-vertex-data
+(defn- plane-bounds
+  "Returns [u-min v-min u-max v-max], the extent of the AABB on the grid plane
+  in grid-local coordinates."
   [^AABB aabb ^long fixed-axis]
-  (let [u-axis (mod (inc fixed-axis) 3)
-        v-axis (mod (inc u-axis) 3)
+  (let [u-axis (long (mod (inc fixed-axis) 3))
+        v-axis (long (mod (inc u-axis) 3))
         min-values (geom/as-array (types/min-p aabb))
-        max-values (geom/as-array (types/max-p aabb))
-        u-min (aget min-values u-axis)
-        u-max (aget max-values u-axis)
-        v-min (aget min-values v-axis)
-        v-max (aget max-values v-axis)]
+        max-values (geom/as-array (types/max-p aabb))]
+    [(aget min-values u-axis)
+     (aget min-values v-axis)
+     (aget max-values u-axis)
+     (aget max-values v-axis)]))
+
+(defn- plane-spacing
+  "Returns [u-size v-size], the line spacing along both grid plane axes."
+  [size-map ^long fixed-axis]
+  (let [u-axis (long (mod (inc fixed-axis) 3))
+        v-axis (long (mod (inc u-axis) 3))]
+    [(get size-map (nth axes u-axis))
+     (get size-map (nth axes v-axis))]))
+
+(defn- plane-vertex-data
+  "Returns a quad covering the bounds plus one grid cell on every side, so the
+  boundary lines are drawn whole instead of cut along the quad edge."
+  [[u-min v-min u-max v-max] [u-size v-size]]
+  (let [u-size (double u-size)
+        v-size (double v-size)
+        u-min (- (double u-min) u-size)
+        v-min (- (double v-min) v-size)
+        u-max (+ (double u-max) u-size)
+        v-max (+ (double v-max) v-size)]
     [[u-min v-min 0.0] [u-max v-min 0.0] [u-max v-max 0.0]
      [u-min v-min 0.0] [u-max v-max 0.0] [u-min v-max 0.0]]))
 
@@ -113,58 +134,83 @@
     (.position byte-buffer (* (.position float-buffer) Float/BYTES))
     (vtx/flip! vertex-buffer)))
 
+(def ^:private ^:const fade-start-scale 3.0)
+
+(def ^:private ^:const fade-end-scale 5.0)
+
+(defn- focus-distance
+  ^double [camera]
+  (let [^Vector4d focus (:focus-point camera)
+        ^Point3d position (:position camera)]
+    (.distance position (Point3d. (.x focus) (.y focus) (.z focus)))))
+
 (defn grid-fog-parameters
+  "Returns the distances from the camera over which a perspective grid fades
+  out, as multiples of the camera's distance to its focus point."
   ^floats [camera]
   (if (= :perspective (:type camera))
-    (let [max-fov (math/deg->rad (max ^double (:fov-x camera) ^double (:fov-y camera)))
-          fog-start (* max-fov ^double (:z-far camera))]
-      (array/of-floats fog-start (* 2.0 fog-start) 1.0 0.0))
+    (let [distance (focus-distance camera)]
+      (array/of-floats (* fade-start-scale distance) (* fade-end-scale distance) 1.0 0.0))
     (array/of-floats 0.0 1.0 0.0 0.0)))
+
+(defn- perspective-grid-aabb
+  "Returns the box around the camera that holds the perspective grid up to
+  where it has faded out."
+  [camera]
+  (let [^Point3d position (:position camera)
+        radius (* fade-end-scale (focus-distance camera))]
+    (types/->AABB (Point3d. (- (.x position) radius) (- (.y position) radius) (- (.z position) radius))
+                  (Point3d. (+ (.x position) radius) (+ (.y position) radius) (+ (.z position) radius)))))
 
 (defn- grid-tier-alpha
   ^double [^double view-alignment ^double ratio options is-2d]
   (let [{:keys [^double opacity auto-scale]} options
-        ratio (Math/abs (* view-alignment ratio))
-        ratio (cond-> ratio (not is-2d) (max 0.5))]
-    (cond-> opacity auto-scale (* ratio))))
+        alignment (Math/abs view-alignment)
+        alignment (cond-> alignment (not is-2d) (max 0.5))
+        lod-fade (min 1.0 (* 2.0 ratio))]
+    (cond-> opacity auto-scale (* lod-fade alignment))))
 
 (defn- grid-tier-uniform
   "Returns the line spacing along both plane axes and the opacity of a grid
-  tier, or a fully transparent tier if size-map is nil."
-  ^floats [size-map ^long fixed-axis ^double alpha]
-  (if size-map
-    (let [u-axis (mod (inc fixed-axis) 3)
-          v-axis (mod (inc u-axis) 3)]
-      (array/of-floats (float (get size-map (nth axes u-axis)))
-                       (float (get size-map (nth axes v-axis)))
-                       alpha
-                       0.0))
-    (array/of-floats 1.0 1.0 0.0 0.0)))
+  tier."
+  ^floats [[u-size v-size] alpha]
+  (array/of-floats (float u-size) (float v-size) (float alpha) 0.0))
+
+(defn- grid-bounds-uniform
+  ^floats [[u-min v-min u-max v-max]]
+  (array/of-floats (float u-min) (float v-min) (float u-max) (float v-max)))
 
 (defn render-scaled-grids
   [^GL3 gl render-args renderables _count]
   (let [renderable (first renderables)
         {:keys [camera grids options]} (:user-render-data renderable)
+        {:keys [aabbs ratios sizes]} grids
         fixed-axis (long (:plane grids))
-        [small-size large-size] (:sizes grids)
         [r g b] (:color options)
         view-matrix (c/camera-view-matrix camera)
         dir (double-array 4)
         _ (.getRow view-matrix 2 dir)
         is-2d (c/mode-2d? camera)
-        grid-aabb (apply geom/aabb-union (:aabbs grids))
+        fade-aabb (when (= :perspective (:type camera))
+                    (perspective-grid-aabb camera))
         render-args (assoc render-args
                       :grid-color (array/of-floats (float r) (float g) (float b) 1.0)
-                      :grid-small (grid-tier-uniform small-size fixed-axis (grid-tier-alpha (aget dir fixed-axis) (nth (:ratios grids) 0) options is-2d))
-                      :grid-large (grid-tier-uniform large-size fixed-axis (grid-tier-alpha (aget dir fixed-axis) (nth (:ratios grids) 1) options is-2d))
-                      :fog-color (float-array colors/scene-background)
                       :fog-parameters (grid-fog-parameters camera))
-        plane-buffer (make-grid-vertex-buffer plane-shader (plane-vertex-data grid-aabb fixed-axis))
-        plane-binding (vtx/use-with ::grid-plane plane-buffer plane-shader)
-        axes-buffer (make-grid-vertex-buffer axes-shader (primary-axis-vertex-data grid-aabb options))
+        axes-buffer (make-grid-vertex-buffer axes-shader (primary-axis-vertex-data (or fade-aabb (apply geom/aabb-union aabbs)) options))
         axes-binding (vtx/use-with ::grid-axes axes-buffer axes-shader)]
-    (gl/with-gl-bindings gl render-args [plane-shader plane-binding]
-      (gl/gl-draw-arrays gl GL3/GL_TRIANGLES 0 (count plane-buffer)))
+    (doseq [[tier-index request-id] [[0 ::grid-plane-small] [1 ::grid-plane-large]]
+            :let [size-map (nth sizes tier-index)]
+            :when size-map]
+      (let [alpha (grid-tier-alpha (aget dir fixed-axis) (nth ratios tier-index) options is-2d)
+            spacing (plane-spacing size-map fixed-axis)
+            bounds (plane-bounds (or fade-aabb (nth aabbs tier-index)) fixed-axis)
+            tier-render-args (assoc render-args
+                               :grid-tier (grid-tier-uniform spacing alpha)
+                               :grid-bounds (grid-bounds-uniform bounds))
+            plane-buffer (make-grid-vertex-buffer plane-shader (plane-vertex-data bounds spacing))
+            plane-binding (vtx/use-with request-id plane-buffer plane-shader)]
+        (gl/with-gl-bindings gl tier-render-args [plane-shader plane-binding]
+          (gl/gl-draw-arrays gl GL3/GL_TRIANGLES 0 (count plane-buffer)))))
     (gl/with-gl-bindings gl render-args [axes-shader axes-binding]
       (gl/gl-draw-arrays gl GL3/GL_LINES 0 (count axes-buffer)))))
 
@@ -251,16 +297,20 @@
     (types/->AABB (Point3d. (- x width) (- y height) (- z width))
                   (Point3d. (+ x width) (+ y height) (+ z width)))))
 
+(def ^:private ^:const perspective-lod-scale 1.5)
+
 (g/defnk produce-grids
   [camera merged-options]
   (let [{:keys [size active-plane auto-scale]} merged-options
         plane (.indexOf axes active-plane)
-        aabb (if (= :perspective (:type camera))
+        perspective (= :perspective (:type camera))
+        aabb (if perspective
                (perspective-aabb camera)
                (orthographic-aabb (c/viewproj-frustum-planes camera) plane))
         extent (geom/as-array (geom/aabb-extent aabb))
         _ (aset-double extent plane Double/POSITIVE_INFINITY)
-        smallest-extent (reduce min extent)
+        smallest-extent (cond-> (double (reduce min extent))
+                          perspective (* perspective-lod-scale))
         first-grid-ratio (grid-ratio smallest-extent)
         grid-size-small (grid-size size auto-scale smallest-extent small-grid-axis-size)
         grid-size-large (when auto-scale (grid-size size auto-scale smallest-extent large-grid-axis-size))]

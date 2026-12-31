@@ -4,7 +4,6 @@ in lowp vec4 var_color;
 in highp vec3 var_eye_space_position;
 
 uniform fragment_uniforms {
-    lowp vec4 fog_color;
     highp vec4 fog_parameters;
 };
 
@@ -19,5 +18,5 @@ void main() {
     float fog_distance = length(var_eye_space_position);
     float fog_factor = clamp((fog_end - fog_distance) / fog_range, 0.0, 1.0);
     fog_factor = mix(1.0, fog_factor, fog_enabled);
-    out_color = vec4(mix(fog_color.rgb, var_color.rgb, fog_factor), var_color.a);
+    out_color = vec4(var_color.rgb, var_color.a * fog_factor);
 }
