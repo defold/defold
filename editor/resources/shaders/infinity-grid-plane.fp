@@ -35,6 +35,7 @@ float grid_coverage(vec2 coord, vec2 coord_min, vec2 coord_max) {
     grid *= clamp(target_width / draw_width, 0.0, 1.0);
     grid = mix(grid, target_width, clamp(coord_deriv * 2.0 - 1.0, 0.0, 1.0));
     grid = mix(grid, 1.0 - grid, invert_line);
+    grid *= 1.0 - smoothstep(vec2(0.125), vec2(0.25), coord_deriv);
     vec2 outside = max(max(coord_min - coord, coord - coord_max), 0.0) / coord_deriv;
     vec2 inside = 1.0 - min(outside, 1.0);
     grid *= inside.yx;

@@ -213,6 +213,7 @@
         axes-binding (vtx/use-with ::grid-axes axes-buffer axes-shader)]
     (when-not is-2d
       (gl/gl-enable gl GL3/GL_DEPTH_TEST)
+      (.glDepthFunc gl GL3/GL_LEQUAL)
       (gl/gl-enable gl GL3/GL_DEPTH_CLAMP)
       (gl/gl-enable gl GL3/GL_POLYGON_OFFSET_FILL)
       (.glPolygonOffset gl -1.0 -4.0))
@@ -246,6 +247,7 @@
         (when-not is-2d
           (gl/gl-disable gl GL3/GL_POLYGON_OFFSET_FILL)
           (gl/gl-disable gl GL3/GL_DEPTH_CLAMP)
+          (.glDepthFunc gl GL3/GL_LESS)
           (gl/gl-disable gl GL3/GL_DEPTH_TEST))))))
 
 (g/defnk produce-renderable
