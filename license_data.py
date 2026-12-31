@@ -21,7 +21,6 @@ excluded_files = [
     "engine/ddf/src/ddf/ddf_struct.proto",
     # Third-party source files retain their upstream notices.
     "engine/font/src/test/stb_truetype.h",
-    "engine/hid/src/external/glfw/mappings.h",
     "engine/hid/src/external/sdl/joystick/usb_ids.h",
 ]
 
@@ -41,6 +40,7 @@ excluded_paths = [
     "./engine/graphics/src/opengl/win32",
     "./engine/lua/src/lua",
     "./engine/modelc/src/cgltf",
+    "./engine/platform/src/linux/wayland_protocols",
     "./engine/profiler/src/remotery/lib",
     "./engine/sound/src/test/stb_vorbis",
     "./engine/script/src/bitop",

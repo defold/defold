@@ -358,7 +358,7 @@ namespace dmPlatform
         return window->m_ClientCursor ? window->m_ClientCursor : (HCURSOR)GetClassLongPtrW(window->m_Window, GCLP_HCURSOR);
     }
 
-    void SetCursorShape(HWindow window, CursorShape shape)
+    void SetCursorShape(HWindow window, DesktopCursorShape shape)
     {
         if (!window || !window->m_Window)
         {

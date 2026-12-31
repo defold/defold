@@ -31,6 +31,22 @@ namespace dmGraphics
 
     extern VulkanContext* g_VulkanContext;
 
+#if defined(DM_PLATFORM_LINUX)
+    const char** GetExtensionNames(HWindow window, uint16_t* num_extensions)
+    {
+        dmPlatform::VulkanSetLoader(vkGetInstanceProcAddr);
+        uint32_t count = 0;
+        const char** extensions = dmPlatform::VulkanGetRequiredInstanceExtensions(window, &count);
+        *num_extensions = count;
+        return extensions;
+    }
+
+    const char** GetExtensionNames(uint16_t* num_extensions)
+    {
+        return GetExtensionNames(0, num_extensions);
+    }
+
+#else
     const char** GetExtensionNames(uint16_t* num_extensions)
     {
         uint32_t count;
@@ -38,6 +54,7 @@ namespace dmGraphics
         *num_extensions = (uint16_t)count;
         return extensions;
     }
+#endif
 
     const char** GetValidationLayers(uint16_t* num_layers, bool use_validation)
     {

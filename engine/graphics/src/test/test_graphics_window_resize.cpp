@@ -21,6 +21,8 @@
 #include "graphics_test_sanitizers.h"
 #if defined(DM_PLATFORM_WINDOWS)
 #include <platform/platform_window_win32.h>
+#elif defined(DM_PLATFORM_LINUX)
+#include <platform/window_desktop.h>
 #endif
 #if defined(DM_TEST_WINDOW_DX12)
 #include "dx12/graphics_dx12_private.h"
@@ -53,15 +55,15 @@ struct WindowResizeTest : public jc_test_base_class
         test->m_CallbackHeight = height;
     }
 
-    void OpenWindowAndContext(bool minimized)
+    void OpenWindowAndContext(bool minimized, uint32_t width, uint32_t height)
     {
         m_CallbackCount = 0;
         m_CallbackWidth = m_CallbackHeight = 0;
         m_Window = dmPlatform::NewWindow();
         WindowCreateParams params;
         WindowCreateParamsInitialize(&params);
-        params.m_Width = 320;
-        params.m_Height = 240;
+        params.m_Width = width;
+        params.m_Height = height;
         params.m_Title = "Window resize regression";
         params.m_Hidden = 1;
         params.m_FocusOnShow = 0;
@@ -98,7 +100,7 @@ struct WindowResizeTest : public jc_test_base_class
 
     void SetUp()
     {
-        OpenWindowAndContext(false);
+        OpenWindowAndContext(false, 320, 240);
     }
 
     void TearDown()
@@ -168,6 +170,105 @@ TEST_F(WindowResizeTest, AcceptedCloseAfterPresent)
 }
 #endif
 
+#if defined(DM_PLATFORM_LINUX)
+extern "C" bool LinuxExtensionHasX11Window();
+extern "C" bool LinuxExtensionHasGLXContext();
+
+struct LinuxRestoredWindowTest : public WindowResizeTest
+{
+    void SetUp()
+    {
+        OpenWindowAndContext(false, 480, 320);
+    }
+};
+
+// A restored window can differ from the game's logical size before Vulkan creates its first swapchain.
+TEST_F(LinuxRestoredWindowTest, UseInitialDrawableSize)
+{
+    EXPECT_EQ(0u, m_CallbackCount);
+    CheckSize(480, 320);
+    DrawFrame();
+    CheckSize(480, 320);
+}
+
+// An extension sees an XID only on X11 and never sees a GLX context for Vulkan.
+TEST_F(WindowResizeTest, LinuxExtensionHandles)
+{
+    bool x11 = dmPlatform::GetNativeWindowId(m_Window).m_Type == dmPlatform::NATIVE_WINDOW_TYPE_X11;
+    ASSERT_EQ(x11, LinuxExtensionHasX11Window());
+    ASSERT_FALSE(LinuxExtensionHasGLXContext());
+}
+
+// Extensions may query native handles between graphics contexts, including after engine shutdown.
+TEST(LinuxNativeHandles, NoGraphicsContext)
+{
+    ASSERT_FALSE(LinuxExtensionHasX11Window());
+    ASSERT_FALSE(LinuxExtensionHasGLXContext());
+}
+
+// A native close must release the swapchain before Wayland destroys the surface or X11 disconnects.
+TEST_F(WindowResizeTest, LinuxCloseAfterPresent)
+{
+    DrawFrame();
+    dmPlatform::RequestClose(m_Window);
+    ASSERT_FALSE(dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_OPENED));
+    VulkanContext* context = (VulkanContext*)m_Context;
+    EXPECT_TRUE(context->m_SwapChain->m_SwapChain == VK_NULL_HANDLE);
+    EXPECT_TRUE(context->m_WindowSurface == VK_NULL_HANDLE);
+    EXPECT_TRUE(context->m_LogicalDevice.m_Device != VK_NULL_HANDLE);
+    EXPECT_FALSE(LinuxExtensionHasX11Window());
+    EXPECT_EQ(0u, GetWindowWidth(m_Context));
+    EXPECT_EQ(0u, GetWindowHeight(m_Context));
+    EXPECT_EQ(1.0f, GetDisplayScaleFactor(m_Context));
+    SetSwapInterval(m_Context, 1);
+    BeginFrame(m_Context);
+    EXPECT_FALSE(context->m_FrameBegun);
+}
+
+// Hidden captures must keep rendering on Wayland, including when a visible present is followed immediately by hide or shutdown.
+TEST_F(WindowResizeTest, WaylandHiddenPresentation)
+{
+    if (dmPlatform::GetNativeWindowId(m_Window).m_Type == dmPlatform::NATIVE_WINDOW_TYPE_X11)
+    {
+        SKIP();
+    }
+
+    VulkanContext* context = (VulkanContext*)m_Context;
+    ASSERT_TRUE(context->m_SwapChainUnmapped);
+    ASSERT_NE(PRESENT_SYNC_SEMAPHORE, context->m_PresentSync);
+    for (unsigned i = 0; i <= context->m_SwapChain->m_Images.Size(); ++i)
+    {
+        DrawFrame();
+    }
+
+    dmPlatform::ShowWindow(m_Window);
+    DrawFrame();
+    EXPECT_FALSE(context->m_SwapChainUnmapped);
+    EXPECT_EQ(1u, context->m_SwapInterval);
+    if (context->m_PresentSync == PRESENT_SYNC_FENCE)
+    {
+        EXPECT_TRUE(context->m_SwapChain->m_ImageSync[context->m_SwapChain->m_ImageIndex].m_PresentPending);
+    }
+    else
+    {
+        EXPECT_TRUE(context->m_SwapChain->m_ImageSync[context->m_SwapChain->m_ImageIndex].m_RenderFinished == VK_NULL_HANDLE);
+    }
+
+    dmPlatform::HideWindow(m_Window);
+    DrawFrame();
+    DrawFrame();
+    EXPECT_TRUE(context->m_SwapChainUnmapped);
+
+    // Exercise the fallback on drivers that also support present fences. Show recreates the swapchain.
+    context->m_PresentSync = PRESENT_SYNC_HOST;
+    dmPlatform::ShowWindow(m_Window);
+    DrawFrame();
+    EXPECT_TRUE(context->m_SwapChain->m_ImageSync[context->m_SwapChain->m_ImageIndex].m_RenderFinished == VK_NULL_HANDLE);
+    DrawFrame();
+    dmPlatform::HideWindow(m_Window);
+    // Leave the last visible presentation for TearDown, without another BeginFrame to recreate the swapchain.
+}
+#endif
 
 // Guards editor resize requests: the native window and swap chain must resize,
 // while the logical game dimensions stay unchanged, including on the next frame.
@@ -807,7 +908,7 @@ struct VulkanWindowResizeTest : public WindowResizeTest
         ASSERT_EQ(expected, EnsureSwapChainReady(context));
         ASSERT_EQ(VK_NULL_HANDLE, context->m_SwapChain->m_SwapChain);
         EXPECT_EQ(0u, context->m_SwapChain->m_ImageViews.Size());
-        EXPECT_EQ(0u, context->m_SwapChain->m_RenderFinishedSemaphores.Size());
+        EXPECT_EQ(0u, context->m_SwapChain->m_ImageSync.Size());
         EXPECT_EQ(0u, context->m_MainFrameBuffers.Size());
         EXPECT_EQ(VK_NULL_HANDLE, context->m_MainTextureDepthStencil.m_Handle.m_Image);
         EXPECT_TRUE(context->m_SwapChainNeedsRebuild);
@@ -1676,7 +1777,7 @@ struct MinimizedDX12Test : public WindowResizeTest
 {
     void SetUp()
     {
-        OpenWindowAndContext(true);
+        OpenWindowAndContext(true, 320, 240);
     }
 
 };

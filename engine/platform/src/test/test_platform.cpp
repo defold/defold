@@ -46,6 +46,8 @@ TEST(dmPlatform, JoystickDeviceFilter)
     EXPECT_FALSE(dmPlatform::ShouldIgnoreJoystick(0x045e, 0x028e)); // Xbox 360
     EXPECT_FALSE(dmPlatform::ShouldIgnoreJoystick(0x045e, 0xd030)); // Same product ID, different vendor
     EXPECT_FALSE(dmPlatform::ShouldIgnoreJoystick(0x0b05, 0x18e3)); // ROG Chakram
+    EXPECT_FALSE(dmPlatform::ShouldIgnoreJoystick(0, 0)); // No hardware IDs
+    EXPECT_FALSE(dmPlatform::ShouldIgnoreJoystick(0x1045e, 0x009d)); // No truncation of wider platform IDs
 }
 
 TEST(dmPlatform, WindowCreateParamsInitialize)

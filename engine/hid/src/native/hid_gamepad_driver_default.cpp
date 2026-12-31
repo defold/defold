@@ -17,7 +17,6 @@
 
 #include <platform/window.hpp>
 #include <platform/platform_window_constants.h>
-#include <dlib/math.h>
 
 namespace dmHID
 {
@@ -56,62 +55,6 @@ namespace dmHID
         gamepad->m_AxisCount   = dmPlatform::GetJoystickAxes(context->m_Window, platform_joystick, packet.m_Axis, MAX_GAMEPAD_AXIS_COUNT);
         gamepad->m_HatCount    = dmPlatform::GetJoystickHats(context->m_Window, platform_joystick, packet.m_Hat, MAX_GAMEPAD_HAT_COUNT);
         gamepad->m_ButtonCount = dmPlatform::GetJoystickButtons(context->m_Window, platform_joystick, buttons, MAX_GAMEPAD_BUTTON_COUNT);
-#endif
-
-#if defined(__linux__)
-        if (gamepad->m_LayoutLegacy)
-        {
-            float* axis = gamepad->m_Packet.m_Axis;
-            axis[1] *= -1.0f;
-            axis[3] *= -1.0f;
-
-            // Legacy Linux mappings read two axes per hat from the appended directional buttons.
-            uint8_t axis_count        = gamepad->m_HatCount * 2;
-            uint8_t axis_start        = 6;
-            int32_t hats_button_count = gamepad->m_HatCount * 4;
-            int32_t hats_start        = gamepad->m_ButtonCount - hats_button_count;
-            gamepad->m_AxisCount      = dmMath::Max(gamepad->m_AxisCount, (uint8_t) (axis_start + axis_count));
-
-            for (int i = 0; i < gamepad->m_HatCount; ++i)
-            {
-                uint32_t hats_offset = i * 4 + hats_start;
-                uint32_t axis_offset = i * 2 + axis_start;
-
-                uint8_t hat_up    = buttons[hats_offset];
-                uint8_t hat_right = buttons[hats_offset + 1];
-                uint8_t hat_down  = buttons[hats_offset + 2];
-                uint8_t hat_left  = buttons[hats_offset + 3];
-
-                if (hat_right)
-                {
-                    axis[axis_offset] = 1.0;
-                }
-                else if (hat_left)
-                {
-                    axis[axis_offset] = -1.0;
-                }
-                else
-                {
-                    axis[axis_offset] = 0.0;
-                }
-
-                axis_offset++;
-
-                if (hat_up)
-                {
-                    axis[axis_offset] = 1.0;
-                }
-                else if (hat_down)
-                {
-                    axis[axis_offset] = -1.0;
-                }
-                else
-                {
-                    axis[axis_offset] = 0.0;
-                }
-            }
-        }
-
 #endif
     }
 

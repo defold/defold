@@ -9,5 +9,5 @@ The native implementation was extracted from Defold's modified GLFW 2.7.1 fork.
 Original third-party copyright and license notices are retained in derived files.
 Window creation uses Defold's `WindowCreateParams` directly. These private C and
 JavaScript helpers provide the native lifecycle and input implementation; they
-are not a GLFW compatibility API and are not installed as SDK headers. Linux
-continues to use the separate GLFW 3 backend.
+are not a GLFW compatibility API and are not installed as SDK headers. Desktop
+platforms use their native desktop backends.

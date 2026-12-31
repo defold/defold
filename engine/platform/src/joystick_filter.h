@@ -44,7 +44,7 @@
 namespace dmPlatform
 {
     // Some peripherals advertise joystick interfaces that cannot supply gamepad input.
-    static inline bool ShouldIgnoreJoystick(uint16_t vendor, uint16_t product)
+    static inline bool ShouldIgnoreJoystick(uint32_t vendor, uint32_t product)
     {
         static const uint16_t devices[][2] = {
             { 0x045e, 0x009d }, // Microsoft Wireless Desktop

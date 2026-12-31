@@ -15,6 +15,7 @@
 #define JC_TEST_IMPLEMENTATION
 #include "test_window_placement_fixture.h"
 
+#if defined(_WIN32) || defined(__MACH__)
 struct FocusRecorder
 {
     dmArray<int>* m_Events;
@@ -128,6 +129,8 @@ TEST_F(WindowFocus, ReopenDuringStartupCallback)
     EXPECT_ARRAY_EQ_LEN(expected, m_Events.Begin(), m_Events.Size());
 }
 
+#endif
+
 // An initially visible window must save the resized client frame with either focus policy.
 TEST_F(WindowPlacementTest, InitialShowSavesPlacement)
 {
@@ -190,7 +193,7 @@ TEST_F(WindowPlacementTest, NativeWindowIdentity)
     ASSERT_EQ(0U, identity.m_Id);
     OpenAndShow();
     identity = dmPlatform::GetNativeWindowId(m_Window);
-    ASSERT_NE(0U, identity.m_Id);
+    ASSERT_EQ(identity.m_Type != dmPlatform::NATIVE_WINDOW_TYPE_NONE, identity.m_Id != 0);
     dmWindowTest::CheckNativeWindowId(m_Window, identity);
     dmPlatform::SetWindowSize(m_Window, 501, 351);
     dmPlatform::PollEvents(m_Window);

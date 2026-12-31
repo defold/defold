@@ -12,19 +12,13 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#ifndef DM_PLATFORM_WINDOW_GLFW3_H
-#define DM_PLATFORM_WINDOW_GLFW3_H
+#include "../platform_window_linux.h"
 
-#include "window.hpp"
-
-struct GLFWwindow;
-
-// Native window interop for GLFW3 platform builds.
 namespace dmPlatform
 {
-    // Returns the GLFW3 handle for an open window. The handle is borrowed until
-    // CloseWindow(); callers must not destroy it. Call on the platform thread.
-    GLFWwindow* GetGLFWWindow(HWindow window);
-}
+    LinuxJoystickPacket GetLinuxJoystickPacket(uint32_t)
+    {
+        return LinuxJoystickPacket();
+    }
 
-#endif // DM_PLATFORM_WINDOW_GLFW3_H
+}
