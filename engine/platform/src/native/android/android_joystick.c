@@ -340,10 +340,10 @@ int dmNativeAndroidUpdateJoystick(const AInputEvent* event)
 
 //========================================================================
 // Discover connected joysticks
-// Called from android_window.c each frame
+// Called when the window opens or the input devices change
 //========================================================================
 
-void dmNativeAndroidDiscoverJoysticks()
+int dmNativeAndroidDiscoverJoysticks(void)
 {
     int32_t joystickIndex;
     int discovery_succeeded = 0;
@@ -583,6 +583,7 @@ cleanup_and_early_exit:
             }
         }
     }
+    return discovery_succeeded;
 }
 
 
