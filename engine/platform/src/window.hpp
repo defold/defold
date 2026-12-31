@@ -65,9 +65,15 @@ namespace dmPlatform
 
     struct WindowPressedInput
     {
+#if defined(DM_PLATFORM_MACOS)
         uint8_t m_Keys[349];
+#endif
         uint8_t m_Buttons[8];
+        bool    m_ButtonPressPending[8];
     };
+
+    void RecordMouseButton(WindowPressedInput& input, int32_t button, bool down);
+    bool SampleMouseButton(WindowPressedInput& input, int32_t button, bool was_down, bool down);
 
     struct WindowFocusState
     {
@@ -104,6 +110,8 @@ namespace dmPlatform
 
     int32_t        GetKey(HWindow window, int32_t code);
     int32_t        GetMouseButton(HWindow window, int32_t button);
+    // Only HID advances the button history. PollEvents and GetMouseButton can run several times per update.
+    bool           ConsumeMouseButton(HWindow window, int32_t button, bool was_down);
     int32_t        GetMouseWheel(HWindow window);
     void           GetMousePosition(HWindow window, int32_t* x, int32_t* y);
     bool           IsMouseLeftButtonFromTouch(HWindow window);

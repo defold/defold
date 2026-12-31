@@ -661,9 +661,7 @@ namespace dmHID
 
     int GetKeyValue(Key key)
     {
-        int key_index = (int) key + dmPlatform::PLATFORM_KEY_START;
-
-        if (key_index >= HID_SPECIAL_START)
+        if (key >= HID_SPECIAL_START)
         {
             static const int translation_table_special[] = {
                 dmPlatform::PLATFORM_KEY_ESC,
@@ -725,14 +723,15 @@ namespace dmHID
                 dmPlatform::PLATFORM_KEY_BACK,
             };
 
-            key_index = key_index - HID_SPECIAL_START;
+            int key_index = (int) key - HID_SPECIAL_START;
             if (key_index >= DM_ARRAY_SIZE(translation_table_special))
             {
                 return -1;
             }
             return translation_table_special[key_index];
         }
-        return key_index;
+
+        return key;
     }
 
     int GetMouseButtonValue(MouseButton button)

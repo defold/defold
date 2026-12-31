@@ -271,6 +271,31 @@ TEST_F(WindowPlacementTest, GLFWWindowHandle)
     ASSERT_EQ(m_Window, (HWindow)glfwGetWindowUserPointer(glfw_window));
 }
 
+// A GLFW press and release between polls must survive as two HID samples, but not after focus loss (#14088).
+TEST_F(WindowPlacementTest, MouseClickBetweenUpdates)
+{
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
+    GLFWwindow* native = dmPlatform::GetGLFWWindow(m_Window);
+    GLFWmousebuttonfun button = glfwSetMouseButtonCallback(native, 0);
+    ASSERT_TRUE(button != 0);
+    glfwSetMouseButtonCallback(native, button);
+    button(native, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+    button(native, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+    button(native, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+    ASSERT_EQ(0, dmPlatform::GetMouseButton(m_Window, GLFW_MOUSE_BUTTON_LEFT));
+    ASSERT_TRUE(dmPlatform::ConsumeMouseButton(m_Window, GLFW_MOUSE_BUTTON_LEFT, false));
+    ASSERT_FALSE(dmPlatform::ConsumeMouseButton(m_Window, GLFW_MOUSE_BUTTON_LEFT, true));
+    ASSERT_FALSE(dmPlatform::ConsumeMouseButton(m_Window, GLFW_MOUSE_BUTTON_LEFT, false));
+
+    button(native, GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+    button(native, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+    GLFWwindowfocusfun focus = glfwSetWindowFocusCallback(native, 0);
+    ASSERT_TRUE(focus != 0);
+    glfwSetWindowFocusCallback(native, focus);
+    focus(native, GLFW_FALSE);
+    ASSERT_FALSE(dmPlatform::ConsumeMouseButton(m_Window, GLFW_MOUSE_BUTTON_LEFT, false));
+}
+
 static void SendGLFWGamepadEvent(int event)
 {
     GLFWjoystickfun callback = glfwSetJoystickCallback(0);

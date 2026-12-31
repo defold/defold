@@ -122,6 +122,11 @@ extern "C"
         dmPlatform::SwapBuffers(g_Window);
     }
 
+    EMSCRIPTEN_KEEPALIVE int TestConsumeMouseButton(int button, int was_down)
+    {
+        return dmPlatform::ConsumeMouseButton(g_Window, button, was_down);
+    }
+
     EMSCRIPTEN_KEEPALIVE void TestSetWindowSize(int width, int height)
     {
         dmPlatform::SetWindowSize(g_Window, width, height);

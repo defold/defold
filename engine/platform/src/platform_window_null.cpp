@@ -208,6 +208,14 @@ namespace dmPlatform
         return 0;
     }
 
+#if !defined(DM_PLATFORM_VENDOR)
+    bool ConsumeMouseButton(HWindow window, int32_t button, bool was_down)
+    {
+        return false;
+    }
+
+#endif
+
     int32_t GetMouseWheel(HWindow window)
     {
         return 0;

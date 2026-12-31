@@ -1156,6 +1156,34 @@ static NSEvent* KeyEvent(NSWindow* window, NSEventType type, unsigned short code
             windowNumber:window.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:code];
 }
 
+// AppKit can deliver a complete click before HID reads the button. Raw queries must not consume it (#14088).
+TEST_F(CocoaWindowTest, MouseClickBetweenUpdates)
+{
+    @autoreleasepool
+    {
+        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+        NSWindow* native = dmPlatform::GetOSXNSWindow(window);
+        NSEvent* down = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSZeroPoint
+                         modifierFlags:0 timestamp:0 windowNumber:native.windowNumber context:nil
+                         eventNumber:1 clickCount:1 pressure:1];
+        NSEvent* up = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:NSZeroPoint
+                       modifierFlags:0 timestamp:0 windowNumber:native.windowNumber context:nil
+                       eventNumber:2 clickCount:1 pressure:0];
+        [native.contentView mouseDown:down];
+        [native.contentView mouseDown:down];
+        [native.contentView mouseUp:up];
+        ASSERT_EQ(0, dmPlatform::GetMouseButton(window, 0));
+        ASSERT_TRUE(dmPlatform::ConsumeMouseButton(window, 0, false));
+        ASSERT_FALSE(dmPlatform::ConsumeMouseButton(window, 0, true));
+        ASSERT_FALSE(dmPlatform::ConsumeMouseButton(window, 0, false));
+
+        [native.contentView mouseDown:down];
+        [native.contentView mouseUp:up];
+        dmWindowTest::SendFocusEvent(window, false);
+        ASSERT_FALSE(dmPlatform::ConsumeMouseButton(window, 0, false));
+    }
+}
+
 // AppKit focus-loss listeners can read held inputs in both the startup queue and normal dispatch.
 TEST_F(CocoaWindowTest, FocusLossReportsPressedInput)
 {

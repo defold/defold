@@ -239,6 +239,9 @@ int  dmNativeGetWindowRefreshRate( void );
 void dmNativePollEvents( void );
 int  dmNativeGetKey( int key );
 int  dmNativeGetMouseButton( int button );
+#if defined(__EMSCRIPTEN__)
+void dmNativeSetMouseButtonCallback(Nativemousebuttonfun cbfun);
+#endif
 int  dmNativeIsMouseLeftButtonFromTouch( void );
 int  dmNativeIsMousePositionFromTouch( void );
 void dmNativeGetMousePos( int *xpos, int *ypos );

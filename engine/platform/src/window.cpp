@@ -23,6 +23,39 @@
 
 namespace dmPlatform
 {
+    void RecordMouseButton(WindowPressedInput& input, int32_t button, bool down)
+    {
+        if ((unsigned)button >= DM_ARRAY_SIZE(input.m_Buttons))
+        {
+            return;
+        }
+
+        // Keep one press per button until HID samples it, even if the button is released first.
+        if (down && !input.m_Buttons[button])
+        {
+            input.m_ButtonPressPending[button] = true;
+        }
+
+        input.m_Buttons[button] = down;
+    }
+
+    bool SampleMouseButton(WindowPressedInput& input, int32_t button, bool was_down, bool down)
+    {
+        if ((unsigned)button >= DM_ARRAY_SIZE(input.m_ButtonPressPending) || !input.m_ButtonPressPending[button])
+        {
+            return down;
+        }
+
+        // Two presses must have a release between them. Leave the new press for the next update.
+        if (was_down)
+        {
+            return false;
+        }
+
+        input.m_ButtonPressPending[button] = false;
+        return true;
+    }
+
     void NotifyWindowResize(HWindow window, const WindowCreateParams& params, uint32_t& resize_count)
     {
         if (params.m_ResizeCallback)
@@ -137,6 +170,11 @@ namespace dmPlatform
     }
 
 #if defined(DM_PLATFORM_VENDOR)
+    bool ConsumeMouseButton(HWindow window, int32_t button, bool was_down)
+    {
+        return GetMouseButton(window, button);
+    }
+
     // Vendor backends can omit the query and use the reference display density.
     float GetDisplayDensity(HWindow window)
     {
