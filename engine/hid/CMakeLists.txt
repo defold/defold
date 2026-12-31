@@ -14,6 +14,8 @@ add_compile_definitions(DLIB_LOG_DOMAIN="HID")
 
 # Sources
 set(HID_SRC_DIR "${CMAKE_CURRENT_LIST_DIR}/src")
+set(HID_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/include")
+configure_file("${HID_SRC_DIR}/hid.h" "${HID_GENERATED_INCLUDE_DIR}/hid/hid.h" COPYONLY)
 set(HID_DEPENDENCIES dlib)
 set(HID_NULL_DEPENDENCIES
     dlib
@@ -118,7 +120,9 @@ endif()
 # ===================== Tests =====================
 
 if(BUILD_TESTS)
+    configure_file("${HID_SRC_DIR}/test/hid_test.hpp" "${HID_GENERATED_INCLUDE_DIR}/hid/hid_test.hpp" COPYONLY)
     defold_add_library(hid_test STATIC "${HID_SRC_DIR}/test/hid_test.cpp")
+    target_include_directories(hid_test BEFORE PRIVATE "${HID_GENERATED_INCLUDE_DIR}")
     defold_target_link_libraries(hid_test "${TARGET_PLATFORM}" SCOPE PUBLIC dlib)
     add_dependencies(hid_test hid_sdk_headers)
     defold_add_sdk_headers_target(hid_test_sdk_headers

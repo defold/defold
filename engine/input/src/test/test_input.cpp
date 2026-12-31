@@ -1493,6 +1493,65 @@ TEST_F(InputTest, MouseScroll)
     dmInput::DeleteBinding(binding);
 }
 
+// Opposing precise events in one frame must not dispatch scroll or shared wheel actions due to roundoff.
+TEST_F(InputTest, MouseScrollSameFrameCancellation)
+{
+    dmInputDDF::MouseTrigger triggers[] = {
+        { dmInputDDF::MOUSE_SCROLL, "scroll" },
+        { dmInputDDF::MOUSE_WHEEL_UP, "up" },
+        { dmInputDDF::MOUSE_SCROLL, "up" },
+        { dmInputDDF::MOUSE_SCROLL, "down" },
+        { dmInputDDF::MOUSE_WHEEL_DOWN, "down" },
+    };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_MouseTrigger.m_Data = triggers;
+    ddf.m_MouseTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+    dmHID::HMouse mouse = dmHID::GetMouse(m_HidContext, 0);
+    const double starts[] = { 0.0, 10000000.0 };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(starts); ++i)
+    {
+        for (int sign = -1; sign <= 1; sign += 2)
+        {
+            double position = sign * starts[i];
+            dmHID::TestSetMouseScroll(mouse, position);
+            dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+            dmInput::SetBinding(binding, &ddf);
+
+            // macOS scales each precise event by 0.1 before accumulating it.
+            const int deltas[] = { 3, -2, -1 };
+            for (uint32_t j = 0; j < DM_ARRAY_SIZE(deltas); ++j)
+            {
+                position += sign * deltas[j] * 0.1;
+            }
+            dmHID::TestSetMouseScroll(mouse, position);
+            dmHID::Update(m_HidContext);
+            dmInput::UpdateBinding(binding, m_DT);
+            EXPECT_EQ(0.0f, dmInput::GetValue(binding, dmHashString64("scroll")));
+            EXPECT_EQ(0u, m_Context->m_InputActions.Size());
+
+            // A burst can accumulate more than one rounding error.
+            for (int j = 0; j < 100; ++j)
+            {
+                position += sign * 0.1;
+            }
+            position -= sign * 10.0;
+            dmHID::TestSetMouseScroll(mouse, position);
+            dmHID::Update(m_HidContext);
+            dmInput::UpdateBinding(binding, m_DT);
+            EXPECT_EQ(0u, m_Context->m_InputActions.Size());
+
+            // A small genuine movement on the following frame must still be delivered.
+            const double delta = sign * (starts[i] == 0.0 ? 1e-10 : 1.0 / 1024.0);
+            dmHID::TestSetMouseScroll(mouse, position + delta);
+            dmHID::Update(m_HidContext);
+            dmInput::UpdateBinding(binding, m_DT);
+            EXPECT_EQ((float)delta, dmInput::GetValue(binding, dmHashString64("scroll")));
+            EXPECT_EQ(3u, m_Context->m_InputActions.Size());
+            dmInput::DeleteBinding(binding);
+        }
+    }
+}
+
 // Both wheel directions must keep their button value and transitions regardless of where a shared scroll trigger appears.
 TEST_F(InputTest, MouseScrollSharedWheel)
 {

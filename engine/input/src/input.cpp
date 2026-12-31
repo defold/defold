@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <float.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1123,7 +1124,11 @@ namespace dmInput
                         }
                         case dmInputDDF::MOUSE_SCROLL:
                         {
-                            v = (float)(scroll - mouse_binding->m_PreviousScroll);
+                            // A burst of opposing events can accumulate multiple rounding errors.
+                            // Scale the tolerance with the scroll position, using one step near zero.
+                            const double delta = scroll - mouse_binding->m_PreviousScroll;
+                            const double tolerance = 128.0 * DBL_EPSILON * dmMath::Max(1.0, dmMath::Abs(scroll));
+                            v = dmMath::Abs(delta) <= tolerance ? 0.0f : (float)delta;
                             break;
                         }
                         default:

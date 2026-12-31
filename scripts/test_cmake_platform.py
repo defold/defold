@@ -1236,7 +1236,7 @@ add_subdirectory("${DEFOLD_HOME}/engine/extension" extension)
                                     for dependency in extension.get('dependencies', [])]
                     self.assertEqual(in_tree == 'ON', 'platform_sdk_headers' in dependencies)
 
-    # Incremental builds must find current platform and input headers before an older installed SDK.
+    # Incremental builds must find current platform, HID and input headers before an older installed SDK.
     def test_hid_and_web_input_header_precedence(self):
         for platform, os_name in (('x86_64-linux', 'linux'), ('wasm-web', 'web')):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
@@ -1248,6 +1248,7 @@ set(DEFOLD_CMAKE_INCLUDED ON)
 set(DEFOLD_LANGUAGE_LIST C CXX)
 set(DEFOLD_SDK_ROOT "${DEFOLD_BUILD_HOME}/sdk")
 set(DEFOLD_PLATFORM_BINARY_DIR "${CMAKE_BINARY_DIR}/platform")
+set(DEFOLD_HID_BINARY_DIR "${CMAKE_BINARY_DIR}/hid")
 list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
 include(functions)
 include(features)
@@ -1255,27 +1256,41 @@ add_custom_target(build_tests)
 add_library(basis_transcoder INTERFACE)
 add_library(defold_sdk INTERFACE)
 target_include_directories(defold_sdk INTERFACE "${DEFOLD_SDK_ROOT}/include")
+link_libraries(defold_sdk)
 set(BUILD_TESTS OFF)
 add_subdirectory("${DEFOLD_HOME}/engine/platform" platform)
 set(BUILD_TESTS ON)
 add_subdirectory("${DEFOLD_HOME}/engine/hid" hid)
-if(TARGET_PLATFORM_OS STREQUAL "web")
-    file(WRITE "${DEFOLD_SDK_ROOT}/bin/ddfc_cxx" "")
-    add_subdirectory("${DEFOLD_HOME}/engine/input" input)
-endif()
+file(WRITE "${DEFOLD_SDK_ROOT}/bin/ddfc_cxx" "")
+add_subdirectory("${DEFOLD_HOME}/engine/input" input)
 ''')
                 result = self.configure_project(root, TARGET_PLATFORM=platform, TARGET_PLATFORM_OS=os_name)
                 self.assertEqual(0, result.returncode, result.stdout)
-                targets = ['hid', 'test_input_web' if os_name == 'web' else 'test_hid_native']
-                for name in targets:
+                targets = {
+                    'hid': ['platform/include'],
+                    'hid_test': ['hid/include'],
+                    'input': ['hid/include'],
+                    'test_input': ['hid/include', 'input'],
+                    'test_input_api': ['hid/include', 'input'],
+                }
+                if os_name == 'web':
+                    targets['test_input_web'] = ['platform/include', 'hid/include', 'input']
+                else:
+                    targets['test_hid_native'] = ['platform/include']
+                for name, directories in targets.items():
                     with self.subTest(target=name):
                         target = self.read_target(root, name)
                         group = next(group for group in target['compileGroups'] if group['language'] == 'CXX')
                         includes = [Path(entry['path']).resolve() for entry in group['includes']]
                         sdk = includes.index((root / 'sdk/include').resolve())
-                        self.assertIn((root / 'build/platform/include').resolve(), includes[:sdk])
-                        if name == 'test_input_web':
-                            self.assertIn((root / 'build/input').resolve(), includes[:sdk])
+                        for include_dir in directories:
+                            self.assertIn((root / 'build' / include_dir).resolve(), includes[:sdk])
+                hid_src = Path(__file__).resolve().parents[1] / 'engine/hid/src'
+                for header in (hid_src / 'hid.h', hid_src / 'test/hid_test.hpp'):
+                    with self.subTest(header=header.name):
+                        staged = root / 'build/hid/include/hid' / header.name
+                        self.assertTrue(staged.is_file(), staged)
+                        self.assertEqual(header.read_bytes(), staged.read_bytes())
 
     # Web consumers need exactly one backend JS library, including links through a static library.
     def test_web_consumers_link_platform_javascript(self):

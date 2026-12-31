@@ -40,8 +40,9 @@ TEST(InputWeb, MouseScrollAfterReboot)
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
     const double previous_wheel = EM_ASM_DOUBLE({ return DefoldPlatform.wheelPos; });
     const double previous_scroll = dmPlatform::GetMouseScroll(window);
-    SendMouseWheel(0, 150);
-    EXPECT_EQ(previous_scroll + 1.25, dmPlatform::GetMouseScroll(window));
+    // At 2.25 steps the cancelling events below leave a nonzero rounding error.
+    SendMouseWheel(0, 270);
+    EXPECT_EQ(previous_scroll + 2.25, dmPlatform::GetMouseScroll(window));
     dmPlatform::CloseWindow(window);
     dmPlatform::DeleteWindow(window);
 
@@ -101,11 +102,21 @@ TEST(InputWeb, MouseScrollAfterReboot)
         EXPECT_EQ(0.0f, dmInput::GetValue(binding, dmHashString64("scroll")));
         EXPECT_TRUE(dmInput::Released(binding, wheel));
 
+        // The browser converts these to 0.1, 0.2 and -0.3 steps before the next poll.
+        SendMouseWheel(0, 12);
+        SendMouseWheel(0, 24);
+        SendMouseWheel(0, -36);
+        dmHID::Update(hid);
+        dmInput::UpdateBinding(binding, 1.0f / 60.0f);
+        EXPECT_EQ(0.0f, dmInput::GetValue(binding, dmHashString64("scroll")));
+        dmInput::ActionIterator iterator = dmInput::IterateActions(input);
+        EXPECT_FALSE(dmInput::ActionIterateNext(&iterator));
+
         // A horizontal gesture must stay out of MOUSE_SCROLL, including when it crosses a legacy wheel step.
         SendMouseWheel(30, 0);
         dmHID::Update(hid);
         dmInput::UpdateBinding(binding, 1.0f / 60.0f);
-        dmInput::ActionIterator iterator = dmInput::IterateActions(input);
+        iterator = dmInput::IterateActions(input);
         EXPECT_FALSE(dmInput::ActionIterateNext(&iterator));
 
         SendMouseWheel(120, 0);
