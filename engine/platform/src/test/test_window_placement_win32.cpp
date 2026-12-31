@@ -389,8 +389,8 @@ TEST_F(WindowPlacementTest, OnlyWorkAreaSettingsClampPosition)
     ASSERT_TRUE(EnumDisplaySettingsW(0, ENUM_CURRENT_SETTINGS, &mode));
     SendMessageW(hwnd, WM_DISPLAYCHANGE, mode.dmBitsPerPel, MAKELPARAM(mode.dmPelsWidth, mode.dmPelsHeight));
     dmPlatform::UpdateWindowPlacement(m_Window, true);
-    dmWindowState::State saved = {};
-    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
+    dmPlatform::WindowPlacement::State saved = {};
+    ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_OK, dmPlatform::WindowPlacement::Load(m_Path, &saved));
     EXPECT_EQ(x, saved.m_Rect.m_X);
     EXPECT_EQ(y, saved.m_Rect.m_Y);
 

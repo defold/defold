@@ -161,8 +161,8 @@ TEST_F(WindowPlacementTest, CocoaFullscreenOnRestoredDisplay)
     SetPosition(x + (width - 321) / 2, y + (height - 215) / 2);
     DestroyWindow();
 
-    dmWindowState::State saved;
-    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
+    dmPlatform::WindowPlacement::State saved;
+    ASSERT_EQ(dmPlatform::WindowPlacement::LOAD_OK, dmPlatform::WindowPlacement::Load(m_Path, &saved));
     m_Params.m_Fullscreen = true;
     Recreate();
     dmWindowTest::ExitFullscreenOnDisplay(m_Window, 1);

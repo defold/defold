@@ -28,12 +28,12 @@ namespace dmPlatform
         int m_Bottom;
     };
 
-    bool                Win32GetMonitor(const dmWindowState::Rect& client, dmWindowState::Monitor* out);
-    void                Win32GetDisplays(dmArray<dmWindowState::Monitor>& displays);
-    dmWindowState::Rect Win32ClientRect(HWindow window);
-    Win32Frame          Win32FrameInsets(HWindow window);
-    float               Win32WindowScale(HWindow window);
+    bool                  Win32GetMonitor(const WindowPlacement::Rect& client, WindowPlacement::Monitor* out);
+    void                  Win32GetDisplays(dmArray<WindowPlacement::Monitor>& displays);
+    WindowPlacement::Rect Win32ClientRect(HWindow window);
+    Win32Frame            Win32FrameInsets(HWindow window);
+    float                 Win32WindowScale(HWindow window);
     // A move can trigger a DPI resize. Return whether the original native window is still attached.
-    bool                Win32MoveClient(HWindow window, int x, int y);
+    bool                  Win32MoveClient(HWindow window, int x, int y);
 }
 #endif

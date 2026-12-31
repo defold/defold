@@ -67,7 +67,7 @@ struct dmWindow
     HCURSOR                             m_HiddenCursor;
     BOOL(WINAPI * m_SwapInterval)(int);
     dmPlatform::WindowWillCloseCallback m_WillCloseCallback;
-    WindowPlacement*                    m_Placement;
+    dmPlatform::WindowPlacement::Data*  m_Placement;
     HWindow                             m_Next;
     POINT                               m_SavedCursor;
     POINT                               m_VirtualCursor;

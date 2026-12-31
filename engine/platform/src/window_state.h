@@ -17,45 +17,48 @@
 
 #include <stdint.h>
 
-namespace dmWindowState
+namespace dmPlatform
 {
-    struct Rect
+    namespace WindowPlacement
     {
-        int32_t m_X, m_Y, m_Width, m_Height;
-    };
+        struct Rect
+        {
+            int32_t m_X, m_Y, m_Width, m_Height;
+        };
 
-    struct Monitor
-    {
-        Rect     m_WorkArea;
-        uint64_t m_NameHash;
-        float    m_ScaleX, m_ScaleY;
-    };
+        struct Monitor
+        {
+            Rect     m_WorkArea;
+            uint64_t m_NameHash;
+            float    m_ScaleX, m_ScaleY;
+        };
 
-    struct State
-    {
-        Rect    m_Rect; // Content rectangle in screen coordinates when m_HasPosition is set.
-        Monitor m_Monitor;
-        int32_t m_ConfigWidth, m_ConfigHeight;
-        char    m_ResetToken[40];
-        bool    m_HasPosition;
-    };
+        struct State
+        {
+            Rect    m_Rect; // Content rectangle in screen coordinates when m_HasPosition is set.
+            Monitor m_Monitor;
+            int32_t m_ConfigWidth, m_ConfigHeight;
+            char    m_ResetToken[40];
+            bool    m_HasPosition;
+        };
 
-    enum LoadResult
-    {
-        LOAD_OK,
-        LOAD_MISSING,
-        LOAD_INVALID,
-        LOAD_UNSUPPORTED_VERSION
-    };
+        enum LoadResult
+        {
+            LOAD_OK,
+            LOAD_MISSING,
+            LOAD_INVALID,
+            LOAD_UNSUPPORTED_VERSION
+        };
 
-    LoadResult Load(const char* path, State* state);
-    bool Save(const char* path, const State& state);
-    void ReadResetToken(const char* path, char* token, uint32_t capacity);
-    bool RestoreSize(const State& state, int32_t width, int32_t height, const char* reset_token);
-    // The first entry is the primary monitor.
-    uint32_t SelectMonitor(const State& state, const Monitor* monitors, uint32_t count);
-    Rect RestoreRect(const State& state, const Monitor& monitor, bool scale_screen_coordinates);
-    void ClampPosition(Rect* rect, const Rect& work, int left, int top, int right, int bottom);
+        LoadResult Load(const char* path, State* state);
+        bool       Save(const char* path, const State& state);
+        void       ReadResetToken(const char* path, char* token, uint32_t capacity);
+        bool       RestoreSize(const State& state, int32_t width, int32_t height, const char* reset_token);
+        // The first entry is the primary monitor.
+        uint32_t SelectMonitor(const State& state, const Monitor* monitors, uint32_t count);
+        Rect     RestoreRect(const State& state, const Monitor& monitor, bool scale_screen_coordinates);
+        void     ClampPosition(Rect* rect, const Rect& work, int left, int top, int right, int bottom);
+    }
 }
 
 #endif

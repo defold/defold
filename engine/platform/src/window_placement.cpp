@@ -21,39 +21,39 @@
 #include <dlib/time.h>
 #include <string.h>
 
-struct WindowPlacement
-{
-    dmWindowState::State m_Normal;
-    char                 m_Path[DMPATH_MAX_PATH];
-    char                 m_ResetPath[DMPATH_MAX_PATH];
-    char                 m_ResetToken[40];
-    uint64_t             m_LastCheck;
-    uint64_t             m_LastWrite;
-    uint32_t             m_MonitorRevision;
-    uint32_t             m_DeferredResizeCount;
-    int32_t              m_ConfigWidth, m_ConfigHeight;
-    uint8_t              m_HaveNormal : 1;
-    uint8_t              m_CanWrite : 1;
-    uint8_t              m_Ready : 1;
-    uint8_t              m_NeedsCapture : 1;
-    uint8_t              m_Dirty : 1;
-    uint8_t              m_ResetPending : 1;
-    uint8_t              m_ClampPending : 1;
-    uint8_t              m_AdjustingGeometry : 1;
-    uint8_t              m_ResizeDeferred : 1;
-    uint8_t              m_Warned : 1;
-};
-
 namespace dmPlatform
 {
+    struct WindowPlacement::Data
+    {
+        State    m_Normal;
+        char     m_Path[DMPATH_MAX_PATH];
+        char     m_ResetPath[DMPATH_MAX_PATH];
+        char     m_ResetToken[40];
+        uint64_t m_LastCheck;
+        uint64_t m_LastWrite;
+        uint32_t m_MonitorRevision;
+        uint32_t m_DeferredResizeCount;
+        int32_t  m_ConfigWidth, m_ConfigHeight;
+        uint8_t  m_HaveNormal : 1;
+        uint8_t  m_CanWrite : 1;
+        uint8_t  m_Ready : 1;
+        uint8_t  m_NeedsCapture : 1;
+        uint8_t  m_Dirty : 1;
+        uint8_t  m_ResetPending : 1;
+        uint8_t  m_ClampPending : 1;
+        uint8_t  m_AdjustingGeometry : 1;
+        uint8_t  m_ResizeDeferred : 1;
+        uint8_t  m_Warned : 1;
+    };
+
     static uint32_t g_MonitorRevision;
 
-    static bool SameRect(const dmWindowState::Rect& a, const dmWindowState::Rect& b)
+    static bool SameRect(const WindowPlacement::Rect& a, const WindowPlacement::Rect& b)
     {
         return a.m_X == b.m_X && a.m_Y == b.m_Y && a.m_Width == b.m_Width && a.m_Height == b.m_Height;
     }
 
-    static bool SameState(const dmWindowState::State& a, const dmWindowState::State& b)
+    static bool SameState(const WindowPlacement::State& a, const WindowPlacement::State& b)
     {
         return SameRect(a.m_Rect, b.m_Rect)
                && SameRect(a.m_Monitor.m_WorkArea, b.m_Monitor.m_WorkArea)
@@ -71,7 +71,7 @@ namespace dmPlatform
             return;
         }
 
-        WindowPlacement* placement = new WindowPlacement;
+        WindowPlacement::Data* placement = new WindowPlacement::Data;
         memset(placement, 0, sizeof(*placement));
         int length = dmSnPrintf(placement->m_Path, sizeof(placement->m_Path), "%s-%s.ini", prefix, GetPlacementBackendName(window));
         if (length < 0 || (uint32_t) length >= sizeof(placement->m_Path))
@@ -84,10 +84,10 @@ namespace dmPlatform
         char directory[DMPATH_MAX_PATH];
         dmPath::Dirname(prefix, directory, sizeof(directory));
         dmPath::Concat(directory, "reset-size", placement->m_ResetPath, sizeof(placement->m_ResetPath));
-        dmWindowState::ReadResetToken(placement->m_ResetPath, placement->m_ResetToken, sizeof(placement->m_ResetToken));
-        dmWindowState::LoadResult result = dmWindowState::Load(placement->m_Path, &placement->m_Normal);
-        placement->m_HaveNormal = result == dmWindowState::LOAD_OK;
-        placement->m_CanWrite = result != dmWindowState::LOAD_UNSUPPORTED_VERSION;
+        WindowPlacement::ReadResetToken(placement->m_ResetPath, placement->m_ResetToken, sizeof(placement->m_ResetToken));
+        WindowPlacement::LoadResult result = WindowPlacement::Load(placement->m_Path, &placement->m_Normal);
+        placement->m_HaveNormal = result == WindowPlacement::LOAD_OK;
+        placement->m_CanWrite = result != WindowPlacement::LOAD_UNSUPPORTED_VERSION;
         placement->m_ConfigWidth = params.m_Width;
         placement->m_ConfigHeight = params.m_Height;
         placement->m_LastWrite = dmTime::GetMonotonicTime();
@@ -97,20 +97,20 @@ namespace dmPlatform
 
     const char* GetWindowPlacementPath(HWindow window)
     {
-        WindowPlacement* placement = GetPlacementStorage(window);
+        WindowPlacement::Data* placement = GetPlacementStorage(window);
         return placement ? placement->m_Path : 0;
     }
 
     bool RestoreWindowPlacement(HWindow window)
     {
-        WindowPlacement* placement = GetPlacementStorage(window);
+        WindowPlacement::Data* placement = GetPlacementStorage(window);
         if (!placement || !placement->m_HaveNormal || !NormalPlacementWindow(window))
         {
             return false;
         }
 
-        const dmWindowState::State& saved = placement->m_Normal;
-        bool restore_size = dmWindowState::RestoreSize(saved, placement->m_ConfigWidth, placement->m_ConfigHeight, placement->m_ResetToken);
+        const WindowPlacement::State& saved = placement->m_Normal;
+        bool restore_size = WindowPlacement::RestoreSize(saved, placement->m_ConfigWidth, placement->m_ConfigHeight, placement->m_ResetToken);
         return RestorePlacementGeometry(window, saved, restore_size);
     }
 
@@ -121,7 +121,7 @@ namespace dmPlatform
 
     void WindowPlacementMonitorsChanged(HWindow window)
     {
-        WindowPlacement* placement = GetPlacementStorage(window);
+        WindowPlacement::Data* placement = GetPlacementStorage(window);
         if (placement)
         {
             placement->m_ClampPending = true;
@@ -139,7 +139,7 @@ namespace dmPlatform
 
     bool DeferWindowPlacementResize(HWindow window, uint32_t resize_count)
     {
-        WindowPlacement* placement = GetPlacementStorage(window);
+        WindowPlacement::Data* placement = GetPlacementStorage(window);
         if (!placement || !placement->m_AdjustingGeometry)
         {
             return false;
@@ -152,7 +152,7 @@ namespace dmPlatform
 
     bool TakeWindowPlacementResize(HWindow window, uint32_t resize_count)
     {
-        WindowPlacement* placement = GetPlacementStorage(window);
+        WindowPlacement::Data* placement = GetPlacementStorage(window);
         if (!placement || !placement->m_ResizeDeferred || placement->m_AdjustingGeometry)
         {
             return false;
@@ -165,7 +165,7 @@ namespace dmPlatform
 
     void WindowPlacementSizeRequested(HWindow window)
     {
-        WindowPlacement* placement = GetPlacementStorage(window);
+        WindowPlacement::Data* placement = GetPlacementStorage(window);
         // Renderer setup may adjust a hidden window before it is ready. That
         // must not acknowledge a reset requested during startup.
         if (!placement || !placement->m_Ready)
@@ -176,7 +176,7 @@ namespace dmPlatform
         // The editor writes the reset token before sending its resize message.
         // Consume it here so a delayed token check cannot undo that resize, or
         // a later explicit size request, with the dimensions cached at launch.
-        dmWindowState::ReadResetToken(placement->m_ResetPath, placement->m_ResetToken, sizeof(placement->m_ResetToken));
+        WindowPlacement::ReadResetToken(placement->m_ResetPath, placement->m_ResetToken, sizeof(placement->m_ResetToken));
         placement->m_ResetPending = false;
         placement->m_NeedsCapture = true;
     }
@@ -192,7 +192,7 @@ namespace dmPlatform
 
     void UpdateWindowPlacement(HWindow window, bool flush)
     {
-        WindowPlacement* placement = GetPlacementStorage(window);
+        WindowPlacement::Data* placement = GetPlacementStorage(window);
         if (!placement || !placement->m_Ready || !placement->m_CanWrite)
         {
             return;
@@ -205,7 +205,7 @@ namespace dmPlatform
         {
             char token[40];
             dmStrlCpy(token, placement->m_ResetToken, sizeof(token));
-            dmWindowState::ReadResetToken(placement->m_ResetPath, token, sizeof(token));
+            WindowPlacement::ReadResetToken(placement->m_ResetPath, token, sizeof(token));
             if (strcmp(token, placement->m_ResetToken))
             {
                 dmStrlCpy(placement->m_ResetToken, token, sizeof(placement->m_ResetToken));
@@ -234,7 +234,7 @@ namespace dmPlatform
                 placement->m_AdjustingGeometry = false;
             }
 
-            dmWindowState::State state = {};
+            WindowPlacement::State state = {};
             if (!ReadPlacementGeometry(window, &state, flush))
             {
                 return;
@@ -255,7 +255,7 @@ namespace dmPlatform
 
         if (placement->m_Dirty && (flush || now - placement->m_LastWrite >= 500000))
         {
-            if (dmWindowState::Save(placement->m_Path, placement->m_Normal))
+            if (WindowPlacement::Save(placement->m_Path, placement->m_Normal))
             {
                 placement->m_Dirty = false;
             }

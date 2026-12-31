@@ -343,11 +343,11 @@ namespace dmPlatform
 
     struct Output
     {
-        dmWindowState::Monitor m_Monitor;
-        dmWindowState::Rect    m_Bounds;
-        int                    m_MM;
-        int                    m_Refresh;
-        bool                   m_Primary;
+        WindowPlacement::Monitor m_Monitor;
+        WindowPlacement::Rect    m_Bounds;
+        int                      m_MM;
+        int                      m_Refresh;
+        bool                     m_Primary;
     };
     static void Outputs(HWindow w, dmArray<Output>& outputs)
     {
@@ -421,7 +421,7 @@ namespace dmPlatform
         for (uint32_t i = 0; i < outputs.Size(); ++i)
         {
             Output& o = outputs[i];
-            dmWindowState::Rect area = o.m_Bounds;
+            WindowPlacement::Rect area = o.m_Bounds;
             if (index < areas.Size() / 4)
             {
                 const unsigned long* work = &areas[index * 4];
@@ -439,7 +439,7 @@ namespace dmPlatform
         }
     }
 
-    void X11Monitors(HWindow w, dmArray<dmWindowState::Monitor>& monitors)
+    void X11Monitors(HWindow w, dmArray<WindowPlacement::Monitor>& monitors)
     {
         dmArray<Output> outputs;
         Outputs(w, outputs);
@@ -721,9 +721,9 @@ namespace dmPlatform
                 // Only geometry and output identity affect placement. RandR may enumerate outputs in a different order.
                 struct Geometry
                 {
-                    uint64_t            m_Name;
-                    uint64_t            m_Primary;
-                    dmWindowState::Rect m_Bounds, m_WorkArea;
+                    uint64_t              m_Name;
+                    uint64_t              m_Primary;
+                    WindowPlacement::Rect m_Bounds, m_WorkArea;
                 } geometry = { o.m_Monitor.m_NameHash, o.m_Primary, o.m_Bounds, o.m_Monitor.m_WorkArea };
                 hash += dmHashBufferNoReverse64(&geometry, sizeof(geometry));
             }
@@ -743,7 +743,7 @@ namespace dmPlatform
         for (uint32_t i = 0; i < outputs.Size(); ++i)
         {
             const Output& o = outputs[i];
-            const dmWindowState::Rect& r = o.m_Bounds;
+            const WindowPlacement::Rect& r = o.m_Bounds;
             int width = dmMath::Min(x + w->m_Width, r.m_X + r.m_Width) - dmMath::Max(x, r.m_X);
             int height = dmMath::Min(y + w->m_Height, r.m_Y + r.m_Height) - dmMath::Max(y, r.m_Y);
             if (width > 0 && height > 0 && (int64_t)width * height > overlap)
@@ -1704,7 +1704,7 @@ namespace dmPlatform
         {
             dmArray<Output> outputs;
             Outputs(w, outputs);
-            dmWindowState::Rect r = outputs[0].m_Bounds;
+            WindowPlacement::Rect r = outputs[0].m_Bounds;
             left = r.m_X;
             top = r.m_Y;
             width = r.m_Width;

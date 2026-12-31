@@ -135,9 +135,9 @@ namespace dmPlatform
         return changed;
     }
 
-    static dmWindowState::Rect ToRect(const RECT& rect)
+    static WindowPlacement::Rect ToRect(const RECT& rect)
     {
-        dmWindowState::Rect out;
+        WindowPlacement::Rect out;
         out.m_X = rect.left;
         out.m_Y = rect.top;
         out.m_Width = rect.right - rect.left;
@@ -178,7 +178,7 @@ namespace dmPlatform
         return 0;
     }
 
-    static bool ReadMonitor(HMONITOR monitor, dmWindowState::Monitor* out, bool* primary)
+    static bool ReadMonitor(HMONITOR monitor, WindowPlacement::Monitor* out, bool* primary)
     {
         MONITORINFOEXW info = {};
         info.cbSize = sizeof(info);
@@ -194,7 +194,7 @@ namespace dmPlatform
         return true;
     }
 
-    bool Win32GetMonitor(const dmWindowState::Rect& client, dmWindowState::Monitor* out)
+    bool Win32GetMonitor(const WindowPlacement::Rect& client, WindowPlacement::Monitor* out)
     {
         RECT rect;
         rect.left = client.m_X;
@@ -207,11 +207,11 @@ namespace dmPlatform
 
     static BOOL CALLBACK CollectDisplay(HMONITOR monitor, HDC, LPRECT, LPARAM data)
     {
-        dmWindowState::Monitor display = {};
+        WindowPlacement::Monitor display = {};
         bool primary;
         if (ReadMonitor(monitor, &display, &primary))
         {
-            dmArray<dmWindowState::Monitor>& displays = *(dmArray<dmWindowState::Monitor>*)data;
+            dmArray<WindowPlacement::Monitor>& displays = *(dmArray<WindowPlacement::Monitor>*)data;
             if (displays.Full())
             {
                 displays.OffsetCapacity(4);
@@ -228,18 +228,18 @@ namespace dmPlatform
         return TRUE;
     }
 
-    void Win32GetDisplays(dmArray<dmWindowState::Monitor>& displays)
+    void Win32GetDisplays(dmArray<WindowPlacement::Monitor>& displays)
     {
         EnumDisplayMonitors(0, 0, CollectDisplay, (LPARAM)&displays);
     }
 
-    dmWindowState::Rect Win32ClientRect(HWindow window)
+    WindowPlacement::Rect Win32ClientRect(HWindow window)
     {
         RECT rect = {};
         GetClientRect(window->m_Window, &rect);
         POINT point = {};
         ClientToScreen(window->m_Window, &point);
-        dmWindowState::Rect result = { point.x, point.y, rect.right, rect.bottom };
+        WindowPlacement::Rect result = { point.x, point.y, rect.right, rect.bottom };
         return result;
     }
 
@@ -247,7 +247,7 @@ namespace dmPlatform
     {
         RECT frame = {};
         GetWindowRect(window->m_Window, &frame);
-        dmWindowState::Rect client = Win32ClientRect(window);
+        WindowPlacement::Rect client = Win32ClientRect(window);
         Win32Frame insets;
         insets.m_Left = client.m_X - frame.left;
         insets.m_Top = client.m_Y - frame.top;
@@ -277,7 +277,7 @@ namespace dmPlatform
         return window->m_Window && !window->m_Params.m_Fullscreen && !IsIconic(window->m_Window) && !IsZoomed(window->m_Window);
     }
 
-    WindowPlacement*& GetPlacementStorage(HWindow window)
+    WindowPlacement::Data*& GetPlacementStorage(HWindow window)
     {
         return window->m_Placement;
     }
