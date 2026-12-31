@@ -53,7 +53,7 @@
 #include "android_window_backend.h"
 
 extern struct android_app* g_AndroidApp;
-extern int g_AppCommands[MAX_APP_COMMANDS];
+extern int g_AppCommands[MAX_QUEUED_COMMANDS];
 extern int g_NumAppCommands;
 extern struct InputEvent* g_AppInputEvents;
 extern int g_NumAppInputEvents;
@@ -64,6 +64,11 @@ int g_KeyboardActive = 0;
 int g_autoCloseKeyboard = 0;
 // TODO: Hack. PRESS AND RELEASE is sent the same frame. Similar hack on iOS for handling of special keys
 int g_SpecialKeyActive = -1;
+
+JNIEXPORT void JNICALL Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(JNIEnv* env, jclass cls)
+{
+    dmNativeAndroidRequestJoystickDiscovery();
+}
 
 JNIEXPORT void JNICALL Java_com_dynamo_android_DefoldActivity_FakeBackspace(JNIEnv* env, jobject obj)
 {
@@ -134,6 +139,8 @@ int dmNativeOSOpenWindow( int width__, int height__,
     }
 
     dmNativeTerminateJoysticks();
+    // A window can reopen without the Activity resuming.
+    dmNativeAndroidRequestJoystickDiscovery();
 
     return GL_TRUE;
 }
@@ -241,7 +248,7 @@ void dmNativeAndroidEndFrame(void)
 
 void dmNativeAndroidFlushEvents()
 {
-    int app_commands[MAX_APP_COMMANDS];
+    int app_commands[MAX_QUEUED_COMMANDS];
     static struct InputEvent* flush_input_events = 0;
     static int flush_input_events_capacity = 0;
     struct InputEvent* input_events = 0;
@@ -305,6 +312,17 @@ void dmNativeAndroidFlushEvents()
 
         switch(cmd)
         {
+        case APP_CMD_DISCOVER_JOYSTICKS:
+        {
+            // Discovery can be queued before startup or just before a pause.
+            // Opening the window and resuming both request a fresh scan.
+            if (dmNativeInitialized && dmNativeWin.opened && dmNativeAndroidIsAppResumed() && !dmNativeAndroidDiscoverJoysticks())
+            {
+                dmNativeAndroidRequestJoystickDiscovery();
+            }
+
+            break;
+        }
         case APP_CMD_TERM_WINDOW:
             dmNativeAndroidPlatformOnTermWindow();
             computeIconifiedState();
@@ -385,8 +403,6 @@ void dmNativeOSPollEvents( void )
            dmNativeInputKey( NATIVE_KEY_BACK, NATIVE_RELEASE );
        }
     }
-
-    dmNativeAndroidDiscoverJoysticks();
 
     dmNativeAndroidFlushEvents();
 }

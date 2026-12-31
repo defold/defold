@@ -29,13 +29,9 @@ enum
     ANDROID_BUTTON_RECORD,
 };
 
-static int dmNativeAndroidJoystickPresent( int joy )
+static int dmNativeAndroidJoystickPresent(int joy)
 {
-    if (joy >= 0 && joy <= NATIVE_JOYSTICK_LAST && dmNativeJoy[joy].State == NATIVE_ANDROID_GAMEPAD_CONNECTED)
-    {
-        return GL_TRUE;
-    }
-    return GL_FALSE;
+    return joy >= 0 && joy <= NATIVE_JOYSTICK_LAST && dmNativeJoy[joy].State == NATIVE_ANDROID_GAMEPAD_CONNECTED;
 }
 
 static int dmNativeAndroidFindJoystick(const int32_t deviceId)
@@ -66,15 +62,13 @@ static int dmNativeAndroidDeviceAxisIndex(int joy, int axis)
     return NATIVE_ANDROID_GAMEPAD_NUMAXIS + axis;
 }
 
-static int32_t dmNativeAndroidConnectJoystick(int32_t deviceId, const char* deviceName, const char* deviceGuid,
-                                             unsigned int buttonMask, const float* axes, int axisCount)
+int32_t dmNativeAndroidConnectJoystick(int32_t deviceId, const char* deviceName, const char* deviceGuid,
+                                       unsigned int buttonMask, const float* axes, int axisCount)
 {
-    int32_t joystickIndex = -1;
-    for (joystickIndex = 0; joystickIndex <= NATIVE_JOYSTICK_LAST; joystickIndex++)
+    for (int32_t joystickIndex = 0; joystickIndex <= NATIVE_JOYSTICK_LAST; joystickIndex++)
     {
-        if (dmNativeJoy[joystickIndex].State == NATIVE_ANDROID_GAMEPAD_DISCONNECTED)
+        if (dmNativeJoy[joystickIndex].DeviceId == DEVICE_ID_NONE)
         {
-            dmNativeJoy[joystickIndex].State = NATIVE_ANDROID_GAMEPAD_CONNECTED;
             dmNativeJoy[joystickIndex].DeviceId = deviceId;
             strncpy(dmNativeJoy[joystickIndex].DeviceName, deviceName, DEVICE_NAME_LENGTH - 1);
             dmNativeJoy[joystickIndex].DeviceName[DEVICE_NAME_LENGTH - 1] = '\0';
@@ -104,11 +98,19 @@ static int32_t dmNativeAndroidConnectJoystick(int32_t deviceId, const char* devi
             if (buttonMask == 0xffffffffU)
                 dmNativeJoy[joystickIndex].NumButtons = NATIVE_ANDROID_GAMEPAD_NUMBUTTONS;
 
-            dmNativeWin.gamepadCallback(joystickIndex, 1);
-            break;
+            // A replacement can receive input immediately, but it stays hidden
+            // until the previous device's disconnect has been delivered.
+            if (dmNativeJoy[joystickIndex].State == NATIVE_ANDROID_GAMEPAD_DISCONNECTED)
+            {
+                dmNativeJoy[joystickIndex].State = NATIVE_ANDROID_GAMEPAD_CONNECTED;
+                dmNativeWin.gamepadCallback(joystickIndex, 1);
+            }
+
+            return joystickIndex;
         }
     }
-    return joystickIndex;
+
+    return -1;
 }
 
 void dmNativeAndroidSetJoystickLayoutLegacy(int joy, int legacy)
@@ -138,16 +140,60 @@ void dmNativeAndroidInitializeJoystickAxes(int joy, const float* axes, int num_a
     }
 }
 
-static void dmNativeAndroidDisconnectJoystick(const int joystickIndex)
+// Android can assign a new ID on resume. Free missing devices before assigning
+// slots to new ones, and return the number of controllers that kept their slots.
+int dmNativeAndroidDisconnectMissingJoysticks(const int32_t* device_ids, int count)
 {
-    if (dmNativeJoy[joystickIndex].State != NATIVE_ANDROID_GAMEPAD_DISCONNECTED)
+    int remaining = 0;
+    for (int slot = 0; slot <= NATIVE_JOYSTICK_LAST; ++slot)
     {
-        dmNativeJoy[joystickIndex].State = NATIVE_ANDROID_GAMEPAD_DISCONNECTED;
-        dmNativeJoy[joystickIndex].DeviceId = DEVICE_ID_NONE;
-        dmNativeJoy[joystickIndex].NumAxes = 0;
-        dmNativeJoy[joystickIndex].NumButtons = 0;
-        dmNativeWin.gamepadCallback(joystickIndex, 0);
+        if (dmNativeJoy[slot].DeviceId == DEVICE_ID_NONE)
+        {
+            continue;
+        }
+
+        int i = 0;
+        while (i < count && device_ids[i] != dmNativeJoy[slot].DeviceId)
+        {
+            ++i;
+        }
+
+        if (i < count)
+        {
+            ++remaining;
+            continue;
+        }
+
+        dmNativeJoy[slot].State = NATIVE_ANDROID_GAMEPAD_DISCONNECT_PENDING;
+        dmNativeJoy[slot].DeviceId = DEVICE_ID_NONE;
+        dmNativeJoy[slot].NumAxes = 0;
+        dmNativeJoy[slot].NumButtons = 0;
     }
+
+    return remaining;
+}
+
+int dmNativeAndroidHandleJoystickDisconnect(int slot, int connected, int connect_pending)
+{
+    if (connected)
+    {
+        dmNativeWin.gamepadCallback(slot, 0);
+        // A game that never read the connect may never read the disconnect.
+        if (!connect_pending)
+        {
+            return 0;
+        }
+    }
+
+    if (dmNativeJoy[slot].DeviceId == DEVICE_ID_NONE)
+    {
+        dmNativeJoy[slot].State = NATIVE_ANDROID_GAMEPAD_DISCONNECTED;
+        return 0;
+    }
+
+    dmNativeJoy[slot].State = NATIVE_ANDROID_GAMEPAD_CONNECTED;
+    dmNativeWin.gamepadCallback(slot, 1);
+    return 1;
 }
 
 //========================================================================
@@ -340,62 +386,28 @@ int dmNativeAndroidUpdateJoystick(const AInputEvent* event)
 
 //========================================================================
 // Discover connected joysticks
-// Called from android_window.c each frame
+// Called on the engine thread when the device list may have changed.
 //========================================================================
 
-void dmNativeAndroidDiscoverJoysticks()
+int dmNativeAndroidDiscoverJoysticks(void)
 {
-    int32_t joystickIndex;
     int discovery_succeeded = 0;
 
-    JNIEnv* env = JNIAttachCurrentThread();
+    int did_attach = 0;
+    JNIEnv* env = JNIAttachCurrentThreadIfNeeded(&did_attach);
     if (env)
     {
         jobject native_activity = g_AndroidApp->activity->clazz;
-        if (native_activity == 0) goto cleanup_and_early_exit;
 
-        jmethodID get_game_controller_device_ids = 0;
-        jmethodID get_game_controller_device_name = 0;
-        jmethodID get_game_controller_device_descriptor = 0;
-        jmethodID get_game_controller_device_vendor_id = 0;
-        jmethodID get_game_controller_device_product_id = 0;
-        jmethodID get_game_controller_device_button_mask = 0;
-        jmethodID get_game_controller_device_axes = 0;
         jintArray device_ids = 0;
         jsize device_ids_len = 0;
-        jint *device_ids_elements = 0;
+        jint* device_ids_elements = 0;
 
-        get_game_controller_device_ids = JNIGetMethodID(env, native_activity, "getGameControllerDeviceIds", "()[I");
+        jmethodID get_game_controller_device_ids = JNIGetMethodID(env, native_activity, "getGameControllerDeviceIds", "()[I");
         if (get_game_controller_device_ids == 0)
         {
             goto cleanup_and_early_exit;
         }
-        get_game_controller_device_name = JNIGetMethodID(env, native_activity, "getGameControllerDeviceName", "(I)Ljava/lang/String;");
-        if (get_game_controller_device_name == 0)
-        {
-            goto cleanup_and_early_exit;
-        }
-        get_game_controller_device_descriptor = JNIGetMethodID(env, native_activity, "getGameControllerDeviceDescriptor", "(I)Ljava/lang/String;");
-        if (get_game_controller_device_descriptor == 0)
-        {
-            goto cleanup_and_early_exit;
-        }
-        get_game_controller_device_vendor_id = JNIGetMethodID(env, native_activity, "getGameControllerDeviceVendorId", "(I)I");
-        if (get_game_controller_device_vendor_id == 0)
-        {
-            goto cleanup_and_early_exit;
-        }
-        get_game_controller_device_product_id = JNIGetMethodID(env, native_activity, "getGameControllerDeviceProductId", "(I)I");
-        if (get_game_controller_device_product_id == 0)
-        {
-            goto cleanup_and_early_exit;
-        }
-        get_game_controller_device_button_mask = JNIGetMethodID(env, native_activity, "getGameControllerDeviceButtonMask", "(I)I");
-        if (get_game_controller_device_button_mask == 0)
-            goto cleanup_and_early_exit;
-        get_game_controller_device_axes = JNIGetMethodID(env, native_activity, "getGameControllerDeviceAxes", "(I)[F");
-        if (get_game_controller_device_axes == 0)
-            goto cleanup_and_early_exit;
 
         device_ids = (*env)->CallObjectMethod(env, native_activity, get_game_controller_device_ids);
         if (JNICheckAndClearException(env) || device_ids == 0)
@@ -409,28 +421,42 @@ void dmNativeAndroidDiscoverJoysticks()
             goto cleanup_and_early_exit;
         }
 
-        device_ids_elements = (*env)->GetIntArrayElements(env, device_ids, 0);
-        if (JNICheckAndClearException(env) || device_ids_elements == 0)
+        if (device_ids_len > 0)
+        {
+            device_ids_elements = (*env)->GetIntArrayElements(env, device_ids, 0);
+            if (JNICheckAndClearException(env) || device_ids_elements == 0)
+            {
+                goto cleanup_and_early_exit;
+            }
+        }
+
+        // Only fetch metadata when a new device can claim a slot.
+        const int capacity = NATIVE_JOYSTICK_LAST + 1;
+        int connected_count = dmNativeAndroidDisconnectMissingJoysticks(device_ids_elements, device_ids_len);
+        if (connected_count == device_ids_len || connected_count == capacity)
+        {
+            discovery_succeeded = 1;
+            goto cleanup_and_early_exit;
+        }
+
+        jmethodID get_game_controller_device_name = JNIGetMethodID(env, native_activity, "getGameControllerDeviceName", "(I)Ljava/lang/String;");
+        jmethodID get_game_controller_device_descriptor = JNIGetMethodID(env, native_activity, "getGameControllerDeviceDescriptor", "(I)Ljava/lang/String;");
+        jmethodID get_game_controller_device_vendor_id = JNIGetMethodID(env, native_activity, "getGameControllerDeviceVendorId", "(I)I");
+        jmethodID get_game_controller_device_product_id = JNIGetMethodID(env, native_activity, "getGameControllerDeviceProductId", "(I)I");
+        jmethodID get_game_controller_device_button_mask = JNIGetMethodID(env, native_activity, "getGameControllerDeviceButtonMask", "(I)I");
+        jmethodID get_game_controller_device_axes = JNIGetMethodID(env, native_activity, "getGameControllerDeviceAxes", "(I)[F");
+        if (!get_game_controller_device_name || !get_game_controller_device_descriptor ||
+            !get_game_controller_device_vendor_id || !get_game_controller_device_product_id ||
+            !get_game_controller_device_button_mask || !get_game_controller_device_axes)
         {
             goto cleanup_and_early_exit;
         }
 
-        // Prepare connected gamepads to be refreshed only after discovery has
-        // returned a valid array. Earlier failures must leave their state intact.
-        for (joystickIndex = 0; joystickIndex <= NATIVE_JOYSTICK_LAST; joystickIndex++)
-        {
-            if (dmNativeJoy[joystickIndex].State == NATIVE_ANDROID_GAMEPAD_CONNECTED)
-            {
-                dmNativeJoy[joystickIndex].State = NATIVE_ANDROID_GAMEPAD_REFRESHING;
-            }
-        }
         discovery_succeeded = 1;
-
-        for (int i=0; i<device_ids_len; i++)
+        for (int i = 0; i < device_ids_len && connected_count < capacity; ++i)
         {
             int32_t deviceId = device_ids_elements[i];
-            int deviceIndex = dmNativeAndroidFindJoystick(deviceId);
-            if (deviceIndex == -1)
+            if (dmNativeAndroidFindJoystick(deviceId) == -1)
             {
                 jint jni_device_id = deviceId;
                 jint vendor_id = 0;
@@ -444,9 +470,9 @@ void dmNativeAndroidDiscoverJoysticks()
                 unsigned int button_mask = 0;
                 int has_z = 0;
                 int has_rx_ry = 0;
-                char *deviceName = 0;
-                char *deviceDescriptor = 0;
-                
+                const char* deviceName = 0;
+                const char* deviceDescriptor = 0;
+
                 jni_device_name = (*env)->CallObjectMethod(env, native_activity, get_game_controller_device_name, jni_device_id);
                 if (JNICheckAndClearException(env) || jni_device_name == 0)
                 {
@@ -525,7 +551,7 @@ void dmNativeAndroidDiscoverJoysticks()
                 char deviceGuid[DEVICE_GUID_LENGTH + 1];
                 dmNativeAndroidCreateJoystickDeviceGuid((unsigned short)vendor_id, (unsigned short)product_id,
                     deviceDescriptor, button_mask, axis_mask, deviceGuid);
-                deviceIndex = dmNativeAndroidConnectJoystick(deviceId, deviceName, deviceGuid, button_mask, axes, axis_count);
+                discovery_succeeded = dmNativeAndroidConnectJoystick(deviceId, deviceName, deviceGuid, button_mask, axes, axis_count) >= 0;
 cleanup_and_break:
                 if (jni_axes != 0)
                     (*env)->DeleteLocalRef(env, jni_axes);
@@ -549,14 +575,12 @@ cleanup_and_break:
                 {
                     break;
                 }
-            }
-            else
-            {
-                dmNativeJoy[deviceIndex].State = NATIVE_ANDROID_GAMEPAD_CONNECTED;
+
+                ++connected_count;
             }
         }
 
-cleanup_and_early_exit:
+    cleanup_and_early_exit:
         if (device_ids_elements != 0)
         {
             (*env)->ReleaseIntArrayElements(env, device_ids, device_ids_elements, JNI_ABORT); // JNI_ABORT because we are not modifying elements
@@ -565,24 +589,11 @@ cleanup_and_early_exit:
         {
             (*env)->DeleteLocalRef(env, device_ids);
         }
-        JNIDetachCurrentThread();
+
+        JNIDetachCurrentThreadIfNeeded(did_attach);
     }
 
-    // disconnect gamepads that we failed to refresh
-    for (joystickIndex = 0; joystickIndex <= NATIVE_JOYSTICK_LAST; joystickIndex++)
-    {
-        if (dmNativeJoy[joystickIndex].State == NATIVE_ANDROID_GAMEPAD_REFRESHING)
-        {
-            if (discovery_succeeded)
-            {
-                dmNativeAndroidDisconnectJoystick(joystickIndex);
-            }
-            else
-            {
-                dmNativeJoy[joystickIndex].State = NATIVE_ANDROID_GAMEPAD_CONNECTED;
-            }
-        }
-    }
+    return discovery_succeeded;
 }
 
 
@@ -591,36 +602,49 @@ cleanup_and_early_exit:
 // Called by dmNative
 //========================================================================
 
-int dmNativeOSGetJoystickParam( int joy, int param )
+static int GetJoystickParam(int joy, int param, int legacy)
 {
-    if( !dmNativeAndroidJoystickPresent( joy ) )
+    switch (param)
     {
-        return 0;
-    }
+        case NATIVE_PRESENT:
+        {
+            return GL_TRUE;
+        }
 
-    switch( param )
-    {
-    case NATIVE_PRESENT:
-        return GL_TRUE;
+        case NATIVE_AXES:
+        {
+            return legacy ? NATIVE_ANDROID_GAMEPAD_NUMAXIS : dmNativeJoy[joy].NumAxes;
+        }
 
-    case NATIVE_AXES:
-        return dmNativeJoy[joy].LayoutLegacy ? NATIVE_ANDROID_GAMEPAD_NUMAXIS : dmNativeJoy[joy].NumAxes;
+        case NATIVE_BUTTONS:
+        {
+            if (legacy)
+            {
+                return NATIVE_ANDROID_GAMEPAD_NUMBUTTONS;
+            }
 
-    case NATIVE_BUTTONS:
-        if (dmNativeJoy[joy].LayoutLegacy)
-            return NATIVE_ANDROID_GAMEPAD_NUMBUTTONS;
-        // Reserve Record's alias slot without adding it to SDL's GUID capability mask.
-        return dmNativeJoy[joy].NumButtons > ANDROID_SDL_BUTTON_RECORD
+            // Reserve Record's alias slot without adding it to SDL's GUID capability mask.
+            return dmNativeJoy[joy].NumButtons > ANDROID_SDL_BUTTON_RECORD
             ? dmNativeJoy[joy].NumButtons : ANDROID_SDL_BUTTON_RECORD + 1;
+        }
 
-    case NATIVE_HATS:
-        return dmNativeJoy[joy].LayoutLegacy ? 1 : 0;
+        case NATIVE_HATS:
+        {
+            return legacy ? 1 : 0;
+        }
 
-    default:
-        break;
+        default:
+        {
+            break;
+        }
     }
 
     return 0;
+}
+
+int dmNativeOSGetJoystickParam(int joy, int param)
+{
+    return dmNativeAndroidJoystickPresent(joy) ? GetJoystickParam(joy, param, dmNativeJoy[joy].LayoutLegacy) : 0;
 }
 
 
@@ -629,17 +653,12 @@ int dmNativeOSGetJoystickParam( int joy, int param )
 // Called by dmNative
 //========================================================================
 
-int dmNativeOSGetJoystickPos( int joy, float *pos, int numaxes )
+int dmNativeAndroidReadJoystickAxes(int joy, int legacy, float* pos, int numaxes)
 {
     int i;
 
-    if( !dmNativeAndroidJoystickPresent( joy ) )
-    {
-        return 0;
-    }
-
     // Does the joystick support less axes than requested?
-    int axis_count = dmNativeOSGetJoystickParam(joy, NATIVE_AXES);
+    int axis_count = GetJoystickParam(joy, NATIVE_AXES, legacy);
     if( axis_count < numaxes )
     {
         numaxes = axis_count;
@@ -648,7 +667,7 @@ int dmNativeOSGetJoystickPos( int joy, float *pos, int numaxes )
     // Store physical values once; the selected layout controls order and normalization.
     for( i = 0; i < numaxes; ++ i )
     {
-        if (dmNativeJoy[joy].LayoutLegacy)
+        if (legacy)
         {
             // Mapping initialization must not seed the legacy axes before actual motion.
             pos[i] = (dmNativeJoy[joy].AxisEventMask & ((uint64_t)1 << i)) || i >= 6 ? dmNativeJoy[joy].Axis[i] : 0.0f;
@@ -662,6 +681,16 @@ int dmNativeOSGetJoystickPos( int joy, float *pos, int numaxes )
         }
     }
 
+    return numaxes;
+}
+
+int dmNativeOSGetJoystickPos(int joy, float* pos, int numaxes)
+{
+    if (dmNativeAndroidJoystickPresent(joy))
+    {
+        dmNativeAndroidReadJoystickAxes(joy, dmNativeJoy[joy].LayoutLegacy, pos, numaxes);
+    }
+
     return 0;
 }
 
@@ -671,23 +700,18 @@ int dmNativeOSGetJoystickPos( int joy, float *pos, int numaxes )
 // Called by dmNative
 //========================================================================
 
-int dmNativeOSGetJoystickButtons( int joy, unsigned char *buttons, int numbuttons )
+int dmNativeAndroidReadJoystickButtons(int joy, int legacy, unsigned char* buttons, int numbuttons)
 {
     int i;
 
-    if( !dmNativeAndroidJoystickPresent( joy ) )
-    {
-        return 0;
-    }
-
     // Does the joystick support less buttons than requested?
-    int button_count = dmNativeOSGetJoystickParam(joy, NATIVE_BUTTONS);
+    int button_count = GetJoystickParam(joy, NATIVE_BUTTONS, legacy);
     if( button_count < numbuttons )
     {
         numbuttons = button_count;
     }
 
-    if (dmNativeJoy[joy].LayoutLegacy)
+    if (legacy)
     {
         memcpy(buttons, dmNativeJoy[joy].Button, numbuttons);
     }
@@ -719,6 +743,11 @@ int dmNativeOSGetJoystickButtons( int joy, unsigned char *buttons, int numbutton
     }
 
     return numbuttons;
+}
+
+int dmNativeOSGetJoystickButtons(int joy, unsigned char* buttons, int numbuttons)
+{
+    return dmNativeAndroidJoystickPresent(joy) ? dmNativeAndroidReadJoystickButtons(joy, dmNativeJoy[joy].LayoutLegacy, buttons, numbuttons) : 0;
 }
 
 

@@ -2078,10 +2078,16 @@ bail:
                 }
             }
 
-            if (!engine->m_RunWhileIconified) {
+            if (!engine->m_RunWhileIconified)
+            {
+#if defined(__ANDROID__)
+                // Keep processing lifecycle events. Input packets are consumed only when simulation resumes.
+                dmPlatform::PollEvents(engine->m_Window);
+#else
                 // NOTE: Polling the event queue is crucial on iOS for life-cycle management
                 // NOTE: Also running graphics on iOS while transitioning is not permitted and will crash the application
                 dmHID::Update(engine->m_HidContext);
+#endif
                 dmTime::Sleep(1000 * 100);
                 return;
             }

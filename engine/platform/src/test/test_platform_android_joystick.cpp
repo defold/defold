@@ -21,12 +21,185 @@ extern "C"
 {
 #include "../native/internal.h"
 #include "../native/android/android_joystick.h"
+#include "../native/android/android_util.h"
+    JNIEXPORT void JNICALL Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(JNIEnv*, jclass);
+    void                      dmNativeAndroidHandleCommand(struct android_app* app, int32_t cmd);
     int32_t                   dmNativeAndroidHandleInput(struct android_app* app, AInputEvent* event);
+    extern int                g_NumAppCommands;
     extern struct InputEvent* g_AppInputEvents;
     extern int                g_MaxAppInputEvents;
     extern int                g_NumAppInputEvents;
 }
 #include "../platform_window_android.h"
+
+static int  g_DiscoveryCount;
+static bool g_RequestDuringDiscovery;
+static bool g_DiscoveryFailed;
+
+// Keep the real window event poll and replace only the scan that needs a live Activity.
+extern "C" int __wrap_dmNativeAndroidDiscoverJoysticks(void)
+{
+    ++g_DiscoveryCount;
+    if (g_RequestDuringDiscovery)
+    {
+        g_RequestDuringDiscovery = false;
+        Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
+    }
+
+    return !g_DiscoveryFailed;
+}
+
+class AndroidJoystickDiscovery : public jc_test_base_class
+{
+protected:
+    void SetUp()
+    {
+        g_DiscoveryCount = 0;
+        g_RequestDuringDiscovery = false;
+        g_DiscoveryFailed = false;
+        dmNativeAndroidHandleCommand(0, APP_CMD_RESUME);
+        dmNativeAndroidFlushEvents();
+        dmNativeInitialized = GL_TRUE;
+        dmNativeWin.opened = GL_TRUE;
+    }
+
+    void TearDown()
+    {
+        dmNativeWin.opened = GL_FALSE;
+        dmNativeInitialized = GL_FALSE;
+        dmNativeAndroidHandleCommand(0, APP_CMD_PAUSE);
+        dmNativeOSPollEvents();
+    }
+
+};
+
+// The startup looper can drain resume events before the engine installs the gamepad callback.
+TEST_F(AndroidJoystickDiscovery, WindowOpen)
+{
+    Nativewndconfig config = {};
+    config.clientAPI = NATIVE_NO_API;
+    dmNativeInitialized = GL_FALSE;
+    Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
+    dmNativeAndroidFlushEvents();
+    ASSERT_EQ(0, g_DiscoveryCount);
+    dmNativeInitialized = GL_TRUE;
+    dmNativeWin.opened = GL_FALSE;
+    for (int i = 1; i <= 2; ++i)
+    {
+        ASSERT_TRUE(dmNativeOSOpenWindow(0, 0, &config, 0));
+        dmNativeWin.opened = GL_TRUE;
+        dmNativeOSPollEvents();
+        ASSERT_EQ(i, g_DiscoveryCount);
+        dmNativeOSPollEvents();
+        ASSERT_EQ(i, g_DiscoveryCount);
+        dmNativeOSCloseWindow();
+        dmNativeWin.opened = GL_FALSE;
+    }
+}
+
+// A burst of controller notifications must leave the entire lifecycle queue available.
+TEST_F(AndroidJoystickDiscovery, FullCommandQueue)
+{
+    for (int i = 0; i < MAX_APP_COMMANDS; ++i)
+    {
+        Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
+        dmNativeAndroidHandleCommand(0, APP_CMD_LOW_MEMORY);
+    }
+
+    ASSERT_EQ(MAX_APP_COMMANDS + 1, g_NumAppCommands);
+    dmNativeOSPollEvents();
+    ASSERT_EQ(1, g_DiscoveryCount);
+    ASSERT_EQ(0, g_NumAppCommands);
+}
+
+// Verifies resume and device notifications coalesce, but a change during a scan triggers another scan.
+TEST_F(AndroidJoystickDiscovery, DeviceChanges)
+{
+    dmNativeAndroidHandleCommand(0, APP_CMD_PAUSE);
+    dmNativeAndroidHandleCommand(0, APP_CMD_RESUME);
+    Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
+    Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
+    ASSERT_EQ(0, g_DiscoveryCount);
+    g_RequestDuringDiscovery = true;
+    dmNativeOSPollEvents();
+    ASSERT_EQ(1, g_DiscoveryCount);
+    dmNativeOSPollEvents();
+    ASSERT_EQ(2, g_DiscoveryCount);
+    dmNativeOSPollEvents();
+    ASSERT_EQ(2, g_DiscoveryCount);
+}
+
+// Verifies a transient discovery failure retries without waiting for another device notification.
+TEST_F(AndroidJoystickDiscovery, RetryAfterFailure)
+{
+    g_DiscoveryFailed = true;
+    Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
+    dmNativeOSPollEvents();
+    ASSERT_EQ(1, g_DiscoveryCount);
+    g_DiscoveryFailed = false;
+    dmNativeOSPollEvents();
+    ASSERT_EQ(2, g_DiscoveryCount);
+    dmNativeOSPollEvents();
+    ASSERT_EQ(2, g_DiscoveryCount);
+}
+
+// Pause cancels queued discovery. Resume scans once even if several devices changed in the background.
+TEST_F(AndroidJoystickDiscovery, ScanOnceOnResume)
+{
+    Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
+    dmNativeAndroidHandleCommand(0, APP_CMD_PAUSE);
+    dmNativeOSPollEvents();
+    for (int i = 0; i < 2; ++i)
+    {
+        Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(0, 0);
+        ASSERT_EQ(0, g_NumAppCommands);
+        dmNativeOSPollEvents();
+    }
+
+    ASSERT_EQ(0, g_DiscoveryCount);
+
+    dmNativeAndroidHandleCommand(0, APP_CMD_RESUME);
+    dmNativeOSPollEvents();
+    ASSERT_EQ(1, g_DiscoveryCount);
+    dmNativeOSPollEvents();
+    ASSERT_EQ(1, g_DiscoveryCount);
+}
+
+// Window event polling must preserve a replacement and its unread disconnect across pause and resume.
+TEST_F(AndroidJoystickDiscovery, DisconnectPendingBeforePause)
+{
+    dmNativeTerminateJoysticks();
+    dmNativeJoy[0].DeviceId = 11;
+    dmNativeJoy[0].State = NATIVE_ANDROID_GAMEPAD_CONNECTED;
+    ASSERT_EQ(0, dmNativeAndroidDisconnectMissingJoysticks(0, 0));
+    ASSERT_EQ(0, dmNativeAndroidConnectJoystick(14, "Replacement", "", 1, 0, 0));
+
+    dmNativeAndroidHandleCommand(0, APP_CMD_PAUSE);
+    dmNativeOSPollEvents();
+    ASSERT_EQ(NATIVE_ANDROID_GAMEPAD_DISCONNECT_PENDING, dmNativeJoy[0].State);
+    dmNativeAndroidHandleCommand(0, APP_CMD_RESUME);
+    dmNativeOSPollEvents();
+    ASSERT_EQ(1, g_DiscoveryCount);
+    ASSERT_EQ(14, dmNativeJoy[0].DeviceId);
+    ASSERT_EQ(NATIVE_ANDROID_GAMEPAD_DISCONNECT_PENDING, dmNativeJoy[0].State);
+    dmNativeTerminateJoysticks();
+}
+
+// Reopening the window while paused must discard disconnects belonging to the previous window.
+TEST_F(AndroidJoystickDiscovery, ReopenWhilePaused)
+{
+    dmNativeJoy[0].State = NATIVE_ANDROID_GAMEPAD_DISCONNECT_PENDING;
+    dmNativeAndroidHandleCommand(0, APP_CMD_PAUSE);
+    dmNativeOSPollEvents();
+    dmNativeOSCloseWindow();
+    Nativewndconfig config = {};
+    config.clientAPI = NATIVE_NO_API;
+    ASSERT_TRUE(dmNativeOSOpenWindow(0, 0, &config, 0));
+    dmNativeAndroidHandleCommand(0, APP_CMD_RESUME);
+    dmNativeOSPollEvents();
+    ASSERT_EQ(NATIVE_ANDROID_GAMEPAD_DISCONNECTED, dmNativeJoy[0].State);
+    dmNativeOSCloseWindow();
+}
 
 struct TestInputEvent
 {

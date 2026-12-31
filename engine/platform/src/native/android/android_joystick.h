@@ -15,9 +15,9 @@
 #ifndef _ANDROID_JOYSTICK_H_
 #define _ANDROID_JOYSTICK_H_
 
-#define NATIVE_ANDROID_GAMEPAD_DISCONNECTED   0
-#define NATIVE_ANDROID_GAMEPAD_CONNECTED      1
-#define NATIVE_ANDROID_GAMEPAD_REFRESHING     2
+#define NATIVE_ANDROID_GAMEPAD_DISCONNECTED       0
+#define NATIVE_ANDROID_GAMEPAD_CONNECTED          1
+#define NATIVE_ANDROID_GAMEPAD_DISCONNECT_PENDING 2
 
 // SDL reserves the last four Android GUID bytes for button and axis capabilities.
 static inline void dmNativeAndroidCreateJoystickDeviceGuid(unsigned short vendor, unsigned short product, const char* descriptor,
@@ -36,7 +36,15 @@ static inline void dmNativeAndroidCreateJoystickDeviceGuid(unsigned short vendor
 
 // Return nonzero for a handled gamepad key to suppress Android navigation fallback events.
 int dmNativeAndroidUpdateJoystick(const AInputEvent* event);
-void dmNativeAndroidDiscoverJoysticks();
+// Return the number of controllers that kept their slots.
+int     dmNativeAndroidDisconnectMissingJoysticks(const int32_t* device_ids, int count);
+int32_t dmNativeAndroidConnectJoystick(int32_t deviceId, const char* deviceName, const char* deviceGuid,
+                                       unsigned int buttonMask, const float* axes, int axisCount);
+int dmNativeAndroidHandleJoystickDisconnect(int slot, int connected, int connect_pending);
+int dmNativeAndroidReadJoystickAxes(int joy, int legacy, float* pos, int numaxes);
+int dmNativeAndroidReadJoystickButtons(int joy, int legacy, unsigned char* buttons, int numbuttons);
+// Returns zero if discovery needs to be retried on the next event poll.
+int  dmNativeAndroidDiscoverJoysticks(void);
 void dmNativeAndroidSetJoystickLayoutLegacy(int joy, int legacy);
 void dmNativeAndroidInitializeJoystickAxes(int joy, const float* axes, int num_axes);
 

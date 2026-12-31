@@ -26,8 +26,7 @@ JNIEnv* JNIAttachCurrentThread()
     lJavaVMAttachArgs.name = "NativeThread";
     lJavaVMAttachArgs.group = NULL;
 
-    (*vm)->AttachCurrentThread(vm, &env, &lJavaVMAttachArgs);
-    return env;
+    return (*vm)->AttachCurrentThread(vm, &env, &lJavaVMAttachArgs) == JNI_OK ? env : NULL;
 }
 
 void JNIDetachCurrentThread()
@@ -36,7 +35,7 @@ void JNIDetachCurrentThread()
     (*vm)->DetachCurrentThread(vm);
 }
 
-void JNIAttachCurrentThreadIfNeeded(int* did_attach)
+JNIEnv* JNIAttachCurrentThreadIfNeeded(int* did_attach)
 {
     JavaVM* vm = g_AndroidApp->activity->vm;
     JNIEnv* env = 0;
@@ -46,16 +45,12 @@ void JNIAttachCurrentThreadIfNeeded(int* did_attach)
     jint res = (*vm)->GetEnv(vm, (void**)&env, JNI_VERSION_1_6);
     if (res == JNI_EDETACHED)
     {
-        JavaVMAttachArgs lJavaVMAttachArgs;
-        lJavaVMAttachArgs.version = JNI_VERSION_1_6;
-        lJavaVMAttachArgs.name = "NativeThread";
-        lJavaVMAttachArgs.group = NULL;
-
-        if ((*vm)->AttachCurrentThread(vm, &env, &lJavaVMAttachArgs) == JNI_OK)
-        {
-            *did_attach = 1;
-        }
+        env = JNIAttachCurrentThread();
+        *did_attach = env != NULL;
+        return env;
     }
+
+    return res == JNI_OK ? env : NULL;
 }
 
 void JNIDetachCurrentThreadIfNeeded(int did_attach)
