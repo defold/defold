@@ -15,11 +15,11 @@ uniform fragment_uniforms {
 out vec4 out_color;
 
 // Coverage of one-pixel-wide lines at every integer of the given coordinate
-// between coord_min and coord_max, after Ben Golus's "pristine grid". Line
-// width is measured from the full screen-space derivatives of each axis. Lines
-// thinner than a pixel keep a one-pixel draw width and fade by the ratio, and
-// lines closer than two pixels blend into their average coverage. Lines end at
-// the bounds, fading over one pixel.
+// between coord_min and coord_max, after Ben Golus's Pristine Grid:
+// https://gist.github.com/bgolus/d49651f52b1dcf82f70421ba922ed064
+// Screen-space derivatives set the line width on each axis. Lines closer than
+// two pixels blend into their average coverage. Lines also fade over one pixel
+// at their ends.
 float grid_coverage(vec2 coord, vec2 coord_min, vec2 coord_max) {
     vec4 coord_ddxy = vec4(dFdx(coord), dFdy(coord));
     vec2 coord_deriv = max(vec2(length(coord_ddxy.xz), length(coord_ddxy.yw)), vec2(0.000001));
@@ -31,7 +31,7 @@ float grid_coverage(vec2 coord, vec2 coord_min, vec2 coord_max) {
     vec2 nearest_line = clamp(floor(coord + 0.5), coord_min, coord_max);
     vec2 line_distance = 2.0 * abs(coord - nearest_line);
     vec2 grid_coord = mix(line_distance, 1.0 - line_distance, invert_line);
-    vec2 grid = smoothstep(draw_width + line_aa, draw_width - line_aa, grid_coord);
+    vec2 grid = 1.0 - smoothstep(draw_width - line_aa, draw_width + line_aa, grid_coord);
     grid *= clamp(target_width / draw_width, 0.0, 1.0);
     grid = mix(grid, target_width, clamp(coord_deriv * 2.0 - 1.0, 0.0, 1.0));
     grid = mix(grid, 1.0 - grid, invert_line);
