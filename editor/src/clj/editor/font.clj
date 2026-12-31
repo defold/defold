@@ -20,7 +20,6 @@
             [editor.attachment :as attachment]
             [editor.buffers :as buffers]
             [editor.build-target :as bt]
-            [editor.camera :as camera]
             [editor.code.data :as code.data]
             [editor.colors :as colors]
             [editor.core :as core]
@@ -54,7 +53,7 @@
             [schema.core :as schema]
             [util.coll :as coll]
             [util.defonce :as defonce])
-  (:import [com.dynamo.bob.font BMFont Fontc Fontc$EditorFontMap FontRenderer FontRenderer$Arc FontRenderer$GlyphBank FontRenderer$GlyphBankGlyph FontRenderer$Layout FontRenderer$MarkupAttribute FontRenderer$MarkupDocument FontRenderer$MarkupError FontRenderer$MarkupException FontRenderer$MarkupNode FontRenderer$MarkupParseResult FontRenderer$MarkupSpan FontRenderer$Params FontRenderer$Properties FontRenderer$Style FontRenderer$Texture FontRenderer$VertexBufferRequirements FontStyles]
+  (:import [com.dynamo.bob.font BMFont FontRenderer FontRenderer$Arc FontRenderer$GlyphBank FontRenderer$GlyphBankGlyph FontRenderer$Layout FontRenderer$MarkupAttribute FontRenderer$MarkupDocument FontRenderer$MarkupError FontRenderer$MarkupException FontRenderer$MarkupNode FontRenderer$MarkupParseResult FontRenderer$MarkupSpan FontRenderer$Params FontRenderer$Properties FontRenderer$Style FontRenderer$Texture FontRenderer$VertexBufferRequirements FontStyles Fontc Fontc$EditorFontMap]
            [com.dynamo.bob.util MurmurHash]
            [com.dynamo.font.proto GlyphBankProto$GlyphBank]
            [com.dynamo.render.proto Font$CompiledStyle Font$FontDesc Font$FontMap Font$FontRenderMode Font$FontTextureFormat Font$StyleDesc Font$VectorFontMode]
@@ -111,7 +110,6 @@
 (def ^:private cache-height-message (properties/label-message :font :cache-height))
 (def ^:private cache-width-message (properties/label-message :font :cache-width))
 (def ^:private font-message (properties/label-message :font :font))
-(def ^:private material-message (properties/label-message :material))
 (def ^:private outline-alpha-message (properties/label-message :font :outline-alpha))
 (def ^:private outline-width-message (properties/label-message :font :outline-width))
 (def ^:private shadow-alpha-message (properties/label-message :font :shadow-alpha))
@@ -1088,30 +1086,25 @@
 
 (declare preview-style)
 
-(g/defnk produce-scene [_node-id aabb gpu-texture vector-textures font-map material material-shader type preview-text preview-text-layout]
-  (or (when-let [errors (->> [(validation/prop-error :fatal _node-id :material validation/prop-nil? material material-message)
-                              (validation/prop-error :fatal _node-id :material validation/prop-resource-not-exists? material material-message)]
-                             (remove nil?)
-                             (not-empty))]
-        (g/error-aggregate errors))
-      (cond-> {:node-id _node-id
-               :aabb aabb}
+(g/defnk produce-scene [_node-id aabb gpu-texture vector-textures font-map material-shader type preview-text preview-text-layout]
+  (cond-> {:node-id _node-id
+           :aabb aabb}
 
-        (and (some? font-map) (not-empty preview-text))
-        (assoc :renderable {:render-fn render-font
-                            :preview-fn preview-style
-                            :tags #{:font}
-                            :batch-key gpu-texture
-                            :select-batch-key _node-id
-                            :user-data {:node-id _node-id
-                                        :type type
-                                        :texture gpu-texture
-                                        :vector-textures vector-textures
-                                        :font-map font-map
-                                        :shader material-shader
-                                        :text-layout preview-text-layout
-                                        :text preview-text}
-                            :passes [pass/transparent]}))))
+    (and (some? font-map) (coll/not-empty preview-text))
+    (assoc :renderable {:render-fn render-font
+                        :preview-fn preview-style
+                        :tags #{:font}
+                        :batch-key gpu-texture
+                        :select-batch-key _node-id
+                        :user-data {:node-id _node-id
+                                    :type type
+                                    :texture gpu-texture
+                                    :vector-textures vector-textures
+                                    :font-map font-map
+                                    :shader material-shader
+                                    :text-layout preview-text-layout
+                                    :text preview-text}
+                        :passes [pass/transparent]})))
 
 (defn- scalable-font-path? [font-path]
   (contains? #{"ttf" "otf"} (resource/filename->type-ext font-path)))
@@ -1349,8 +1342,7 @@
      :user-data user-data}))
 
 (defn- prop-material-error [node-id font vector-font-mode material material-samplers]
-  (or (validation/prop-error :fatal node-id :material validation/prop-nil? material material-message)
-      (validation/prop-error :fatal node-id :material validation/prop-resource-not-exists? material material-message)
+  (or (material/material-error node-id material)
       (let [vector (vector-font? font vector-font-mode)
             has-vector-sampler (coll/any? #(= "curve_texture" (:name %)) material-samplers)]
         (cond
@@ -1983,10 +1975,11 @@
                 [(texture/empty-texture [_node-id :curves] :rgba16f 1 1 params 1)
                  (texture/empty-texture [_node-id :bands] :r32ui 1 1 params 2)]))))
   (output material-shader ShaderLifecycle :cached
-          (g/fnk [font vector-font-mode material-shader]
-            (if-not (vector-font? font vector-font-mode)
-              material-shader
-              (with-vector-samplers material-shader))))
+          (g/fnk [_node-id font material vector-font-mode material-shader]
+            (or (material/material-error _node-id material)
+                (if-not (vector-font? font vector-font-mode)
+                  material-shader
+                  (with-vector-samplers material-shader)))))
   (output selection-shader g/Any :cached
           (g/fnk [_node-id font vector-font-mode vector-vertex-shader-source-info vector-shader-source-info]
             (when (vector-font? font vector-font-mode)
