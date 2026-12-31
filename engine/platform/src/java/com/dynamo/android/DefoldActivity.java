@@ -300,7 +300,6 @@ public class DefoldActivity extends NativeActivity implements InputManager.Input
 
         nativeOnCreate(this);
 
-        // The engine still polls events while the activity is paused.
         InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         inputManager.registerInputDeviceListener(this, null);
 
@@ -316,13 +315,6 @@ public class DefoldActivity extends NativeActivity implements InputManager.Input
             });
             decorView.requestApplyInsets();
         }
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        // Include devices that were already connected or changed while paused.
-        dmNativeRequestJoystickDiscovery();
     }
 
     @Override

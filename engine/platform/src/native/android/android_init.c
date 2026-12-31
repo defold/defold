@@ -86,6 +86,24 @@ int dmNativeAndroidIsAppResumed(void)
     return resumed;
 }
 
+// Keep one scan after lifecycle commands and before this batch's input events.
+static bool IsJoystickDiscoveryQueued(void)
+{
+    return g_NumAppCommands > 0 && g_AppCommands[g_NumAppCommands - 1] == APP_CMD_DISCOVER_JOYSTICKS;
+}
+
+void dmNativeAndroidRequestJoystickDiscovery(void)
+{
+    spinlock_lock(&g_EventLock);
+    // APP_CMD_RESUME will pick up all changes made while paused.
+    if (g_AppResumed && !IsJoystickDiscoveryQueued())
+    {
+        g_AppCommands[g_NumAppCommands++] = APP_CMD_DISCOVER_JOYSTICKS;
+    }
+
+    spinlock_unlock(&g_EventLock);
+}
+
 void JNIAndroidFreeCommandLine(int argc, char** argv)
 {
     int i;
@@ -469,20 +487,21 @@ void dmNativeAndroidHandleCommand(struct android_app* app, int32_t cmd)
 {
     spinlock_lock(&g_EventLock);
 
-    // The first entry may be reserved for joystick notifications.
-    int num_app_commands = g_NumAppCommands;
-    if (num_app_commands && g_AppCommands[0] == APP_CMD_DISCOVER_JOYSTICKS)
-    {
-        --num_app_commands;
-    }
-
+    bool discovery_queued = IsJoystickDiscoveryQueued();
+    int num_app_commands = g_NumAppCommands - discovery_queued;
     if (num_app_commands < MAX_APP_COMMANDS)
     {
         // this is handled on the current thread (looper_main)
         dmNativeAndroidDispatchCommand(app, cmd);
 
-        // This will let the engine thread know (engine_main)
-        g_AppCommands[g_NumAppCommands++] = cmd;
+        // Pause cancels queued discovery. Resume always requests a fresh scan.
+        g_AppCommands[num_app_commands++] = cmd;
+        if (g_AppResumed && (discovery_queued || cmd == APP_CMD_RESUME))
+        {
+            g_AppCommands[num_app_commands++] = APP_CMD_DISCOVER_JOYSTICKS;
+        }
+
+        g_NumAppCommands = num_app_commands;
     }
     else
     {

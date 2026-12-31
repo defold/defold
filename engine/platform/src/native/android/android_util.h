@@ -82,6 +82,7 @@ GlfwAndroidEglResult limit_egl_failure_retries(Nativewin_android* win, GlfwAndro
 void reset_egl_failure_retries(Nativewin_android* win);
 
 int dmNativeAndroidIsAppResumed(void);
+void dmNativeAndroidRequestJoystickDiscovery(void);
 
 ANativeWindow* dmNativeAndroidAcquireWindow(void);
 ANativeWindow* dmNativeAcquireAndroidWindow(void);

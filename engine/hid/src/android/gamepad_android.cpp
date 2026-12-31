@@ -154,7 +154,7 @@ namespace dmHID
             gamepad->m_AxisCount = 0;
             gamepad->m_HatCount = 0;
             gamepad->m_ButtonCount = 0;
-            // While paused, HID can run many times before input reads the disconnect.
+            // A throttled frame can update HID before input reads the previous disconnect.
             if (result != dmPlatform::ANDROID_JOYSTICK_DISCONNECT_PENDING || packet.m_GamepadDisconnected)
             {
                 return;

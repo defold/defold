@@ -379,7 +379,7 @@ TEST_F(AndroidGamepadTest, ReplaceGamepadInOneScan)
     ReplaceGamepad(12, "Replacement");
     dmNativeJoy[0].Button[0] = 1;
 
-    // Polling again while paused must not overwrite the unread disconnect.
+    // A second HID update must preserve the unread disconnect.
     dmHID::Update(m_Context);
     dmHID::Update(m_Context);
     ASSERT_FALSE(dmHID::GetGamepadButton(&m_Gamepad->m_Packet, 0));
@@ -423,8 +423,8 @@ TEST_F(AndroidGamepadTest, ReplaceBeforeFirstPacketRead)
     ASSERT_STREQ("Replacement", name);
 }
 
-// Only the latest replacement should connect if devices change again while input is paused.
-TEST_F(AndroidGamepadTest, ReplacementChangesWhilePaused)
+// Only the latest replacement should connect if devices change again before input reads the disconnect.
+TEST_F(AndroidGamepadTest, ReplacementChangesBeforePacketRead)
 {
     dmHID::GamepadPacket packet;
     ASSERT_TRUE(dmHID::GetGamepadPacket(m_Gamepad, &packet));

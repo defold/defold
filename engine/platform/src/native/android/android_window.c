@@ -65,23 +65,9 @@ int g_autoCloseKeyboard = 0;
 // TODO: Hack. PRESS AND RELEASE is sent the same frame. Similar hack on iOS for handling of special keys
 int g_SpecialKeyActive = -1;
 
-// Coalesce notifications until the engine thread drains this batch.
-static void RequestJoystickDiscovery(void)
-{
-    spinlock_lock(&g_EventLock);
-    if (g_NumAppCommands == 0 || g_AppCommands[0] != APP_CMD_DISCOVER_JOYSTICKS)
-    {
-        memmove(g_AppCommands + 1, g_AppCommands, g_NumAppCommands * sizeof(int));
-        ++g_NumAppCommands;
-        g_AppCommands[0] = APP_CMD_DISCOVER_JOYSTICKS;
-    }
-
-    spinlock_unlock(&g_EventLock);
-}
-
 JNIEXPORT void JNICALL Java_com_dynamo_android_DefoldActivity_dmNativeRequestJoystickDiscovery(JNIEnv* env, jclass cls)
 {
-    RequestJoystickDiscovery();
+    dmNativeAndroidRequestJoystickDiscovery();
 }
 
 JNIEXPORT void JNICALL Java_com_dynamo_android_DefoldActivity_FakeBackspace(JNIEnv* env, jobject obj)
@@ -154,7 +140,7 @@ int dmNativeOSOpenWindow( int width__, int height__,
 
     dmNativeTerminateJoysticks();
     // A window can reopen without the Activity resuming.
-    RequestJoystickDiscovery();
+    dmNativeAndroidRequestJoystickDiscovery();
 
     return GL_TRUE;
 }
@@ -328,11 +314,11 @@ void dmNativeAndroidFlushEvents()
         {
         case APP_CMD_DISCOVER_JOYSTICKS:
         {
-            // The looper also drains commands before the engine has opened
-            // a window. Opening it will request a fresh scan.
-            if (dmNativeWin.opened && !dmNativeAndroidDiscoverJoysticks())
+            // Discovery can be queued before startup or just before a pause.
+            // Opening the window and resuming both request a fresh scan.
+            if (dmNativeInitialized && dmNativeWin.opened && dmNativeAndroidIsAppResumed() && !dmNativeAndroidDiscoverJoysticks())
             {
-                RequestJoystickDiscovery();
+                dmNativeAndroidRequestJoystickDiscovery();
             }
 
             break;
