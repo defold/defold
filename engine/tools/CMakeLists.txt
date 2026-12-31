@@ -40,6 +40,7 @@ if(TOOLS_IS_DESKTOP)
     defold_create_exported_symbols_file("${TOOLS_GDC_EXPORT_FILE}" "${TOOLS_GDC_EXPORTS}")
     defold_add_executable(gdc
       "${TOOLS_SRC_DIR}/gdc/main.cpp"
+      "${TOOLS_SRC_DIR}/gdc/mapping.cpp"
       "${TOOLS_GDC_EXPORT_FILE}")
     target_include_directories(gdc PRIVATE "${DEFOLD_GRAPHICS_BINARY_DIR}")
     if(TARGET graphics_proto_header)
@@ -150,6 +151,19 @@ if(TOOLS_IS_DESKTOP)
   endif()
 
   if(BUILD_TESTS)
+    defold_add_executable(test_gdc
+      "${TOOLS_SRC_DIR}/gdc/test/test_gdc.cpp"
+      "${TOOLS_SRC_DIR}/gdc/mapping.cpp")
+    if(TARGET_PLATFORM STREQUAL "x86_64-win32")
+      target_include_directories(test_gdc PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../platform/src/test")
+      defold_target_link_libraries(test_gdc "${TARGET_PLATFORM}" input testmain profile_null)
+      defold_target_link_platform(test_gdc "${TARGET_PLATFORM}")
+      defold_target_link_socket(test_gdc "${TARGET_PLATFORM}")
+    else()
+      defold_target_link_libraries(test_gdc "${TARGET_PLATFORM}" input testmain profile_null platform_null)
+    endif()
+    defold_register_test_target(test_gdc ON "${TOOLS_ROOT}")
+
     add_subdirectory(src/launcher/test)
   endif()
 endif()

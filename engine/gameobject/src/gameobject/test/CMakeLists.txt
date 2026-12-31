@@ -250,10 +250,6 @@ function(gameobject_add_test dir)
   if(TARGET gameobject_proto_headers)
     add_dependencies(${_target} gameobject_proto_headers)
   endif()
-  set(_hid_library hid)
-  if(dir STREQUAL "input")
-    set(_hid_library hid_null)
-  endif()
   set(_profile_library profile_null)
   if(dir STREQUAL "component")
     # Inject external messages at the transform scope in message-ordering tests.
@@ -273,8 +269,9 @@ function(gameobject_add_test dir)
     extension
     ${_profile_library}
     rig
-    ${_hid_library}
-    gameobject)
+    # MSVC must see gameobject's HID references before choosing the headless driver.
+    gameobject
+    hid_null)
   defold_target_link_socket(${_target} "${TARGET_PLATFORM}" PRIVATE)
   defold_target_link_app(${_target} "${TARGET_PLATFORM}" SCOPE PRIVATE)
   defold_target_link_libraries_web(${_target} "${TARGET_PLATFORM}"

@@ -18,7 +18,9 @@
 
 #include <dlib/array.h>
 #include <dlib/log.h>
+#include "../joystick_filter.h"
 #include "../window.hpp"
+#include "../window_desktop.h"
 #include "../platform_app.h"
 
 #if defined(ANDROID)
@@ -32,6 +34,19 @@
 #define APP_TITLE "PlatformTest"
 #define WIDTH 8u
 #define HEIGHT 4u
+
+// Match both USB IDs so unrelated devices and peripherals with working sticks remain usable.
+TEST(dmPlatform, JoystickDeviceFilter)
+{
+    EXPECT_TRUE(dmPlatform::ShouldIgnoreJoystick(0x045e, 0x009d)); // Microsoft Wireless Desktop
+    EXPECT_TRUE(dmPlatform::ShouldIgnoreJoystick(0x056a, 0x0010)); // Wacom Graphire
+    EXPECT_TRUE(dmPlatform::ShouldIgnoreJoystick(0x1b1c, 0x1b3c)); // Corsair Harpoon RGB
+    EXPECT_TRUE(dmPlatform::ShouldIgnoreJoystick(0x3434, 0xd030)); // Keychron Link
+
+    EXPECT_FALSE(dmPlatform::ShouldIgnoreJoystick(0x045e, 0x028e)); // Xbox 360
+    EXPECT_FALSE(dmPlatform::ShouldIgnoreJoystick(0x045e, 0xd030)); // Same product ID, different vendor
+    EXPECT_FALSE(dmPlatform::ShouldIgnoreJoystick(0x0b05, 0x18e3)); // ROG Chakram
+}
 
 TEST(dmPlatform, WindowCreateParamsInitialize)
 {
@@ -178,6 +193,20 @@ TEST_F(dmPlatformTest, NativeWindowUnavailable)
     ASSERT_EQ(dmPlatform::NATIVE_WINDOW_TYPE_NONE, identity.m_Type);
     ASSERT_EQ(0U, identity.m_Id);
 }
+
+#if defined(DM_PLATFORM_MACOS) || defined(DM_PLATFORM_WINDOWS) || defined(DM_PLATFORM_LINUX)
+// A headless window accepts desktop operations without accessing the system clipboard or changing its state.
+TEST_F(dmPlatformTest, DesktopOperationsOnNullWindow)
+{
+    const char text[] = { 't', 'e', 'x', 't' };
+    dmPlatform::SetClipboardText(m_Window, text, sizeof(text));
+    dmPlatform::SetCursorShape(m_Window, dmPlatform::CURSOR_SHAPE_HAND);
+    EXPECT_TRUE(dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_OPENED));
+    WindowClose(m_Window);
+    dmPlatform::SetClipboardText(m_Window, text, sizeof(text));
+    EXPECT_FALSE(dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_OPENED));
+}
+#endif
 
 // Reporting dimensions does not imply resize support; closed windows never support resizing.
 TEST_F(dmPlatformTest, WindowResizeSupport)

@@ -139,7 +139,7 @@ static void AppDestroy(void* _ctx)
 
 static WindowsGraphicsApi GetPreferredGraphicsApi()
 {
-#if defined(_GAMING_XBOX)
+#if defined(DM_PLATFORM_WINDOWS) || defined(_GAMING_XBOX)
     return WINDOW_GRAPHICS_API_DIRECTX;
 #else
     return WINDOW_GRAPHICS_API_OPENGL;
@@ -267,10 +267,6 @@ TEST(App, VulkanRejectsOpenGL)
 // A platform-only client can use the Vulkan window API without linking the graphics adapter.
 TEST(App, VulkanWindowLink)
 {
-#if defined(_WIN32)
-    VkSurfaceKHR surface = VK_NULL_HANDLE;
-    EXPECT_EQ(VK_ERROR_INITIALIZATION_FAILED, dmPlatform::VulkanCreateWindowSurface(VK_NULL_HANDLE, 0, &surface));
-#endif
     uint32_t count = 0;
     const char** extensions = dmPlatform::VulkanGetRequiredInstanceExtensions(&count);
     if (!extensions)

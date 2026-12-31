@@ -19,9 +19,11 @@
 #include <platform/window.hpp>
 #include "graphics.h"
 #include "graphics_test_sanitizers.h"
+#if defined(DM_PLATFORM_WINDOWS)
+#include <platform/platform_window_win32.h>
+#endif
 #if defined(DM_TEST_WINDOW_DX12)
 #include "dx12/graphics_dx12_private.h"
-#include <platform/platform_window_win32.h>
 extern "C" void GraphicsAdapterDX12();
 #else
 #include "vulkan/graphics_vulkan_defines.h"
@@ -51,7 +53,7 @@ struct WindowResizeTest : public jc_test_base_class
         test->m_CallbackHeight = height;
     }
 
-    void SetUp()
+    void OpenWindowAndContext(bool minimized)
     {
         m_CallbackCount = 0;
         m_CallbackWidth = m_CallbackHeight = 0;
@@ -72,6 +74,12 @@ struct WindowResizeTest : public jc_test_base_class
         params.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
 #endif
         ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, params));
+        if (minimized)
+        {
+            dmPlatform::IconifyWindow(m_Window);
+            ASSERT_EQ(0u, dmPlatform::GetWindowWidth(m_Window));
+            ASSERT_EQ(0u, dmPlatform::GetWindowHeight(m_Window));
+        }
         JobSystemCreateParams jobs = {};
         jobs.m_ThreadCount = 1;
         m_Jobs = JobSystemCreate(&jobs);
@@ -81,8 +89,16 @@ struct WindowResizeTest : public jc_test_base_class
         context_params.m_Height = 240;
         context_params.m_JobContext = m_Jobs;
         context_params.m_VerifyGraphicsCalls = 1;
+#if !defined(DM_TEST_WINDOW_DX12)
+        context_params.m_GraphicsApiVersionMajorHint = 1;
+#endif
         m_Context = NewContext(context_params);
         ASSERT_NE((HContext)0, m_Context);
+    }
+
+    void SetUp()
+    {
+        OpenWindowAndContext(false);
     }
 
     void TearDown()
@@ -133,6 +149,26 @@ struct WindowResizeTest : public jc_test_base_class
     }
 };
 
+#if defined(DM_PLATFORM_WINDOWS) && !defined(DM_TEST_WINDOW_DX12)
+// An accepted WM_CLOSE after a frame must retire presentation while the HWND can still complete it.
+TEST_F(WindowResizeTest, AcceptedCloseAfterPresent)
+{
+    HWND hwnd = dmPlatform::GetWindowsHWND(m_Window);
+    DrawFrame();
+    ASSERT_TRUE(PostMessageW(hwnd, WM_CLOSE, 0, 0));
+    dmPlatform::PollEvents(m_Window);
+    ASSERT_FALSE(IsWindow(hwnd));
+
+    dmGraphics::CloseWindow(m_Context);
+    VulkanContext* context = (VulkanContext*)m_Context;
+    EXPECT_TRUE(context->m_LogicalDevice.m_Device == VK_NULL_HANDLE);
+    EXPECT_EQ((SwapChain*)0, context->m_SwapChain);
+    EXPECT_TRUE(context->m_WindowSurface == VK_NULL_HANDLE);
+    EXPECT_TRUE(context->m_Instance == VK_NULL_HANDLE);
+}
+#endif
+
+
 // Guards editor resize requests: the native window and swap chain must resize,
 // while the logical game dimensions stay unchanged, including on the next frame.
 TEST_F(WindowResizeTest, ResizeWindowPreservesLogicalSize)
@@ -155,6 +191,44 @@ TEST_F(WindowResizeTest, ResizeWindowPreservesLogicalSize)
         DrawFrame();
         CheckSize(sizes[i][0], sizes[i][1]);
     }
+}
+
+// Both adapters must read the new corner of a larger backbuffer, beyond the original drawable.
+TEST_F(WindowResizeTest, ReadPixelsAfterResize)
+{
+    const uint32_t original_width = GetWindowWidth(m_Context);
+    const uint32_t original_height = GetWindowHeight(m_Context);
+    // At high DPI the initial client can already exceed a fixed resize request.
+    uint32_t client_width, client_height;
+    ASSERT_TRUE(dmPlatform::GetWindowClientSize(m_Window, &client_width, &client_height));
+    const uint32_t requested_width = client_width + 32;
+    const uint32_t requested_height = client_height + 32;
+    ResizeWindow(m_Context, requested_width, requested_height);
+#if defined(DM_PLATFORM_LINUX)
+    WaitForResize(requested_width, requested_height);
+#endif
+    DrawFrame();
+
+    // ResizeWindow takes client units. ReadPixels takes drawable pixels.
+    const uint32_t width = dmPlatform::GetWindowWidth(m_Window);
+    const uint32_t height = dmPlatform::GetWindowHeight(m_Window);
+    ASSERT_GT(width, original_width);
+    ASSERT_GT(height, original_height);
+    CheckSize(width, height);
+    if (!IsContextFeatureSupported(m_Context, CONTEXT_FEATURE_BACKBUFFER_READBACK))
+    {
+        SKIP();
+    }
+
+    uint8_t pixel[4] = {};
+    BeginFrame(m_Context);
+    SetRenderTarget(m_Context, 0, RenderTargetBindingParams());
+    Clear(m_Context, BUFFER_TYPE_COLOR0_BIT, 255, 0, 0, 255, 1.0f, 0);
+    ReadPixels(m_Context, width - 1, height - 1, 1, 1, pixel, sizeof(pixel));
+    Flip(m_Context);
+
+    const uint8_t red_bgra[] = { 0, 0, 255, 255 };
+    ASSERT_ARRAY_EQ_LEN(red_bgra, pixel, sizeof(pixel));
 }
 
 // Keeps the separate SetWindowSize contract intact when sharing resize code.
@@ -1450,8 +1524,11 @@ TEST_F(VulkanWindowResizeTest, StableClampedWindowSkipsSurfaceQuery)
     VulkanContext* context = (VulkanContext*) m_Context;
     g_OverrideMaximumExtent = true;
     g_MaximumExtent = context->m_SwapChain->m_ImageExtent;
-    dmPlatform::SetWindowSize(m_Window, 480, 320);
-    WaitForResize(480, 320);
+    // High DPI can make the initial drawable larger than the requested window size.
+    // Exceed the simulated limit on both axes so the clamped extent stays unchanged.
+    const VkExtent2D oversized = { g_MaximumExtent.width + 32, g_MaximumExtent.height + 32 };
+    dmPlatform::SetWindowSize(m_Window, oversized.width, oversized.height);
+    WaitForResize(oversized.width, oversized.height);
 
     for (uint32_t i = 0; i < 4; ++i)
     {
@@ -1468,12 +1545,13 @@ TEST_F(VulkanWindowResizeTest, StableClampedWindowSkipsSurfaceQuery)
 
     // A new native size must trigger a check and be remembered after a successful rebuild.
     g_OverrideMaximumExtent = false;
-    dmPlatform::SetWindowSize(m_Window, 512, 384);
-    WaitForResize(512, 384);
+    const VkExtent2D resized = { oversized.width + 32, oversized.height + 32 };
+    dmPlatform::SetWindowSize(m_Window, resized.width, resized.height);
+    WaitForResize(resized.width, resized.height);
     ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(context));
     EXPECT_EQ(3u, g_SurfaceQueries);
     EXPECT_EQ(1u, g_SwapchainCreations);
-    CheckSize(512, 384);
+    CheckSize(resized.width, resized.height);
     ASSERT_EQ(VK_SUCCESS, EnsureSwapChainReady(context));
     EXPECT_EQ(3u, g_SurfaceQueries);
 }
@@ -1563,6 +1641,20 @@ TEST_F(VulkanWindowResizeTest, SuboptimalPresentKeepsMatchingSwapchain)
 #endif
 
 #if defined(DM_TEST_WINDOW_DX12)
+// A rejected swap chain must leave graphics free to try another adapter even with verification enabled.
+TEST(DX12Window, SwapChainFailureWithVerification)
+{
+    ContextParams params = {};
+    params.m_Window = dmPlatform::NewWindow();
+    ASSERT_NE((HWindow)0, params.m_Window);
+    params.m_VerifyGraphicsCalls = 1;
+
+    // The window has no HWND yet, so the platform rejects the swap chain.
+    EXPECT_EQ((HContext)0, NewContext(params));
+    EXPECT_EQ((HContext)0, GetInstalledContext());
+    dmPlatform::DeleteWindow(params.m_Window);
+}
+
 // Alt+Enter must leave the swap chain windowed so the game can handle fullscreen itself.
 TEST_F(WindowResizeTest, AltEnterKeepsSwapChainWindowed)
 {
@@ -1578,6 +1670,33 @@ TEST_F(WindowResizeTest, AltEnterKeepsSwapChainWindowed)
     ASSERT_EQ(S_OK, context->m_SwapChain->GetFullscreenState(&fullscreen, 0));
     ASSERT_FALSE(fullscreen);
     DrawFrame();
+}
+
+struct MinimizedDX12Test : public WindowResizeTest
+{
+    void SetUp()
+    {
+        OpenWindowAndContext(true);
+    }
+
+};
+
+// A game started minimized must render a frame and resize its attachments when the window is restored.
+TEST_F(MinimizedDX12Test, DrawBeforeAndAfterRestore)
+{
+    DX12Context* context = (DX12Context*)m_Context;
+    EXPECT_GT(context->m_BackBufferWidth, 0u);
+    EXPECT_GT(context->m_BackBufferHeight, 0u);
+    DrawFrame();
+
+    ::ShowWindow(dmPlatform::GetWindowsHWND(m_Window), SW_RESTORE);
+    dmPlatform::PollEvents(m_Window);
+    DrawFrame();
+    uint32_t width = dmPlatform::GetWindowWidth(m_Window);
+    uint32_t height = dmPlatform::GetWindowHeight(m_Window);
+    ASSERT_GT(width, 0u);
+    ASSERT_GT(height, 0u);
+    CheckSize(width, height);
 }
 
 // Verifies native DX12 contexts expose storage buffers and can allocate the

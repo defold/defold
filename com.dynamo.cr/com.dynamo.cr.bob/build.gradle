@@ -468,6 +468,7 @@ tasks.register('createLuaJitShareZip', Zip) {
     outputs.file(bobArtifacts.luaJitShareZip)
 }
 
+def controllerReference = file("${bobDir}/../../engine/engine/content/builtins/input/gamecontrollerdb.txt")
 def bobLightResourceRoot = file("${bobDir}/src")
 def bobLightResourceFiles = fileTree(bobLightResourceRoot) {
     exclude '**/*.java'
@@ -641,7 +642,10 @@ def writeBobArchive = { File outputFile, Collection<File> dependencyJars, Map<St
         dependencyJars.each { dependencyJar ->
             addZipEntries(dependencyJar, true)
         }
-        if (!light) {
+        if (light) {
+            // The engine stages builtins on disk. Keep Bob Light's reference outside the project mount.
+            addFile('com/dynamo/bob/pipeline/gamecontrollerdb.txt', controllerReference)
+        } else {
             addZipEntries(bobArtifacts.builtinsZip, false)
         }
 
@@ -744,7 +748,9 @@ def writeBobArchive = { File outputFile, Collection<File> dependencyJars, Map<St
         inputs.property('artifactPaths', { artifactFiles(light).keySet().sort() })
         inputs.files(dependencyJars)
         inputs.property('dependencyExcludes', dependencyExcludes)
-        if (!light) {
+        if (light) {
+            inputs.file(controllerReference)
+        } else {
             inputs.file(bobArtifacts.builtinsZip)
             inputs.property('requiredArtifactPaths', bobArtifacts.entries.findAll { path, artifact ->
                 artifact.required
@@ -765,6 +771,9 @@ def writeBobArchive = { File outputFile, Collection<File> dependencyJars, Map<St
                     throw new GradleException("Unsupported host platform: ${hostPlatform}")
                 }
                 new ZipFile(outputFile).withCloseable { zipFile ->
+                    if (zipFile.getEntry('builtins/input/gamecontrollerdb.txt') != null) {
+                        throw new GradleException("bob-light.jar would mount a second copy of the engine controller database")
+                    }
                     if (zipFile.getEntry(hostFontcPath) == null) {
                         throw new GradleException("bob-light.jar is missing the host font compiler library: ${hostFontcPath}")
                     }

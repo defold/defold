@@ -14,6 +14,15 @@
 
 package com.dynamo.bob.pipeline;
 
+import com.dynamo.bob.Builder;
+import com.dynamo.bob.Progress;
+import com.dynamo.bob.Project;
+import com.dynamo.bob.State;
+import com.dynamo.bob.Task;
+import com.dynamo.bob.TaskBuilder;
+import com.dynamo.bob.TaskResult;
+import com.dynamo.bob.fs.IResource;
+import com.dynamo.bob.test.util.MockFileSystem;
 import com.dynamo.input.proto.Input.GamepadMapRuntime;
 import com.dynamo.input.proto.Input.GamepadMapsRuntime;
 import org.junit.Test;
@@ -21,7 +30,11 @@ import org.junit.Test;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -49,6 +62,60 @@ public class GamepadBuilderTest {
             }
         }
         return null;
+    }
+
+    // Rebuilds old Windows mappings with the new packet layout while retaining other platforms' cached output.
+    @Test
+    public void testIncrementalWindowsGamepadLayoutUpgrade() throws Exception {
+        byte[] source = ("030000005e0400008e02000000000000,Project Override,back:b6,start:b5,leftstick:b4,"
+                + "rightstick:b7,leftshoulder:b8,rightshoulder:b9,leftx:a0,lefty:a1,righttrigger:a5,"
+                + "platform:Windows,\n").getBytes(StandardCharsets.UTF_8);
+        for (String platform : List.of("x86_64-win32", "x86_64-linux")) {
+            MockFileSystem fs = new MockFileSystem();
+            try (var project = new Project(fs) {
+                State loadedState;
+
+                @Override
+                public State getState() {
+                    return loadedState;
+                }
+            }) {
+                project.setOption("platform", platform);
+                IResource database = fs.addFile("custom.txt", source);
+                Task task = project.createGamepadTask(database, null);
+                Builder.addParamsDigest(GamepadBuilder.class, project.getOptions(), task.getBuilder().getParams());
+
+                // Version 20 could select SDL button order when both right stick axes were skipped.
+                MessageDigest digest = MessageDigest.getInstance("SHA-1");
+                byte[] params = digest.digest(("platform" + platform).getBytes(StandardCharsets.UTF_8));
+                digest.update(database.sha1());
+                IResource output = task.output(0);
+                output.setContent(GamepadMapsRuntime.getDefaultInstance().toByteArray());
+                State previous = new State();
+                digest.update(params);
+                if (project.getPlatform().isWindows()) {
+                    digest.update((byte) 20);
+                    digest.update(GamepadConverter.windowsDatabaseDigest());
+                }
+                previous.putSignature(output.getAbsPath(), digest.digest());
+                IResource stateFile = fs.get(project.getBuildDirectory() + "/_BobBuildState_");
+                previous.save(stateFile);
+                project.loadedState = State.load(stateFile);
+
+                var results = new TaskBuilder(List.of(task), project).build(Progress.discarding(), new AtomicBoolean());
+                assertEquals(project.getPlatform().isWindows() ? TaskResult.Result.SUCCESS : TaskResult.Result.SKIPPED,
+                        results.get(0).getResult());
+                byte[] clean = GamepadBuilder.compile(null, null, "custom.txt", source, platform);
+                assertArrayEquals(clean, output.getContent());
+
+                // Persist the upgraded signature. The next build must reuse exactly the clean asset.
+                project.loadedState.save(stateFile);
+                project.loadedState = State.load(stateFile);
+                var cached = new TaskBuilder(List.of(task), project).build(Progress.discarding(), new AtomicBoolean());
+                assertEquals(TaskResult.Result.SKIPPED, cached.get(0).getResult());
+                assertArrayEquals(clean, output.getContent());
+            }
+        }
     }
 
     @Test

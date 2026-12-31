@@ -46,8 +46,5 @@ void FontViewerInstallInput(HWindow                              window,
                                  FontViewerKeyboardMarkedTextCallback marked_text_callback,
                                  void*                                user_data);
 void FontViewerPollInput(HWindow window, uint32_t layout_width, uint32_t layout_height, FontViewerInput* input);
-void FontViewerSetClipboard(HWindow window, const char* text, uint32_t text_length);
-void FontViewerSetLinkCursor(HWindow window, bool link_cursor);
-void FontViewerDestroyLinkCursor(HWindow window);
 
 #endif // DM_FONT_VIEWER_INPUT_H

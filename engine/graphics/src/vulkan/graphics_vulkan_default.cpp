@@ -95,7 +95,6 @@ namespace dmGraphics
         context->m_CurrentRenderTarget = context->m_MainRenderTarget;
 
         NativeSyncWindowSize(context);
-
         return true;
     }
 
@@ -107,6 +106,12 @@ namespace dmGraphics
         // The native window can close before the graphics context releases its Vulkan resources.
         if (context->m_Instance != VK_NULL_HANDLE)
         {
+            if (context->m_WindowCloseCallbackInstalled)
+            {
+                dmPlatform::SetWindowWillCloseCallback(context->m_BaseContext.m_Window, {});
+                context->m_WindowCloseCallbackInstalled = 0;
+            }
+
             if (context->m_LogicalDevice.m_Device != VK_NULL_HANDLE)
             {
                 SynchronizeDevice(&context->m_LogicalDevice);

@@ -3112,6 +3112,10 @@ static void* EngineCreate(int argc, char** argv)
         if (HasArgument("ssbo") || HasArgument("ssbo-updates") || HasArgument("ssbo-hazards"))
             window_params.m_GraphicsApiVersionHint = 43;
     }
+    else if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_DIRECTX)
+    {
+        window_params.m_GraphicsApi = WINDOW_GRAPHICS_API_DIRECTX;
+    }
     else if (dmGraphics::GetInstalledAdapterFamily() == dmGraphics::ADAPTER_FAMILY_OPENGLES)
     {
         window_params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGLES;
@@ -3401,7 +3405,9 @@ static void EngineGetResult(void* _engine, int* run_action, int* exit_code, int*
 
 static dmGraphics::AdapterFamily GetDefaultAdapterFamily()
 {
-#if defined(DM_TEST_APP_GRAPHICS_DEFAULT_VULKAN)
+#if defined(DM_TEST_APP_GRAPHICS_DEFAULT_DX12)
+    return dmGraphics::ADAPTER_FAMILY_DIRECTX;
+#elif defined(DM_TEST_APP_GRAPHICS_DEFAULT_VULKAN)
     return dmGraphics::ADAPTER_FAMILY_VULKAN;
 #elif defined(DM_TEST_APP_GRAPHICS_DEFAULT_METAL)
     return dmGraphics::ADAPTER_FAMILY_METAL;
@@ -3410,20 +3416,6 @@ static dmGraphics::AdapterFamily GetDefaultAdapterFamily()
 #else
     return dmGraphics::ADAPTER_FAMILY_OPENGL;
 #endif
-}
-
-static const char* GetAdapterName(dmGraphics::AdapterFamily family)
-{
-    switch (family)
-    {
-        case dmGraphics::ADAPTER_FAMILY_OPENGL:   return "opengl";
-        case dmGraphics::ADAPTER_FAMILY_OPENGLES: return "opengles";
-        case dmGraphics::ADAPTER_FAMILY_VULKAN:   return "vulkan";
-        case dmGraphics::ADAPTER_FAMILY_METAL:    return "metal";
-        case dmGraphics::ADAPTER_FAMILY_WEBGPU:   return "webgpu";
-        default: break;
-    }
-    return "unknown";
 }
 
 static bool InstallAdapter(int argc, char **argv)
@@ -3439,6 +3431,10 @@ static bool InstallAdapter(int argc, char **argv)
         else if (strcmp(argv[i], "opengles") == 0)
         {
             family = dmGraphics::ADAPTER_FAMILY_OPENGLES;
+        }
+        else if (strcmp(argv[i], "dx12") == 0)
+        {
+            family = dmGraphics::ADAPTER_FAMILY_DIRECTX;
         }
         else if (strcmp(argv[i], "vulkan") == 0)
         {
@@ -3456,13 +3452,14 @@ static bool InstallAdapter(int argc, char **argv)
 
     if (dmGraphics::InstallAdapter(family) != dmGraphics::RESULT_OK)
     {
-        dmLogError("Unable to install %s graphics adapter.", GetAdapterName(family));
+        dmLogError("Unable to install %s graphics adapter.", dmGraphics::GetAdapterFamilyLiteral(family));
         return false;
     }
     if (dmGraphics::GetInstalledAdapterFamily() != family)
     {
         dmLogError("Requested %s graphics adapter, but installed %s; refusing to test a fallback adapter.",
-            GetAdapterName(family), GetAdapterName(dmGraphics::GetInstalledAdapterFamily()));
+                   dmGraphics::GetAdapterFamilyLiteral(family),
+                   dmGraphics::GetAdapterFamilyLiteral(dmGraphics::GetInstalledAdapterFamily()));
         return false;
     }
     return true;

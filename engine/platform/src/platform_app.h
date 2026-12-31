@@ -37,6 +37,11 @@ namespace dmPlatform
         APP_RUN_REBOOT = 1,
     };
 
+#if defined(_WIN32)
+    // Call from wmain to use UTF-8 arguments and CRT file paths without changing the numeric locale.
+    int RunWindowsMain(int argc, const wchar_t* const* argv, int (*main_fn)(int, char**));
+#endif
+
     // iOS owns the application run loop and invokes these engine callbacks.
     void AppBootstrap(int argc, char** argv, void* init_context, FAppInit init, FAppExit exit,
                       FEngineCreate create, FEngineDestroy destroy, FEngineUpdate update, FEngineGetResult get_result);

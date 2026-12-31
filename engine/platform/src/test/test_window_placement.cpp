@@ -13,55 +13,8 @@
 // specific language governing permissions and limitations under the License.
 
 #define JC_TEST_IMPLEMENTATION
-#include <jc_test/jc_test.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <dlib/dstrings.h>
-#include <dlib/path.h>
-#include <dlib/sys.h>
-#include <dlib/thread.h>
-#include <dlib/time.h>
-#include "../window_placement.h"
-#include "test_window_placement_native.h"
-#include "../window_state.h"
+#include "test_window_placement_fixture.h"
 
-#if defined(__MACH__)
-#include <CoreGraphics/CoreGraphics.h>
-#include <dlfcn.h>
-#include <unistd.h>
-#endif
-
-
-static void SetStateEnvironment(const char* value)
-{
-    if (value)
-    {
-        setenv("DM_WINDOW_STATE", value, 1);
-    }
-    else
-    {
-        unsetenv("DM_WINDOW_STATE");
-    }
-}
-
-struct ContextHandoff
-{
-    HWindow m_Window;
-    void*   m_Acquired;
-};
-
-static void AcquireOnWorker(void* data)
-{
-    ContextHandoff* handoff = (ContextHandoff*)data;
-    handoff->m_Acquired = dmPlatform::AcquireAuxContext(handoff->m_Window);
-    if (handoff->m_Acquired)
-    {
-        dmPlatform::UnacquireAuxContext(handoff->m_Window, handoff->m_Acquired);
-    }
-}
-
-#if defined(_WIN32) || defined(__MACH__)
 struct FocusRecorder
 {
     dmArray<int>* m_Events;
@@ -107,7 +60,7 @@ struct WindowFocus : public jc_test_base_class
     {
         WindowCreateParams params;
         WindowCreateParamsInitialize(&params);
-        params.m_GraphicsApi = WINDOW_GRAPHICS_API_WEBGPU;
+        params.m_GraphicsApi = dmWindowTest::GraphicsApi();
         params.m_Hidden = true;
         params.m_FocusCallback = callback;
         params.m_FocusCallbackUserData = data;
@@ -175,230 +128,7 @@ TEST_F(WindowFocus, ReopenDuringStartupCallback)
     EXPECT_ARRAY_EQ_LEN(expected, m_Events.Begin(), m_Events.Size());
 }
 
-// An extension must still be able to use its own context after the last Defold ES window closes.
-TEST(WindowOpenGL, ExternalANGLEContextSurvivesClose)
-{
-    WindowCreateParams params;
-    WindowCreateParamsInitialize(&params);
-    params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGLES;
-    params.m_Hidden = true;
-    HWindow window = WindowNew();
-    if (WindowOpen(window, &params) != WINDOW_RESULT_OK)
-    {
-        WindowDelete(window);
-        SKIP();
-    }
-
-    void* library = dlopen("libEGL.dylib", RTLD_LAZY | RTLD_LOCAL);
-#define TEST_EGL_SYMBOL(name) dlsym(library, name)
-#define TEST_EGL_CALL
-    ASSERT_TRUE(library);
-    void* (TEST_EGL_CALL *get_display)(void*) = (decltype(get_display))TEST_EGL_SYMBOL("eglGetDisplay");
-    unsigned (TEST_EGL_CALL *initialize)(void*, int*, int*) = (decltype(initialize))TEST_EGL_SYMBOL("eglInitialize");
-    unsigned (TEST_EGL_CALL *choose_config)(void*, const int*, void**, int, int*) = (decltype(choose_config))TEST_EGL_SYMBOL("eglChooseConfig");
-    void* (TEST_EGL_CALL *create_context)(void*, void*, void*, const int*) = (decltype(create_context))TEST_EGL_SYMBOL("eglCreateContext");
-    unsigned (TEST_EGL_CALL *destroy_context)(void*, void*) = (decltype(destroy_context))TEST_EGL_SYMBOL("eglDestroyContext");
-    unsigned (TEST_EGL_CALL *terminate)(void*) = (decltype(terminate))TEST_EGL_SYMBOL("eglTerminate");
-#undef TEST_EGL_SYMBOL
-#undef TEST_EGL_CALL
-    ASSERT_TRUE(get_display && initialize && choose_config && create_context && destroy_context && terminate);
-    enum
-    {
-        EGL_NONE = 0x3038, EGL_RENDERABLE_TYPE = 0x3040, EGL_OPENGL_ES2_BIT = 4, EGL_CONTEXT_CLIENT_VERSION = 0x3098
-    };
-    void* display = get_display(0);
-    ASSERT_TRUE(initialize(display, 0, 0));
-    const int format[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE };
-    void* config = 0;
-    int count = 0;
-    ASSERT_TRUE(choose_config(display, format, &config, 1, &count));
-    ASSERT_EQ(1, count);
-    const int version[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
-    void* external = create_context(display, config, 0, version);
-    ASSERT_TRUE(external);
-
-    WindowClose(window);
-    EXPECT_TRUE(destroy_context(display, external));
-    EXPECT_TRUE(terminate(display));
-    // The extension can also shut down the display between two Defold windows.
-    EXPECT_EQ(WINDOW_RESULT_OK, WindowOpen(window, &params));
-    WindowDelete(window);
-    dlclose(library);
-}
-#endif
-
-static void CheckContextHandoff(HWindow first, HWindow second, WindowCreateParams params, WindowsGraphicsApi first_api, WindowsGraphicsApi second_api)
-{
-    params.m_GraphicsApi = first_api;
-    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(first, params));
-    void* first_aux = dmPlatform::AcquireAuxContext(first);
-    ASSERT_TRUE(first_aux);
-    params.m_GraphicsApi = second_api;
-    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(second, params));
-
-    ContextHandoff handoff = { first, 0 };
-    dmThread::Join(dmThread::New(AcquireOnWorker, 0x80000, &handoff, "gl-handoff"));
-    ASSERT_EQ(first_aux, handoff.m_Acquired);
-
-    ASSERT_EQ(first_aux, dmPlatform::AcquireAuxContext(first));
-    void* second_aux = dmPlatform::AcquireAuxContext(second);
-    ASSERT_TRUE(second_aux);
-    handoff.m_Acquired = 0;
-    dmThread::Join(dmThread::New(AcquireOnWorker, 0x80000, &handoff, "gl-handoff"));
-    EXPECT_EQ(first_aux, handoff.m_Acquired);
-    dmPlatform::UnacquireAuxContext(second, second_aux);
-}
-
-// Switching graphics APIs on one thread must make its previous auxiliary context available to a worker.
-TEST(WindowOpenGL, MixedContextHandoff)
-{
-    const WindowsGraphicsApi apis[] = { WINDOW_GRAPHICS_API_OPENGL, WINDOW_GRAPHICS_API_OPENGLES };
-    WindowCreateParams params;
-    WindowCreateParamsInitialize(&params);
-    params.m_GraphicsApiVersionHint = 33;
-    params.m_OpenGLUseCoreProfileHint = true;
-    params.m_Hidden = true;
-    HWindow first = dmPlatform::NewWindow();
-    ASSERT_TRUE(first);
-    for (unsigned i = 0; i < 2; ++i)
-    {
-        // ANGLE and shared contexts are optional. Check availability before exercising the mixed pair.
-        params.m_GraphicsApi = apis[i];
-        if (dmPlatform::OpenWindow(first, params) != WINDOW_RESULT_OK || !dmPlatform::GetWindowStateParam(first, WINDOW_STATE_AUX_CONTEXT))
-        {
-            dmPlatform::DeleteWindow(first);
-            SKIP();
-        }
-
-        dmPlatform::CloseWindow(first);
-    }
-
-    HWindow second = dmPlatform::NewWindow();
-    ASSERT_TRUE(second);
-    for (unsigned i = 0; i < 2; ++i)
-    {
-        CheckContextHandoff(first, second, params, apis[i], apis[1 - i]);
-        dmPlatform::CloseWindow(second);
-        dmPlatform::CloseWindow(first);
-    }
-
-    dmPlatform::DeleteWindow(second);
-    dmPlatform::DeleteWindow(first);
-}
-
-class WindowPlacementTest : public jc_test_base_class
-{
-protected:
-    HWindow m_Window;
-    char* m_PreviousEnvironment;
-    char m_Path[DMPATH_MAX_PATH];
-    WindowCreateParams m_Params;
-    struct ResizeEvents
-    {
-        uint32_t m_Count, m_Width, m_Height;
-    } m_ResizeEvents;
-
-    static void OnResize(void* data, uint32_t width, uint32_t height)
-    {
-        ResizeEvents* events = (ResizeEvents*)data;
-        ++events->m_Count;
-        events->m_Width = width;
-        events->m_Height = height;
-    }
-
-    void SetUp()
-    {
-        const char* value = dmSys::GetEnv("DM_WINDOW_STATE");
-        m_PreviousEnvironment = value ? strdup(value) : 0;
-        SetStateEnvironment("test-window-placement/player-0");
-        dmSys::Mkdir("test-window-placement", 0755);
-        remove("test-window-placement/reset-size");
-        m_Window = dmPlatform::NewWindow();
-        ASSERT_NE((HWindow)0, m_Window);
-        const char* expected_backend = dmSys::GetEnv("DM_TEST_WINDOW_BACKEND");
-        if (expected_backend)
-        {
-            ASSERT_STREQ(expected_backend, dmWindowTest::Backend());
-        }
-
-        dmSnPrintf(m_Path, sizeof(m_Path), "test-window-placement/player-0-%s.ini", dmWindowTest::Backend());
-        remove(m_Path);
-        WindowCreateParamsInitialize(&m_Params);
-        m_Params.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN; // This window needs no graphics context.
-        m_Params.m_StorePlacement = true;
-        m_Params.m_Title = "Defold window placement test";
-        m_Params.m_Width = 400;
-        m_Params.m_Height = 300;
-        m_Params.m_FocusOnShow = false;
-        m_Params.m_Hidden = true;
-    }
-
-    void OpenAndShow()
-    {
-        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
-        dmPlatform::ShowWindow(m_Window);
-        dmPlatform::PollEvents(m_Window);
-    }
-
-    void SetPosition(int x, int y)
-    {
-        if (!strcmp(dmWindowTest::Backend(), "wayland"))
-        {
-            return;
-        }
-
-        dmPlatform::SetWindowPosition(m_Window, x, y);
-        uint64_t deadline = dmTime::GetMonotonicTime() + 5000000;
-        int actual_x, actual_y;
-        for (;;)
-        {
-            dmPlatform::PollEvents(m_Window);
-            dmWindowTest::Position(m_Window, &actual_x, &actual_y);
-            if ((actual_x == x && actual_y == y) || dmTime::GetMonotonicTime() >= deadline)
-            {
-                break;
-            }
-        }
-
-        ASSERT_EQ(x, actual_x);
-        ASSERT_EQ(y, actual_y);
-    }
-
-    void DestroyWindow()
-    {
-        if (m_Window)
-        {
-            if (dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_OPENED))
-            {
-                dmPlatform::CloseWindow(m_Window);
-            }
-
-            dmPlatform::DeleteWindow(m_Window);
-            m_Window = 0;
-        }
-    }
-
-    void Recreate()
-    {
-        DestroyWindow();
-        m_Window = dmPlatform::NewWindow();
-        ASSERT_NE((HWindow)0, m_Window);
-        OpenAndShow();
-    }
-
-    void TearDown()
-    {
-        DestroyWindow();
-        remove(m_Path);
-        remove("test-window-placement/reset-size");
-        dmSys::Rmdir("test-window-placement");
-        SetStateEnvironment(m_PreviousEnvironment);
-        free(m_PreviousEnvironment);
-    }
-};
-
-#if defined(DM_PLATFORM_MACOS)
-// Both Cocoa show policies must save the resized client frame without an extra WindowShow call.
+// An initially visible window must save the resized client frame with either focus policy.
 TEST_F(WindowPlacementTest, InitialShowSavesPlacement)
 {
     m_Params.m_Hidden = false;
@@ -416,7 +146,6 @@ TEST_F(WindowPlacementTest, InitialShowSavesPlacement)
         EXPECT_EQ(height, saved.m_Rect.m_Height);
     }
 }
-#endif
 
 // Desktop windows must reject the null graphics API and remain usable for a later Vulkan open.
 TEST_F(WindowPlacementTest, RejectsNullGraphicsApi)
@@ -460,38 +189,9 @@ TEST_F(WindowPlacementTest, NativeWindowIdentity)
     ASSERT_EQ(dmPlatform::NATIVE_WINDOW_TYPE_NONE, identity.m_Type);
     ASSERT_EQ(0U, identity.m_Id);
     OpenAndShow();
-    dmPlatform::NativeWindowType expected_type = dmPlatform::NATIVE_WINDOW_TYPE_NONE;
-    const char* backend = dmWindowTest::Backend();
-    if (!strcmp(backend, "cocoa"))
-    {
-        expected_type = dmPlatform::NATIVE_WINDOW_TYPE_COCOA;
-    }
-    else if (!strcmp(backend, "win32"))
-    {
-        expected_type = dmPlatform::NATIVE_WINDOW_TYPE_WIN32;
-    }
-    else if (!strcmp(backend, "x11"))
-    {
-        expected_type = dmPlatform::NATIVE_WINDOW_TYPE_X11;
-    }
-
     identity = dmPlatform::GetNativeWindowId(m_Window);
-    ASSERT_EQ(expected_type, identity.m_Type);
-    ASSERT_EQ(expected_type != dmPlatform::NATIVE_WINDOW_TYPE_NONE, identity.m_Id != 0);
-#if   defined(__MACH__)
-    // Resolve the ID through WindowServer to catch accidentally exposing an NSWindow pointer.
-    ASSERT_LE(identity.m_Id, (uint64_t)UINT32_MAX);
-    CFArrayRef windows = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, (CGWindowID)identity.m_Id);
-    ASSERT_NE((CFArrayRef)0, windows);
-    ASSERT_EQ((CFIndex)1, CFArrayGetCount(windows));
-    CFDictionaryRef info = (CFDictionaryRef)CFArrayGetValueAtIndex(windows, 0);
-    CFNumberRef owner = (CFNumberRef)CFDictionaryGetValue(info, kCGWindowOwnerPID);
-    ASSERT_NE((CFNumberRef)0, owner);
-    int pid = 0;
-    ASSERT_TRUE(CFNumberGetValue(owner, kCFNumberIntType, &pid));
-    CFRelease(windows);
-    ASSERT_EQ(getpid(), pid);
-#endif
+    ASSERT_NE(0U, identity.m_Id);
+    dmWindowTest::CheckNativeWindowId(m_Window, identity);
     dmPlatform::SetWindowSize(m_Window, 501, 351);
     dmPlatform::PollEvents(m_Window);
     dmPlatform::NativeWindowId resized = dmPlatform::GetNativeWindowId(m_Window);
@@ -502,7 +202,6 @@ TEST_F(WindowPlacementTest, NativeWindowIdentity)
     ASSERT_EQ(dmPlatform::NATIVE_WINDOW_TYPE_NONE, identity.m_Type);
     ASSERT_EQ(0U, identity.m_Id);
 }
-
 
 // Client metrics must use native setter units, independently of high-DPI drawable dimensions.
 TEST_F(WindowPlacementTest, ClientAndDrawableMetrics)
@@ -795,6 +494,10 @@ TEST_F(WindowPlacementTest, ResetDoesNotOverrideExplicitSize)
 // Verifies hidden renderer initialization cannot acknowledge a reset before the player is shown.
 TEST_F(WindowPlacementTest, ResetDuringStartup)
 {
+#if defined(_WIN32)
+    // The player bootstraps hidden and requests focus on its first explicit show.
+    m_Params.m_FocusOnShow = true;
+#endif
     OpenAndShow();
     dmPlatform::SetWindowSize(m_Window, 501, 351);
     DestroyWindow();
@@ -860,82 +563,6 @@ TEST_F(WindowPlacementTest, HiddenWindowPreservesState)
     ASSERT_EQ(501, saved.m_Rect.m_Width);
     ASSERT_EQ(351, saved.m_Rect.m_Height);
 }
-
-#if defined(__MACH__)
-static void ReopenHiddenOnFocus(void* data, uint32_t focused)
-{
-    if (focused)
-    {
-        HWindow window = (HWindow)data;
-        dmPlatform::CloseWindow(window);
-        WindowCreateParams replacement;
-        WindowCreateParamsInitialize(&replacement);
-        replacement.m_GraphicsApi = WINDOW_GRAPHICS_API_VULKAN;
-        replacement.m_Hidden = true;
-        replacement.m_StorePlacement = true;
-        ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, replacement));
-    }
-}
-
-// A Cocoa focus callback can reopen the handle during ShowWindow. The hidden replacement must not save its placement.
-TEST_F(WindowPlacementTest, CocoaShowPreservesHiddenReplacement)
-{
-    // Activate the app first so showing the next window delivers focus synchronously.
-    m_Params.m_StorePlacement = false;
-    m_Params.m_FocusOnShow = true;
-    m_Params.m_Hidden = false;
-    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
-    uint64_t deadline = dmTime::GetMonotonicTime() + 3000000;
-    while (!dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_ACTIVE) && dmTime::GetMonotonicTime() < deadline)
-    {
-        dmPlatform::PollEvents(m_Window);
-    }
-
-    ASSERT_TRUE(dmPlatform::GetWindowStateParam(m_Window, WINDOW_STATE_ACTIVE));
-    dmPlatform::CloseWindow(m_Window);
-
-    m_Params.m_StorePlacement = true;
-    m_Params.m_Hidden = true;
-    m_Params.m_FocusCallback = ReopenHiddenOnFocus;
-    m_Params.m_FocusCallbackUserData = m_Window;
-    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(m_Window, m_Params));
-    dmPlatform::PollEvents(m_Window);
-    uint64_t original = dmPlatform::GetNativeWindowId(m_Window).m_Id;
-    dmPlatform::ShowWindow(m_Window);
-    ASSERT_NE(original, dmPlatform::GetNativeWindowId(m_Window).m_Id);
-    DestroyWindow();
-    EXPECT_FALSE(dmSys::Exists(m_Path));
-}
-
-// A fullscreen launch must fill the display holding the saved player frame and restore that frame on Control-Command-F.
-TEST_F(WindowPlacementTest, CocoaFullscreenOnRestoredDisplay)
-{
-    if (dmWindowTest::MonitorCount() < 2)
-    {
-        SKIP();
-    }
-
-    m_Params.m_FocusOnShow = true;
-    OpenAndShow();
-    int x, y, width, height;
-    dmWindowTest::WorkArea(1, &x, &y, &width, &height);
-    dmPlatform::SetWindowSize(m_Window, 321, 215);
-    SetPosition(x + (width - 321) / 2, y + (height - 215) / 2);
-    DestroyWindow();
-
-    dmWindowState::State saved;
-    ASSERT_EQ(dmWindowState::LOAD_OK, dmWindowState::Load(m_Path, &saved));
-    m_Params.m_Fullscreen = true;
-    Recreate();
-    dmWindowTest::ExitFullscreenOnDisplay(m_Window, 1);
-    dmWindowTest::Position(m_Window, &x, &y);
-    dmWindowTest::ClientSize(m_Window, &width, &height);
-    EXPECT_EQ(saved.m_Rect.m_X, x);
-    EXPECT_EQ(saved.m_Rect.m_Y, y);
-    EXPECT_EQ(saved.m_Rect.m_Width, width);
-    EXPECT_EQ(saved.m_Rect.m_Height, height);
-}
-#endif
 
 // Verifies a fullscreen reboot never overwrites the last normal rectangle.
 TEST_F(WindowPlacementTest, FullscreenPreservesNormalGeometry)

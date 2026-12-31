@@ -16,6 +16,7 @@
 #define HID_PRIVATE_H
 
 #include "hid.h"
+#include "hid_gamepad_mapping.h"
 
 #include <dlib/array.h>
 #include <dlib/hash.h>
@@ -40,15 +41,20 @@ namespace dmHID
         uint8_t                         : 3;
     };
 
+    typedef bool (*ResolveGamepadMappingFn)(const GamepadGuid& guid, GamepadMappingLayout layout, const char* mapping, bool fallback, GamepadMapping* result);
+    typedef bool (*GetGamepadFallbackGuidFn)(const GamepadGuid& guid, GamepadGuid* fallback);
+
     struct Gamepad
     {
-        GamepadPacket  m_Packet;
-        HGamepadDriver m_Driver;
-        uint8_t        m_AxisCount:7;
-        uint8_t        m_LayoutLegacy:1;     // If true, use the legacy layout scheme
-        uint8_t        m_ButtonCount;
-        uint8_t        m_HatCount    : 7;
-        uint8_t        m_Connected   : 1;
+        ResolveGamepadMappingFn  m_ResolveMapping;
+        GetGamepadFallbackGuidFn m_GetFallbackGuid;
+        GamepadPacket            m_Packet;
+        HGamepadDriver           m_Driver;
+        uint8_t                  m_AxisCount : 7;
+        uint8_t                  m_LayoutLegacy : 1; // If true, use the legacy layout scheme
+        uint8_t                  m_ButtonCount;
+        uint8_t                  m_HatCount : 7;
+        uint8_t                  m_Connected : 1;
     };
 
     struct Keyboard
@@ -90,8 +96,12 @@ namespace dmHID
         TextPacket         m_TextPacket;
         MarkedTextPacket   m_MarkedTextPacket;
         AccelerationPacket m_AccelerationPacket;
-        FHIDGamepadFunc    m_GamepadConnectivityCallback;
-        void*              m_GamepadConnectivityUserdata;
+
+        FHIDGamepadFunc        m_GamepadConnectivityCallback;
+        void*                  m_GamepadConnectivityUserdata;
+        FGamepadMappingChanged m_GamepadMappingChanged;
+        void*                  m_GamepadMappingUserdata;
+
         void*              m_NativeContext;
         void*              m_NativeContextUserData;
         dmhash_t           m_StateHash;

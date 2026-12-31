@@ -57,17 +57,17 @@ namespace dmInput
 
     struct GamepadBinding
     {
-        dmHID::HGamepad m_Gamepad;
-        dmHID::GamepadPacket m_PreviousPacket;
-        dmHID::GamepadPacket m_Packet;
+        dmHID::HGamepad         m_Gamepad;
+        dmHID::GamepadMapping   m_Mapping;
+        dmHID::GamepadPacket    m_Packet;
         dmArray<GamepadTrigger> m_Triggers;
-        dmHashTable64< Action > m_Actions;
+        dmHashTable64<Action>   m_Actions;
         dmhash_t                m_DeviceNameHash;
-        uint32_t m_DeviceId;
-        uint8_t m_Index;
-        uint8_t m_Connected : 1;
-        uint8_t m_Unknown : 1;
-        uint8_t m_NoMapWarning : 1;
+        uint32_t                m_DeviceId;
+        uint8_t                 m_Index;
+        uint8_t                 m_Connected : 1;
+        uint8_t                 m_MappingPrepared : 1;
+        uint8_t                 m_NoMapWarning : 1;
     };
 
     struct TouchTrigger
@@ -112,7 +112,7 @@ namespace dmInput
         AccelerationBinding*        m_AccelerationBinding;
         TextBinding*                m_TextBinding;
         dmHashTable64<Action>       m_Actions;
-        dmArray<uint32_t>           m_DisconnectedGamepadIndices;
+        dmArray<InputAction>        m_PendingGamepadActions;
         dmInputDDF::GamepadTrigger* m_DDFGamepadTriggersData;
         uint32_t                    m_DDFGamepadTriggersCount;
     };
@@ -125,7 +125,9 @@ namespace dmInput
         uint16_t m_Negate : 1;
         uint16_t m_Scale : 1;
         uint16_t m_Clamp : 1;
-        uint16_t : 11;
+        uint16_t m_PhysicalButton : 8;
+        uint16_t m_HasPhysicalButton : 1;
+        uint16_t : 2;
     };
 
     struct GamepadConfig
@@ -137,6 +139,8 @@ namespace dmInput
         float m_DeadZone; // Deprecated
         uint32_t m_DeviceId; // hash of device id
         uint8_t m_Legacy : 1;
+        uint8_t m_Layout : 4;
+        uint8_t m_HasDirectInputButtons : 1;
     };
 }
 

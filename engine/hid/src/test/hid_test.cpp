@@ -70,6 +70,11 @@ namespace dmHID
         gamepad->m_Connected = connected;
     }
 
+    void TestSetGamepadInputLost(HGamepad gamepad, bool lost)
+    {
+        gamepad->m_Packet.m_InputLost = lost;
+    }
+
     void TestSetAccelerometerConnected(HContext context, bool connected)
     {
         context->m_AccelerometerConnected = connected;
