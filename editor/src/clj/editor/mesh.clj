@@ -56,7 +56,6 @@
 (set! *warn-on-reflection* true)
 
 (def ^:private mesh-icon "icons/32/Icons_22-Model.png")
-(def ^:private material-message (properties/label-message :material))
 (def ^:private normal-stream-message (properties/label-message :mesh :normal-stream))
 (def ^:private position-stream-message (properties/label-message :mesh :position-stream))
 (def ^:private vertices-message (properties/label-message :mesh :vertices))
@@ -115,7 +114,7 @@
     (= stream-name "normal")))
 
 (g/defnk produce-build-targets [_node-id resource save-value dep-build-targets material vertices vertex-space position-stream normal-stream stream-ids]
-  (or (some->> [(prop-resource-error :fatal _node-id :material material material-message)
+  (or (some->> [(material/material-error _node-id material)
                 (prop-resource-error :fatal _node-id :vertices vertices vertices-message)
                 (validate-stream-id _node-id :position-stream position-stream-message position-stream stream-ids vertices vertex-space)
                 (validate-stream-id _node-id :normal-stream normal-stream-message normal-stream stream-ids vertices vertex-space)]
@@ -327,37 +326,38 @@
              0
              streams))
 
-(g/defnk produce-scene [_node-id aabb streams primitive-type position-stream normal-stream shader gpu-textures vertex-space]
+(g/defnk produce-scene [_node-id aabb material streams primitive-type position-stream normal-stream shader gpu-textures vertex-space]
   (if (nil? streams)
     {:aabb aabb
      :renderable {:passes [pass/selection]}}
 
-    (let [vertex-count (max-stream-length streams)
-          attribute-infos (mapv #(stream->attribute-info % position-stream normal-stream) streams)
-          array-streams (mapv (partial buffer/stream->array-stream vertex-count) streams)
-          element-types (mapv graphics.types/attribute-info-element-type attribute-infos)
-          put-vertices-fn (make-put-vertices-fn element-types)]
-      {:node-id _node-id
-       :aabb aabb
-       :renderable {:render-fn render-scene
-                    :tags #{:model}
-                    :batch-key (when (= :vertex-space-world vertex-space)
-                                 [attribute-infos shader gpu-textures])
-                    :user-data {:array-streams array-streams
-                                :vertex-attributes attribute-infos
-                                :vertex-count vertex-count
-                                :put-vertices-fn put-vertices-fn
-                                :position-stream-name position-stream
-                                :normal-stream-name normal-stream
-                                :shader shader
-                                :textures gpu-textures
-                                :scratch-arrays (gen-scratch-arrays array-streams)
-                                :vertex-space vertex-space
-                                :primitive-type primitive-type}
-                    :passes [pass/opaque pass/opaque-selection]}
-       :children [{:node-id _node-id
-                   :aabb aabb
-                   :renderable (render-util/make-aabb-outline-renderable #{:model})}]})))
+    (or (material/material-error _node-id material)
+        (let [vertex-count (max-stream-length streams)
+              attribute-infos (mapv #(stream->attribute-info % position-stream normal-stream) streams)
+              array-streams (mapv (partial buffer/stream->array-stream vertex-count) streams)
+              element-types (mapv graphics.types/attribute-info-element-type attribute-infos)
+              put-vertices-fn (make-put-vertices-fn element-types)]
+          {:node-id _node-id
+           :aabb aabb
+           :renderable {:render-fn render-scene
+                        :tags #{:model}
+                        :batch-key (when (= :vertex-space-world vertex-space)
+                                     [attribute-infos shader gpu-textures])
+                        :user-data {:array-streams array-streams
+                                    :vertex-attributes attribute-infos
+                                    :vertex-count vertex-count
+                                    :put-vertices-fn put-vertices-fn
+                                    :position-stream-name position-stream
+                                    :normal-stream-name normal-stream
+                                    :shader shader
+                                    :textures gpu-textures
+                                    :scratch-arrays (gen-scratch-arrays array-streams)
+                                    :vertex-space vertex-space
+                                    :primitive-type primitive-type}
+                        :passes [pass/opaque pass/opaque-selection]}
+           :children [{:node-id _node-id
+                       :aabb aabb
+                       :renderable (render-util/make-aabb-outline-renderable #{:model})}]}))))
 
 (g/defnk produce-aabb [streams position-stream]
   (if-some [{:keys [count data]} (coll/first-where #(position-stream-name? (:name %) position-stream) streams)]
@@ -403,7 +403,7 @@
                                             [:shader :shader]
                                             [:vertex-space :vertex-space])))
             (dynamic error (g/fnk [_node-id material]
-                             (prop-resource-error :fatal _node-id :material material material-message)))
+                             (material/material-error _node-id material)))
             (dynamic edit-type (g/constantly {:type resource/Resource
                                               :ext "material"})))
 

@@ -84,7 +84,6 @@
 
 (def tile-map-icon "icons/32/Icons_48-Tilemap.png")
 (def tile-map-layer-icon "icons/32/Icons_42-Layers.png")
-(def ^:private material-message (properties/label-message :material))
 (def ^:private tile-source-message (properties/label-message :tile-map :tile-source))
 (def ^:private z-message (properties/label-message :tile-map.layer :z))
 
@@ -621,7 +620,8 @@
   [_node-id resource tile-source material save-value dep-build-targets tile-count max-tile-index]
   (g/precluding-errors
     [(prop-resource-error :fatal _node-id :tile-source tile-source tile-source-message)
-     (prop-tile-source-range-error _node-id tile-source tile-count max-tile-index)]
+     (prop-tile-source-range-error _node-id tile-source tile-count max-tile-index)
+     (material/material-error _node-id material)]
     (let [dep-build-targets (flatten dep-build-targets)
           deps-by-resource (into {} (map (juxt (comp :resource :resource) :resource) dep-build-targets))
           dep-resources (map (fn [[label resource]]
@@ -679,7 +679,7 @@
                                             [:shader :material-shader]
                                             [:samplers :material-samplers])))
             (dynamic error (g/fnk [_node-id material]
-                             (prop-resource-error :fatal _node-id :material material material-message)))
+                             (material/material-error _node-id material)))
             (dynamic edit-type (g/constantly {:type resource/Resource :ext "material"})))
 
   (property blend-mode g/Any (default (protobuf/default Tile$TileGrid :blend-mode))
@@ -712,7 +712,10 @@
                              (or (some-> material-samplers first material/sampler->tex-params)
                                  default-tex-params)))
   (output gpu-texture g/Any (g/fnk [gpu-texture tex-params] (texture/set-params gpu-texture tex-params)))
-  (output material-shader ShaderLifecycle (gu/passthrough material-shader))
+  (output material-shader ShaderLifecycle
+          (g/fnk [_node-id material material-shader]
+            (or (material/material-error _node-id material)
+                material-shader)))
   (output scene g/Any :cached produce-scene)
   (output node-outline outline/OutlineData :cached produce-node-outline)
   (output save-value g/Any :cached produce-save-value)

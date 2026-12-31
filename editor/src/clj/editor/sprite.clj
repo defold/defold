@@ -348,13 +348,8 @@
       updatable
       (assoc-in [:children 0 :updatable] updatable))))
 
-(def ^:private material-message (properties/label-message :material))
 (def ^:private default-animation-message (properties/label-message :sprite :default-animation))
 (def ^:private image-message (properties/label-message :image))
-
-(defn- validate-material [_node-id material]
-  (or (validation/prop-error :fatal _node-id :material validation/prop-nil? material material-message)
-      (validation/prop-error :fatal _node-id :material validation/prop-resource-not-exists? material material-message)))
 
 (g/defnk produce-build-targets [_node-id resource textures texture-binding-infos default-animation material material-attribute-infos material-max-page-count exclude-gles-sm100 material-samplers material-shader blend-mode size-mode manual-size slice9 offset playback-rate vertex-attribute-bytes vertex-attribute-overrides]
   (g/precluding-errors
@@ -364,7 +359,7 @@
           unassigned-default-animation-error (validation/prop-error :fatal _node-id :default-animation validation/prop-empty? default-animation default-animation-message)]
       (concat
         ;; Validate material assignment.
-        [(validate-material _node-id material)]
+        [(material/material-error _node-id material)]
 
         ;; Validate sampler assignments. All samplers declared by the material
         ;; must be assigned a compatible texture, and the default animation must
@@ -631,7 +626,7 @@
                                             [:attribute-infos :material-attribute-infos])))
             (dynamic edit-type (g/constantly {:type resource/Resource :ext #{"material"}}))
             (dynamic error (g/fnk [_node-id material]
-                             (validate-material _node-id material))))
+                             (material/material-error _node-id material))))
 
   (property blend-mode g/Any (default (protobuf/default Sprite$SpriteDesc :blend-mode))
             (dynamic tooltip (validation/blend-mode-tip blend-mode Sprite$SpriteDesc$BlendMode))
@@ -736,6 +731,10 @@
                         (geom/make-aabb (Point3d. min-x min-y (- half-depth))
                                         (Point3d. (+ min-x width) (+ min-y height) half-depth)))))
   (output save-value g/Any produce-save-value)
+  (output material-shader ShaderLifecycle
+          (g/fnk [_node-id material material-shader]
+            (or (material/material-error _node-id material)
+                material-shader)))
   (output scene g/Any :cached produce-scene)
   (output build-targets g/Any :cached produce-build-targets)
   (output _properties g/Properties :cached produce-properties)

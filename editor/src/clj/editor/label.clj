@@ -48,7 +48,6 @@
 
 (def label-icon "icons/32/Icons_39-GUI-Text-node.png")
 (def ^:private font-message (properties/label-message :label :font))
-(def ^:private material-message (properties/label-message :material))
 
 ; Render assets
 
@@ -241,10 +240,9 @@
       (font-size-error _node-id font-style-info font-size)
       (font/style-error _node-id font-style-info style)
       (when (g/error-fatal? markup-error) markup-error)
-      (when-let [errors (->> [[font :font font-message]
-                              [material :material material-message]]
-                             (keep (fn [[v prop-kw name]]
-                                     (validation/prop-error :fatal _node-id prop-kw validation/prop-nil? v name)))
+      (when-let [errors (->> [(validation/prop-error :fatal _node-id :font validation/prop-nil? font font-message)
+                              (material/material-error _node-id material)]
+                             (filterv some?)
                              not-empty)]
         (g/error-aggregate errors))
       (let [dep-build-targets (into [] coll/flatten-xf dep-build-targets)
@@ -362,8 +360,7 @@
                                             [:samplers :material-samplers]
                                             [:build-targets :dep-build-targets])))
             (dynamic error (g/fnk [_node-id material]
-                             (or (validation/prop-error :info _node-id :material validation/prop-nil? material material-message)
-                                 (validation/prop-error :fatal _node-id :material validation/prop-resource-not-exists? material material-message))))
+                             (material/material-error _node-id material)))
             (dynamic edit-type (g/constantly
                                  {:type resource/Resource
                                   :ext ["material"]})))
@@ -417,6 +414,10 @@
                                                       [(+ (double min-x) (double width))
                                                        (+ (double min-y) (double height))
                                                        0.0])))))
+  (output material-shader ShaderLifecycle
+          (g/fnk [_node-id material material-shader]
+            (or (material/material-error _node-id material)
+                material-shader)))
   (output scene g/Any :cached produce-scene)
   (output build-targets g/Any :cached produce-build-targets)
   (output tex-params g/Any :cached (g/fnk [material-samplers]
