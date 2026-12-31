@@ -84,7 +84,7 @@ namespace dmHID
         uint32_t m_IgnoreTouchDevice : 1;
         /// if acceleration input should be ignored
         uint32_t m_IgnoreAcceleration : 1;
-        /// if mouse wheel scroll direction should be flipped (see DEF-2450)
+        /// if mouse wheel scroll direction should be flipped
         uint32_t m_FlipScrollDirection : 1;
     };
 

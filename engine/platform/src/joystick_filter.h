@@ -38,11 +38,13 @@
 #ifndef DM_PLATFORM_JOYSTICK_FILTER_H
 #define DM_PLATFORM_JOYSTICK_FILTER_H
 
+#include <stdbool.h>
 #include <stdint.h>
-#include <dlib/array.h>
 
+#ifdef __cplusplus
 namespace dmPlatform
 {
+#endif
     // Some peripherals advertise joystick interfaces that cannot supply gamepad input.
     static inline bool ShouldIgnoreJoystick(uint32_t vendor, uint32_t product)
     {
@@ -121,7 +123,7 @@ namespace dmPlatform
             { 0x0b05, 0x1908 },
         };
 
-        for (unsigned i = 0; i < DM_ARRAY_SIZE(devices); ++i)
+        for (unsigned i = 0; i < sizeof(devices) / sizeof(devices[0]); ++i)
         {
             if (devices[i][0] == vendor && devices[i][1] == product)
             {
@@ -132,6 +134,8 @@ namespace dmPlatform
         return false;
     }
 
+#ifdef __cplusplus
 }
+#endif
 
 #endif // DM_PLATFORM_JOYSTICK_FILTER_H

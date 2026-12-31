@@ -96,7 +96,7 @@ static EGLBoolean TestGetConfigAttrib(EGLDisplay display, EGLConfig config, EGLi
 // Exercise the window's config selection with a fixed driver preference order.
 #define eglChooseConfig TestChooseConfig
 #define eglGetConfigAttrib TestGetConfigAttrib
-#include "../native/android/android_util.c"
+#include "../android/android_util.c"
 #undef eglChooseConfig
 #undef eglGetConfigAttrib
 

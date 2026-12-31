@@ -5181,6 +5181,8 @@ static void LogFrameBufferError(GLenum status)
         if (count > 1)
         {
 #if defined(__EMSCRIPTEN__)
+            // WebGL 1 exposes draw buffers through WEBGL_draw_buffers. WebGL 2 provides glDrawBuffers
+            // in core, so use Emscripten's entry point even when PFN_glDrawBuffers is unset.
             glDrawBuffers(count, buffers);
 #else
             if (PFN_glDrawBuffers)
