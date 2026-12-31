@@ -112,6 +112,18 @@ TEST(InputWeb, MouseScrollAfterReboot)
         dmInput::ActionIterator iterator = dmInput::IterateActions(input);
         EXPECT_FALSE(dmInput::ActionIterateNext(&iterator));
 
+        // A burst of 100 fractional steps and its exact opposite must also cancel in one frame.
+        for (int j = 0; j < 100; ++j)
+        {
+            SendMouseWheel(0, 48);
+        }
+        SendMouseWheel(0, -4800);
+        dmHID::Update(hid);
+        dmInput::UpdateBinding(binding, 1.0f / 60.0f);
+        EXPECT_EQ(0.0f, dmInput::GetValue(binding, dmHashString64("scroll")));
+        iterator = dmInput::IterateActions(input);
+        EXPECT_FALSE(dmInput::ActionIterateNext(&iterator));
+
         // A horizontal gesture must stay out of MOUSE_SCROLL, including when it crosses a legacy wheel step.
         SendMouseWheel(30, 0);
         dmHID::Update(hid);

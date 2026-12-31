@@ -1124,10 +1124,10 @@ namespace dmInput
                         }
                         case dmInputDDF::MOUSE_SCROLL:
                         {
-                            // A burst of opposing events can accumulate multiple rounding errors.
-                            // Scale the tolerance with the scroll position, using one step near zero.
+                            // Cancelling bursts can leave rounding errors even near zero.
+                            // Keep an absolute floor and scale with the accumulated scroll position.
                             const double delta = scroll - mouse_binding->m_PreviousScroll;
-                            const double tolerance = 128.0 * DBL_EPSILON * dmMath::Max(1.0, dmMath::Abs(scroll));
+                            const double tolerance = dmMath::Max(1e-12, 128.0 * DBL_EPSILON * dmMath::Abs(scroll));
                             v = dmMath::Abs(delta) <= tolerance ? 0.0f : (float)delta;
                             break;
                         }

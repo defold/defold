@@ -1452,6 +1452,14 @@ TEST_F(InputTest, MouseScroll)
         float   m_Down;
     };
     const Step steps[] = {
+        // Filter tiny deltas without suppressing wheel steps or changing the sign of larger deltas.
+        {  5e-13, 0,    0.0f, 0.0f, 0.0f },
+        {  0.0,   0,    0.0f, 0.0f, 0.0f },
+        {  1e-12, 1,    0.0f, 1.0f, 0.0f },
+        {  0.0,   0,    0.0f, 0.0f, 1.0f },
+        { -2e-12, 0, -2e-12f, 0.0f, 0.0f },
+        {  0.0,   0,  2e-12f, 0.0f, 0.0f },
+
         {  0.25,  0,  0.25f, 0.0f, 0.0f },
         {  0.50,  1,  0.25f, 1.0f, 0.0f },
         {  0.75,  1,  0.25f, 0.0f, 0.0f },
@@ -1460,12 +1468,14 @@ TEST_F(InputTest, MouseScroll)
         {  1.50,  2,  3.50f, 1.0f, 0.0f },
         {  1.50,  2,  0.00f, 0.0f, 0.0f },
     };
+    const Step initial = {};
     for (uint32_t i = 0; i < DM_ARRAY_SIZE(steps); ++i)
     {
         const Step& step = steps[i];
+        const Step& prev = i == 0 ? initial : steps[i - 1];
         dmHID::SetMouseWheel(mouse, step.m_Wheel);
         dmHID::TestSetMouseScroll(mouse, step.m_Scroll);
-        ASSERT_EQ(step.m_Delta != 0.0f, dmHID::Update(m_HidContext));
+        ASSERT_EQ(step.m_Scroll != prev.m_Scroll || step.m_Wheel != prev.m_Wheel, dmHID::Update(m_HidContext));
         dmInput::UpdateBinding(binding, m_DT);
         ASSERT_EQ(step.m_Up, dmInput::GetValue(binding, dmHashString64("up")));
         ASSERT_EQ(step.m_Down, dmInput::GetValue(binding, dmHashString64("down")));
@@ -1529,16 +1539,22 @@ TEST_F(InputTest, MouseScrollSameFrameCancellation)
             EXPECT_EQ(0.0f, dmInput::GetValue(binding, dmHashString64("scroll")));
             EXPECT_EQ(0u, m_Context->m_InputActions.Size());
 
-            // A burst can accumulate more than one rounding error.
-            for (int j = 0; j < 100; ++j)
+            // Larger bursts can leave a residual even when the final position is near zero.
+            const double steps[] = { 0.1, 0.2 };
+            for (uint32_t j = 0; j < DM_ARRAY_SIZE(steps); ++j)
             {
-                position += sign * 0.1;
+                const double step = sign * steps[j];
+                for (int k = 0; k < 100; ++k)
+                {
+                    position += step;
+                }
+                position -= 100 * step;
+                dmHID::TestSetMouseScroll(mouse, position);
+                dmHID::Update(m_HidContext);
+                dmInput::UpdateBinding(binding, m_DT);
+                EXPECT_EQ(0.0f, dmInput::GetValue(binding, dmHashString64("scroll")));
+                EXPECT_EQ(0u, m_Context->m_InputActions.Size());
             }
-            position -= sign * 10.0;
-            dmHID::TestSetMouseScroll(mouse, position);
-            dmHID::Update(m_HidContext);
-            dmInput::UpdateBinding(binding, m_DT);
-            EXPECT_EQ(0u, m_Context->m_InputActions.Size());
 
             // A small genuine movement on the following frame must still be delivered.
             const double delta = sign * (starts[i] == 0.0 ? 1e-10 : 1.0 / 1024.0);
