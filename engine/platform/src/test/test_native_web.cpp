@@ -39,19 +39,29 @@ TEST(NativeWeb, GetProcAddressUnknownFunction)
     ASSERT_EQ((void*)0, dmNativeGetProcAddress("glNonexistentFunction"));
 }
 
-// The WebAssembly import must retain fractions while the legacy wheel query truncates toward zero.
+// The vertical WebAssembly import must retain fractions independently of the legacy integer wheel.
 TEST(NativeWeb, FractionalMouseScroll)
 {
     HWindow window = dmPlatform::NewWindow();
     ASSERT_NE((HWindow)0, window);
-    double previous = dmPlatform::GetMouseScroll(window);
-    EM_ASM({ DefoldPlatform.wheelPos = 0.75; });
+    const double previous_wheel = EM_ASM_DOUBLE({ return DefoldPlatform.wheelPos; });
+    const double previous_scroll = dmPlatform::GetMouseScroll(window);
+    EM_ASM({
+        DefoldPlatform.wheelPos = -1.75;
+        DefoldPlatform.scrollY = 0.75;
+    });
     EXPECT_EQ(0.75, dmPlatform::GetMouseScroll(window));
-    EXPECT_EQ(0, dmPlatform::GetMouseWheel(window));
-    EM_ASM({ DefoldPlatform.wheelPos = -1.75; });
-    EXPECT_EQ(-1.75, dmPlatform::GetMouseScroll(window));
     EXPECT_EQ(-1, dmPlatform::GetMouseWheel(window));
-    EM_ASM({ DefoldPlatform.wheelPos = $0; }, previous);
+    EM_ASM({
+        DefoldPlatform.wheelPos = 0.75;
+        DefoldPlatform.scrollY = -1.75;
+    });
+    EXPECT_EQ(-1.75, dmPlatform::GetMouseScroll(window));
+    EXPECT_EQ(0, dmPlatform::GetMouseWheel(window));
+    EM_ASM({
+        DefoldPlatform.wheelPos = $0;
+        DefoldPlatform.scrollY = $1;
+    }, previous_wheel, previous_scroll);
     dmPlatform::DeleteWindow(window);
 }
 

@@ -64,6 +64,11 @@ if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos|arm64-ios|arm64_sim-ios)$
 endif()
 defold_target_link_libraries(hid "${TARGET_PLATFORM}" SCOPE PUBLIC ${HID_DEPENDENCIES})
 defold_target_link_platform(hid "${TARGET_PLATFORM}" SCOPE PUBLIC)
+# Both targets compiling hid_native.cpp need the current window.hpp ahead of an installed SDK.
+if(TARGET platform AND DEFOLD_PLATFORM_BINARY_DIR)
+    set(HID_PLATFORM_INCLUDE_DIR "${DEFOLD_PLATFORM_BINARY_DIR}/include")
+    target_include_directories(hid BEFORE PRIVATE "${HID_PLATFORM_INCLUDE_DIR}")
+endif()
 if(DEFOLD_PLATFORM_HID_LIBS)
     target_link_libraries(hid PUBLIC ${DEFOLD_PLATFORM_HID_LIBS})
 endif()
@@ -143,7 +148,7 @@ if(BUILD_TESTS)
             "${HID_SRC_DIR}/native/hid_native.cpp"
             "${HID_SRC_DIR}/test/test_hid_native.cpp"
         )
-        target_include_directories(test_hid_native PRIVATE "${HID_SRC_DIR}")
+        target_include_directories(test_hid_native BEFORE PRIVATE "${HID_SRC_DIR}" ${HID_PLATFORM_INCLUDE_DIR})
         defold_target_link_libraries(test_hid_native "${TARGET_PLATFORM}" platform_null dlib profile_null testmain)
         defold_target_link_socket(test_hid_native "${TARGET_PLATFORM}" PRIVATE)
         defold_register_test_target(test_hid_native ON "${CMAKE_CURRENT_LIST_DIR}")

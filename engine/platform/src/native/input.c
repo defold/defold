@@ -126,7 +126,7 @@ void dmNativeGetMousePos( int *xpos, int *ypos )
 // Return mouse wheel position
 //========================================================================
 
-double dmNativeGetMouseWheel( void )
+int dmNativeGetMouseWheel( void )
 {
     if( !dmNativeInitialized || !dmNativeWin.opened )
     {
@@ -135,6 +135,11 @@ double dmNativeGetMouseWheel( void )
 
     // Return mouse wheel position
     return dmNativeInput.WheelPos;
+}
+
+double dmNativeGetMouseScroll( void )
+{
+    return dmNativeGetMouseWheel();
 }
 
 

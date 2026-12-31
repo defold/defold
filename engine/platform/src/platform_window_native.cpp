@@ -542,13 +542,12 @@ namespace dmPlatform
 
     int32_t GetMouseWheel(HWindow window)
     {
-        // Preserve the truncation previously performed by the WebAssembly integer import.
-        return (int32_t)dmNativeGetMouseWheel();
+        return dmNativeGetMouseWheel();
     }
 
     double GetMouseScroll(HWindow window)
     {
-        return dmNativeGetMouseWheel();
+        return dmNativeGetMouseScroll();
     }
 
     void GetMousePosition(HWindow window, int32_t* x, int32_t* y)

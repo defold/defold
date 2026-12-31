@@ -19,6 +19,17 @@
 #include <platform/window.hpp>
 #include "../input.h"
 
+// Chrome and Safari expose the horizontal component as wheelDelta when wheelDeltaY is zero.
+static void SendMouseWheel(int x, int y)
+{
+    EM_ASM({
+        DefoldPlatform.onMouseWheel({
+            type: 'mousewheel', target: Module['canvas'],
+            wheelDeltaX: $0, wheelDeltaY: $1, wheelDelta: $1 || $0
+        });
+    }, x, y);
+}
+
 // Rebooting must not replay scroll from the previous session, even when the scroll direction is flipped.
 TEST(InputWeb, MouseScrollAfterReboot)
 {
@@ -27,8 +38,10 @@ TEST(InputWeb, MouseScrollAfterReboot)
     HWindow window = dmPlatform::NewWindow();
     ASSERT_NE((HWindow)0, window);
     ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
-    const double previous = dmPlatform::GetMouseScroll(window);
-    EM_ASM({ DefoldPlatform.wheelPos = 121.25; });
+    const double previous_wheel = EM_ASM_DOUBLE({ return DefoldPlatform.wheelPos; });
+    const double previous_scroll = dmPlatform::GetMouseScroll(window);
+    SendMouseWheel(0, 150);
+    EXPECT_EQ(previous_scroll + 1.25, dmPlatform::GetMouseScroll(window));
     dmPlatform::CloseWindow(window);
     dmPlatform::DeleteWindow(window);
 
@@ -68,7 +81,10 @@ TEST(InputWeb, MouseScrollAfterReboot)
         dmInput::HBinding binding = dmInput::NewBinding(input);
         dmInput::SetBinding(binding, &ddf);
 
-        EM_ASM({ DefoldPlatform.wheelPos += $0; }, session.m_FirstDelta);
+        if (session.m_FirstDelta != 0.0f)
+        {
+            SendMouseWheel(0, (int)(session.m_FirstDelta * 120));
+        }
         dmHID::Update(hid);
         dmInput::UpdateBinding(binding, 1.0f / 60.0f);
         const float expected = session.m_Flip ? -session.m_FirstDelta : session.m_FirstDelta;
@@ -85,6 +101,27 @@ TEST(InputWeb, MouseScrollAfterReboot)
         EXPECT_EQ(0.0f, dmInput::GetValue(binding, dmHashString64("scroll")));
         EXPECT_TRUE(dmInput::Released(binding, wheel));
 
+        // A horizontal gesture must stay out of MOUSE_SCROLL, including when it crosses a legacy wheel step.
+        SendMouseWheel(30, 0);
+        dmHID::Update(hid);
+        dmInput::UpdateBinding(binding, 1.0f / 60.0f);
+        dmInput::ActionIterator iterator = dmInput::IterateActions(input);
+        EXPECT_FALSE(dmInput::ActionIterateNext(&iterator));
+
+        SendMouseWheel(120, 0);
+        dmHID::Update(hid);
+        dmInput::UpdateBinding(binding, 1.0f / 60.0f);
+        EXPECT_EQ(0.0f, dmInput::GetValue(binding, dmHashString64("scroll")));
+        EXPECT_TRUE(dmInput::Pressed(binding, wheel));
+        EXPECT_EQ(1.0f, dmInput::GetValue(binding, wheel));
+
+        // A diagonal gesture must report only its signed vertical component.
+        SendMouseWheel(60, -30);
+        dmHID::Update(hid);
+        dmInput::UpdateBinding(binding, 1.0f / 60.0f);
+        EXPECT_EQ(session.m_Flip ? 0.25f : -0.25f, dmInput::GetValue(binding, dmHashString64("scroll")));
+        EXPECT_TRUE(dmInput::Released(binding, wheel));
+
         dmInput::DeleteBinding(binding);
         dmInput::DeleteContext(input);
         dmHID::Final(hid);
@@ -92,7 +129,10 @@ TEST(InputWeb, MouseScrollAfterReboot)
         dmPlatform::CloseWindow(window);
         dmPlatform::DeleteWindow(window);
     }
-    EM_ASM({ DefoldPlatform.wheelPos = $0; }, previous);
+    EM_ASM({
+        DefoldPlatform.wheelPos = $0;
+        DefoldPlatform.scrollY = $1;
+    }, previous_wheel, previous_scroll);
 }
 
 int main(int argc, char** argv)
@@ -110,6 +150,11 @@ int main(int argc, char** argv)
             addEventListener: function() {},
             removeEventListener: function() {},
             getBoundingClientRect: function() { return { left: 0, top: 0, right: 640, bottom: 480 }; }
+        });
+        globalThis.document = ({
+            activeElement: Module['canvas'],
+            addEventListener: function() {},
+            removeEventListener: function() {}
         });
         globalThis.MutationObserver = function() {
             this.observe = function() {};

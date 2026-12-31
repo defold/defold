@@ -1236,6 +1236,47 @@ add_subdirectory("${DEFOLD_HOME}/engine/extension" extension)
                                     for dependency in extension.get('dependencies', [])]
                     self.assertEqual(in_tree == 'ON', 'platform_sdk_headers' in dependencies)
 
+    # Incremental builds must find current platform and input headers before an older installed SDK.
+    def test_hid_and_web_input_header_precedence(self):
+        for platform, os_name in (('x86_64-linux', 'linux'), ('wasm-web', 'web')):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / 'CMakeLists.txt').write_text('''
+cmake_minimum_required(VERSION 4.0)
+project(input_headers LANGUAGES C CXX)
+set(DEFOLD_CMAKE_INCLUDED ON)
+set(DEFOLD_LANGUAGE_LIST C CXX)
+set(DEFOLD_SDK_ROOT "${DEFOLD_BUILD_HOME}/sdk")
+set(DEFOLD_PLATFORM_BINARY_DIR "${CMAKE_BINARY_DIR}/platform")
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+include(functions)
+include(features)
+add_custom_target(build_tests)
+add_library(basis_transcoder INTERFACE)
+add_library(defold_sdk INTERFACE)
+target_include_directories(defold_sdk INTERFACE "${DEFOLD_SDK_ROOT}/include")
+set(BUILD_TESTS OFF)
+add_subdirectory("${DEFOLD_HOME}/engine/platform" platform)
+set(BUILD_TESTS ON)
+add_subdirectory("${DEFOLD_HOME}/engine/hid" hid)
+if(TARGET_PLATFORM_OS STREQUAL "web")
+    file(WRITE "${DEFOLD_SDK_ROOT}/bin/ddfc_cxx" "")
+    add_subdirectory("${DEFOLD_HOME}/engine/input" input)
+endif()
+''')
+                result = self.configure_project(root, TARGET_PLATFORM=platform, TARGET_PLATFORM_OS=os_name)
+                self.assertEqual(0, result.returncode, result.stdout)
+                targets = ['hid', 'test_input_web' if os_name == 'web' else 'test_hid_native']
+                for name in targets:
+                    with self.subTest(target=name):
+                        target = self.read_target(root, name)
+                        group = next(group for group in target['compileGroups'] if group['language'] == 'CXX')
+                        includes = [Path(entry['path']).resolve() for entry in group['includes']]
+                        sdk = includes.index((root / 'sdk/include').resolve())
+                        self.assertIn((root / 'build/platform/include').resolve(), includes[:sdk])
+                        if name == 'test_input_web':
+                            self.assertIn((root / 'build/input').resolve(), includes[:sdk])
+
     # Web consumers need exactly one backend JS library, including links through a static library.
     def test_web_consumers_link_platform_javascript(self):
         for platform in ('wasm-web', 'wasm_pthread-web'):
