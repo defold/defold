@@ -9,8 +9,8 @@ or newer on an ARM64 device running Android 14 or newer.
 ### Build the engine
 
 Set up the engine dependencies as described in [README_BUILD.md](../../README_BUILD.md).
-Use Android NDK r27 or newer, Android SDK Build Tools 36.1.0, and a JDK providing
-`keytool`.
+Use the [engine’s Android NDK and Build Tools versions](../../build_tools/sdk.py)
+and a JDK providing `keytool`.
 
 From the repository root, enter the build shell and select your installed SDKs:
 

@@ -1,89 +1,47 @@
 #!/usr/bin/env bash
-# USAGE: (works from same host machine)
-# ./package_android_ndk.sh linux
-# ./package_android_ndk.sh darwin
-# ./package_android_ndk.sh windows
+# Package the NDK for a build host without extracting case-sensitive Linux headers.
+set -euo pipefail
 
-set -e
+script_dir=$(cd "$(dirname "$0")" && pwd)
+eval "$(python3 "$script_dir/../../build_tools/set_sdk_vars.py" ANDROID_NDK_VERSION)"
+case "${1:-$(uname -s)}" in
+    darwin|Darwin) host=darwin ;;
+    linux|Linux) host=linux ;;
+    win|windows|MINGW*|MSYS*|CYGWIN*) host=windows ;;
+    *) echo "Usage: $0 [darwin|linux|windows]" >&2; exit 1 ;;
+esac
 
-ANDROID_NDK_VERSION=r25b
-ANDROID_NDK=android-ndk-${ANDROID_NDK_VERSION}
+out="$PWD/local_sdks"
+cache="$out/_tmpdir/$host"
+ndk="android-ndk-r$ANDROID_NDK_VERSION"
+name="$ndk-$host"
+mkdir -p "$cache"
+if [[ -f "$out/$name.tar.gz" ]]; then
+    echo "Found $out/$name.tar.gz"
+    exit 0
+fi
+stage=$(mktemp -d "$cache/pack.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
 
-HOST=$1
-if [ "$HOST" == "" ]; then
-	HOST=`uname | tr '[:upper:]' '[:lower:]'`
+if [[ ! -f "$cache/$name.zip" ]]; then
+    curl -fL --retry 3 "https://dl.google.com/android/repository/$name.zip" -o "$stage/$name.zip"
+    mv "$stage/$name.zip" "$cache/$name.zip"
+fi
+
+if command -v bsdtar >/dev/null; then
+    tar=bsdtar
+elif [[ -x /c/Windows/System32/tar.exe ]]; then
+    tar=/c/Windows/System32/tar.exe
+elif tar --version | grep -q bsdtar; then
+    tar=tar
 else
-	shift
+    echo "Install bsdtar (libarchive-tools) to package the NDK." >&2
+    exit 1
 fi
 
-# Contains the entire NDK (we only need the standalone toochain)
-ANDROID_NDK_BASENAME=android-ndk-${ANDROID_NDK_VERSION}-${HOST}
-ANDROID_NDK_FILENAME=${ANDROID_NDK_BASENAME}.zip
-ANDROID_NDK_URL=https://dl.google.com/android/repository/${ANDROID_NDK_FILENAME}
-# Contains the sdkmanager, which is used to install the sdk
-ANDROID_TOOLS_FILENAME=sdk-tools-${HOST}-4333796.zip
-ANDROID_TOOLS_URL=https://dl.google.com/android/repository/${ANDROID_TOOLS_FILENAME}
-
-PWD=`pwd`
-TARGET_PATH=${PWD}/local_sdks
-TMP=${TARGET_PATH}/_tmpdir/$HOST
-
-if [ ! -e "${TMP}" ]; then
-	mkdir -p ${TMP}
-fi
-
-if [ ! -e "${TMP}/${ANDROID_NDK_FILENAME}" ]; then
-	echo "Downloading NDK" ${ANDROID_NDK_URL}
-	(cd ${TMP} && wget ${ANDROID_NDK_URL})
-fi
-
-if [ ! -e "${TMP}/${ANDROID_NDK}" ]; then
-	echo "Unpacking NDK" ${ANDROID_NDK_FILENAME}
-	(cd ${TMP} && unzip -q ${ANDROID_NDK_FILENAME})
-fi
-
-if [ ! -e "${TARGET_PATH}/${ANDROID_NDK_BASENAME}.tar.gz" ]; then
-	# Cleanup the package, shrinking 2.9GB down to 1.6GB (extracted)
-	echo "Cleaning NDK" ${TMP}/${ANDROID_NDK}
-
-	# keep: (cd ${TMP} && rm -rf ${ANDROID_NDK}/prebuilt) -- it's easier to rebuild packages using NDKs cmake
-	# keep: (cd ${TMP} && rm -rf ${ANDROID_NDK}/sources) // android_native_app_glue.h
-
-	# keep: (cd ${TMP} && rm -rf ${ANDROID_NDK}/platforms/android-16)
-	(cd ${TMP} && rm -rf ${ANDROID_NDK}/platforms/android-17)
-	(cd ${TMP} && rm -rf ${ANDROID_NDK}/platforms/android-18)
-	(cd ${TMP} && rm -rf ${ANDROID_NDK}/platforms/android-19)
-	# there is no no 20
-	# keep: (cd ${TMP} && rm -rf ${ANDROID_NDK}/platforms/android-21)
-	(cd ${TMP} && rm -rf ${ANDROID_NDK}/platforms/android-22)
-	(cd ${TMP} && rm -rf ${ANDROID_NDK}/platforms/android-23)
-
-	# We keep the 24 version for support of vulkan
-	#(cd ${TMP} && rm -rf ${ANDROID_NDK}/platforms/android-24)
-
-	# there is no 25
-	(cd ${TMP} && rm -rf ${ANDROID_NDK}/platforms/android-26)
-	(cd ${TMP} && rm -rf ${ANDROID_NDK}/platforms/android-27)
-	(cd ${TMP} && rm -rf ${ANDROID_NDK}/platforms/android-28)
-	(cd ${TMP} && rm -rf ${ANDROID_NDK}/platforms/android-29)
-
-	# keep
-	#(cd ${TMP} && rm -rf ${ANDROID_NDK}/toolchains/arm-linux-androideabi-4.9)
-	#(cd ${TMP} && rm -rf ${ANDROID_NDK}/toolchains/aarch64-linux-android-4.9)
-	#(cd ${TMP} && rm -rf ${ANDROID_NDK}/toolchains/renderscript)
-
-	# We keep x86_64-linux-android, it's needed to build for the x86_64-android platform
-	# (i.e. the Android emulators). Only the 32 bit i686 target is removed.
-	(cd ${TMP} && rm -rf ${ANDROID_NDK}/sysroot/usr/lib/i686-linux-android)
-
-	# (cd ${TMP} && rm -rf ${ANDROID_NDK}/toolchains/x86-4.9)
-	# (cd ${TMP} && rm -rf ${ANDROID_NDK}/toolchains/x86_64-4.9)
-	NDK_PREBUILT=${ANDROID_NDK}/toolchains/llvm/prebuilt/${HOST}-x86_64
-	(cd ${TMP} && rm -rf ${NDK_PREBUILT}/i686-linux-android)
-	(cd ${TMP} && rm -rf ${NDK_PREBUILT}/sysroot/usr/lib/i686-linux-android)
-
-	echo "Creating NDK archive" ${TARGET_PATH}/${ANDROID_NDK_BASENAME}.tar.gz
-	(cd ${TMP} && tar -czf ${TARGET_PATH}/${ANDROID_NDK_BASENAME}.tar.gz ${ANDROID_NDK})
-else
-	echo "Found ${TARGET_PATH}/${ANDROID_NDK_BASENAME}.tar.gz"
-fi
+prebuilt="$ndk/toolchains/llvm/prebuilt/$host-x86_64"
+(cd "$cache" && "$tar" -czf "$stage/$name.tar.gz" \
+    --exclude "$prebuilt/i686-linux-android" \
+    --exclude "$prebuilt/sysroot/usr/lib/i686-linux-android" "@$name.zip")
+mv "$stage/$name.tar.gz" "$out/"
+echo "Wrote $out/$name.tar.gz"

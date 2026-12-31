@@ -82,7 +82,7 @@ function(defold_extender_merge output)
   add_custom_command(
     OUTPUT "${output}"
     COMMAND "${Python3_EXECUTABLE}" "${EXTENDER_MERGE_SCRIPT}" ${_args}
-    DEPENDS "${EXTENDER_MERGE_SCRIPT}" ${DEM_INPUTS} ${_existing_optional_inputs}
+    DEPENDS "${EXTENDER_MERGE_SCRIPT}" "${EXTENDER_ROOT}/../../build_tools/sdk.py" ${DEM_INPUTS} ${_existing_optional_inputs}
     COMMENT "Generating ${output}"
     VERBATIM)
 endfunction()

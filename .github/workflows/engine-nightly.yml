@@ -27,7 +27,6 @@ env:
   DM_ARCHIVE_DOMAIN: ${{ secrets.DM_ARCHIVE_DOMAIN }}
   DM_RELEASE_REPOSITORY: ${{ secrets.DM_RELEASE_REPOSITORY }}
   DOTNET_CHANNEL: 9.0.1xx
-  ANDROID_API_LEVEL: "36"
 
 jobs:
   bld-eng-macos-64:
@@ -243,13 +242,9 @@ jobs:
       - name: 'Install CMake'
         uses: lukka/get-cmake@f86dd60acae0d132056913e248bdabf0e0580b7a # v4.4.5
       - name: 'Set up Android SDK'
+        id: android-sdk
         uses: ./.github/actions/setup-android
         with:
-          # NDK 27 fixes ASAN allocator collisions with x86_64 ASLR.
-          # https://reviews.llvm.org/D148280
-          android-ndk: '27.0.12077973'
-          android-api-level: '${{ env.ANDROID_API_LEVEL }}'
-          android-build-tools: '36.1.0'
           emulator: 'true'
       - name: 'Install dependencies'
         run: |-
@@ -268,17 +263,16 @@ jobs:
       - name: 'ASAN on Android emulator'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
-          api-level: '${{ env.ANDROID_API_LEVEL }}'
-          target: google_apis
+          api-level: '${{ steps.android-sdk.outputs.android-api-level }}'
+          target: google_apis_ps16k
           arch: x86_64
+          ram-size: 4096M
           force-avd-creation: false
           disable-animations: true
-          emulator-options: '-no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot-save -camera-back none -camera-front none'
-          # Keep the emulator running for both the engine build and its tests.
+          emulator-options: '-no-window -gpu swiftshader -noaudio -no-boot-anim -no-snapshot-save -camera-back none -camera-front none'
+          # The emulator runner gives each command the serial of its own AVD.
           script: |-
-            ANDROID_SERIAL=$(adb devices | awk '$2=="device"{print $1; exit}')
-            if [ -z "$ANDROID_SERIAL" ]; then echo 'No Android device attached, refusing to skip the tests silently'; exit 1; fi
-            export ANDROID_SERIAL
+            test "$(adb -s "$ANDROID_SERIAL" shell getconf PAGE_SIZE | tr -d '\r')" = 16384
             python build_tools/build_android.py can-run-tests --platform x86_64-android --device "$ANDROID_SERIAL"
             ci/ci.sh --platform=x86_64-android --with-asan --skip-install-ext --skip-builtins --skip-docs engine
       - name: 'Notify if build status changed'
