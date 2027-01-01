@@ -24,6 +24,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Rect;
+import android.hardware.input.InputManager;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.os.Bundle;
@@ -61,7 +62,7 @@ import java.util.List;
 
 import android.content.pm.PackageInfo;
 
-public class DefoldActivity extends NativeActivity {
+public class DefoldActivity extends NativeActivity implements InputManager.InputDeviceListener {
     // Must match values from sys.h
     private enum NetworkConnectivity {
         NETWORK_DISCONNECTED       (0),
@@ -95,6 +96,7 @@ public class DefoldActivity extends NativeActivity {
     // Entries are decor width/height followed by window-local cutout bounds.
     private volatile int[] mReservedAreas = new int[0];
 
+    private InputManager mInputManager;
     private ArrayList<Integer> mGameControllerDeviceIds = new ArrayList<Integer>();
 
     private void updateFullscreenMode() {
@@ -298,6 +300,9 @@ public class DefoldActivity extends NativeActivity {
 
         nativeOnCreate(this);
 
+        mInputManager = (InputManager)getSystemService(Context.INPUT_SERVICE);
+        mInputManager.registerInputDeviceListener(this, null);
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
             View decorView = getWindow().getDecorView();
             decorView.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
@@ -310,6 +315,12 @@ public class DefoldActivity extends NativeActivity {
             });
             decorView.requestApplyInsets();
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        mInputManager.unregisterInputDeviceListener(this);
+        super.onDestroy();
     }
 
     @Override
@@ -618,6 +629,23 @@ public class DefoldActivity extends NativeActivity {
     }
 
     public static native void nativeOnActivityResult(Activity activity, int requestCode, int resultCode, Intent data);
+
+    private static native void nativeOnInputDevicesChanged();
+
+    @Override
+    public void onInputDeviceAdded(int deviceId) {
+        nativeOnInputDevicesChanged();
+    }
+
+    @Override
+    public void onInputDeviceRemoved(int deviceId) {
+        nativeOnInputDevicesChanged();
+    }
+
+    @Override
+    public void onInputDeviceChanged(int deviceId) {
+        nativeOnInputDevicesChanged();
+    }
 
     /**
      * Method to get device ids for any connected gamepads, joysticks etc

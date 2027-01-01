@@ -65,6 +65,8 @@ int g_autoCloseKeyboard = 0;
 // TODO: Hack. PRESS AND RELEASE is sent the same frame. Similar hack on iOS for handling of special keys
 int g_SpecialKeyActive = -1;
 
+static int g_JoystickDiscoveryPending = 0;
+
 JNIEXPORT void JNICALL Java_com_dynamo_android_DefoldActivity_FakeBackspace(JNIEnv* env, jobject obj)
 {
     g_SpecialKeyActive = 10;
@@ -96,6 +98,12 @@ JNIEXPORT void JNICALL Java_com_dynamo_android_DefoldActivity_dmNativeInputCharN
 JNIEXPORT void JNICALL Java_com_dynamo_android_DefoldActivity_dmNativeSetPendingResizeBecauseOfInsets(JNIEnv* env, jobject obj)
 {
     dmNativeAndroidPlatformSetPendingResizeBecauseOfInsets();
+}
+
+JNIEXPORT void JNICALL Java_com_dynamo_android_DefoldActivity_nativeOnInputDevicesChanged(JNIEnv* env, jclass clazz)
+{
+    // The listener runs on the UI thread. Discover joysticks on the engine thread.
+    __atomic_store_n(&g_JoystickDiscoveryPending, 1, __ATOMIC_RELAXED);
 }
 
 JNIEXPORT void JNICALL Java_com_dynamo_android_DefoldActivity_dmNativeSetMarkedTextNative(JNIEnv* env, jobject obj, jstring text)
@@ -134,6 +142,7 @@ int dmNativeOSOpenWindow( int width__, int height__,
     }
 
     dmNativeTerminateJoysticks();
+    __atomic_store_n(&g_JoystickDiscoveryPending, 1, __ATOMIC_RELAXED);
 
     return GL_TRUE;
 }
@@ -386,7 +395,11 @@ void dmNativeOSPollEvents( void )
        }
     }
 
-    dmNativeAndroidDiscoverJoysticks();
+    if (__atomic_exchange_n(&g_JoystickDiscoveryPending, 0, __ATOMIC_RELAXED) &&
+        !dmNativeAndroidDiscoverJoysticks())
+    {
+        __atomic_store_n(&g_JoystickDiscoveryPending, 1, __ATOMIC_RELAXED);
+    }
 
     dmNativeAndroidFlushEvents();
 }
