@@ -6223,6 +6223,8 @@ static void LogFrameBufferError(GLenum status)
 
         SetSampler(context, &tex->m_SamplerDirty, params.m_MinFilter, params.m_MagFilter, params.m_UWrap, params.m_VWrap, params.m_WWrap, 1.0f);
 
+        bool allocated_mip = false;
+
         for (int i = 0; i < tex->m_Base.m_NumTextureIds; ++i)
         {
             glBindTexture(type, GetGLHandle(context, tex->m_TextureIds[i]));
@@ -6323,6 +6325,10 @@ static void LogFrameBufferError(GLenum status)
                 else
                 {
                     assert(0);
+                }
+                if (!params.m_SubUpdate)
+                {
+                    allocated_mip = true;
                 }
                 break;
 
@@ -6429,6 +6435,10 @@ static void LogFrameBufferError(GLenum status)
                     {
                         assert(0);
                     }
+                    if (!params.m_SubUpdate)
+                    {
+                        allocated_mip = true;
+                    }
                 }
                 break;
             default:
@@ -6447,7 +6457,7 @@ static void LogFrameBufferError(GLenum status)
             CHECK_GL_ERROR;
         }
 
-        if (!params.m_SubUpdate && params.m_MipMap < 16)
+        if (allocated_mip && params.m_MipMap < 16)
         {
             tex->m_AllocatedMipMapMask |= 1u << params.m_MipMap;
         }
