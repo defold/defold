@@ -556,7 +556,13 @@ namespace dmHID
         if (mouse != 0x0)
         {
             mouse->m_Packet.m_Wheel = value;
+            mouse->m_Scroll = value;
         }
+    }
+
+    double GetMouseScroll(HMouse mouse)
+    {
+        return mouse->m_Scroll;
     }
 
     bool GetGamepadButton(GamepadPacket* packet, uint32_t button)

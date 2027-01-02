@@ -63,6 +63,7 @@ namespace dmHID
         MousePacket     m_Packet;
         uint32_t        m_Index : 31;
         uint32_t        m_Connected : 1;
+        double          m_Scroll;
     };
 
     struct TouchDevice

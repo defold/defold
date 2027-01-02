@@ -545,6 +545,11 @@ namespace dmPlatform
         return dmNativeGetMouseWheel();
     }
 
+    double GetMouseScroll(HWindow window)
+    {
+        return dmNativeGetMouseScroll();
+    }
+
     void GetMousePosition(HWindow window, int32_t* x, int32_t* y)
     {
         dmNativeGetMousePos(x, y);

@@ -44,6 +44,7 @@ namespace dmInput
     struct MouseBinding
     {
         dmHID::HMouse           m_Mouse;
+        double                  m_PreviousScroll;
         dmHID::MousePacket      m_PreviousPacket;
         dmHID::MousePacket      m_Packet;
         dmArray<MouseTrigger>   m_Triggers;

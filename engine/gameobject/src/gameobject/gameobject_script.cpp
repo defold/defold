@@ -159,6 +159,15 @@ namespace dmGameObject
      * unless another input contributes in the same frame. Idle device polling
      * does not change the source. Gamepad actions remain separate per controller.
      *
+     * Bind `MOUSE_SCROLL` to receive the net vertical scroll for the frame in
+     * `action.value`. Positive values scroll up and negative values scroll down.
+     * The value is measured in wheel steps and can be fractional or exceed one
+     * step in either direction. Scrolling alone never sets `pressed`, `released`
+     * or `repeated`. Use `MOUSE_WHEEL_UP` and `MOUSE_WHEEL_DOWN` for button events.
+     * While a key, mouse button or wheel trigger with the same action name is
+     * active, `action.value` stays at 1 and the button flags follow that trigger.
+     * Bind `MOUSE_SCROLL` to a separate action to receive every scroll delta.
+     *
      * Pointer movement and accelerometer samples are delivered in separate callbacks,
      * both with `action_id == nil`. Pointer movement reports `hash("mouse")` or
      * `hash("touch")` and has pointer coordinates but no accelerometer fields.
@@ -171,7 +180,7 @@ namespace dmGameObject
      * @struct
      * @name on_input.action
      * @member source [type:hash] Input device category: `hash("keyboard")`, `hash("text")`, `hash("mouse")`, `hash("touch")`, `hash("gamepad")`, or `hash("accelerometer")`.
-     * @member value? [type:number] Amount of input, usually 1 for buttons or between 0 and 1 for analogue input; absent for pointer movement, accelerometer samples, and text input.
+     * @member value? [type:number] Amount of input, usually 1 for buttons, between 0 and 1 for analogue input, or a signed delta for `MOUSE_SCROLL`. Absent for pointer movement, accelerometer samples, and text input.
      * @member pressed? [type:boolean] Whether the input was pressed this frame; absent for pointer movement, accelerometer samples, and text input.
      * @member released? [type:boolean] Whether the input was released this frame; absent for pointer movement, accelerometer samples, and text input.
      * @member repeated? [type:boolean] Whether the input was repeated this frame; absent for pointer movement, accelerometer samples, and text input.

@@ -137,6 +137,11 @@ int dmNativeGetMouseWheel( void )
     return dmNativeInput.WheelPos;
 }
 
+double dmNativeGetMouseScroll( void )
+{
+    return dmNativeGetMouseWheel();
+}
+
 
 //========================================================================
 // Set callback function for keyboard input

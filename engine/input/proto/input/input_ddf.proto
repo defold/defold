@@ -163,7 +163,8 @@ enum Mouse
     MOUSE_BUTTON_6 = 10;
     MOUSE_BUTTON_7 = 11;
     MOUSE_BUTTON_8 = 12;
-    MAX_MOUSE_COUNT = 13;
+    MOUSE_SCROLL = 13;
+    MAX_MOUSE_COUNT = 14;
 }
 
 enum Gamepad

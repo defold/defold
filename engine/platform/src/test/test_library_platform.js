@@ -3230,6 +3230,32 @@ function mouseEvent(context, button = 0) {
     return { target: context.Module.canvas, button, clientX: 70, clientY: 80, preventDefault() {} };
 }
 
+// Horizontal gestures must still reach the legacy wheel callback without contributing to vertical scroll.
+function testMouseWheelAxes() {
+    const context = loadPointerEnvironment();
+    const library = context.LibraryDefoldPlatform;
+    const platform = context.DefoldPlatform;
+    const wheel = [];
+    platform.mouseWheelFunc = value => wheel.push(value);
+    context.Browser.getMouseWheelDelta = event =>
+        event.type === 'mousewheel' ? event.wheelDelta / 120 : event.detail / 3;
+
+    const events = [
+        // A zero Y component is distinct from an older device with no axis information.
+        [{ type: 'mousewheel', wheelDelta: 30, wheelDeltaX: 30, wheelDeltaY: 0 }, 0.25, 0],
+        [{ type: 'mousewheel', wheelDelta: 90 }, 1, 0.75],
+        [{ type: 'DOMMouseScroll', axis: 1, HORIZONTAL_AXIS: 1, detail: 3 }, 2, 0.75],
+        [{ type: 'DOMMouseScroll', axis: 2, HORIZONTAL_AXIS: 1, detail: -3 }, 1, -0.25],
+        [{ type: 'DOMMouseScroll', detail: -3 }, 0, -1.25]
+    ];
+    for (const [event, legacy, vertical] of events) {
+        platform.onMouseWheel({ ...mouseEvent(context), ...event });
+        assert.strictEqual(library.dmNativeGetMouseWheel(), legacy);
+        assert.strictEqual(library.dmNativeGetMouseScroll(), vertical);
+    }
+    assert.deepStrictEqual(wheel, events.map(event => event[1]));
+}
+
 // Zero canvas dimensions retain the last valid input scale without clamping positions or losing releases (#9196).
 function testZeroSizePointerCoordinates() {
     for (const [width, height, backingWidth, backingHeight] of [
@@ -3441,7 +3467,7 @@ async function runTests() {
                        testLoaderPersistentSyncAfterRename,
                        testLoaderPixelRatioBounds, testLoaderPixelRatioScaleModes,
                        testLoaderPixelRatioChanges, testLoaderFullscreenPixelRatio,
-                       testTouchMouseSources, testMixedTouchAndMouseSources, testZeroSizePointerCoordinates,
+                       testTouchMouseSources, testMixedTouchAndMouseSources, testMouseWheelAxes, testZeroSizePointerCoordinates,
                        testPointerScaleAfterUnobservedResize]) {
         // Pending promises alone do not keep Node alive. Treat a missing completion
         // signal as a failure rather than silently exiting before the suite finishes.

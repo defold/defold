@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+#include <float.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -600,6 +601,7 @@ namespace dmInput
                 memset(binding->m_MouseBinding, 0, sizeof(*binding->m_MouseBinding));
 
                 binding->m_MouseBinding->m_Mouse = dmHID::GetMouse(binding->m_Context->m_HidContext, 0);
+                binding->m_MouseBinding->m_PreviousScroll = dmHID::GetMouseScroll(binding->m_MouseBinding->m_Mouse);
             }
             else
             {
@@ -951,11 +953,18 @@ namespace dmInput
 
     float ApplyGamepadModifiers(dmHID::GamepadPacket* packet, const GamepadInput& input);
 
+    // Even large scroll deltas must not act like held buttons.
+    static float GetPressValue(const Action* action)
+    {
+        return action->m_IsScroll ? 0.0f : action->m_Value;
+    }
+
     void ClearAction(void*, const dmhash_t* id, Action* action)
     {
         // Active inputs replace the source; the final release keeps the previous source.
-        action->m_PrevValue = action->m_Value;
+        action->m_PrevValue = GetPressValue(action);
         action->m_Value = 0.0f;
+        action->m_IsScroll = 0;
         action->m_Repeated = 0;
         action->m_PositionSet = 0;
         action->m_AccelerationSet = 0;
@@ -969,13 +978,14 @@ namespace dmInput
     static void UpdateActionPressedReleased(Action* action, const Context* context)
     {
         float pressed_threshold = context->m_PressedThreshold;
-        action->m_Pressed = (action->m_PrevValue < pressed_threshold && action->m_Value >= pressed_threshold) ? 1 : 0;
-        action->m_Released = (action->m_PrevValue >= pressed_threshold && action->m_Value < pressed_threshold) ? 1 : 0;
+        float value = GetPressValue(action);
+        action->m_Pressed = (action->m_PrevValue < pressed_threshold && value >= pressed_threshold) ? 1 : 0;
+        action->m_Released = (action->m_PrevValue >= pressed_threshold && value < pressed_threshold) ? 1 : 0;
     }
 
     static void UpdateActionRepeat(Action* action, const Context* context, float dt)
     {
-        if (action->m_Value >= context->m_PressedThreshold)
+        if (GetPressValue(action) >= context->m_PressedThreshold)
         {
             if (action->m_Pressed)
             {
@@ -1093,6 +1103,7 @@ namespace dmInput
             dmHID::MousePacket* prev_packet = &mouse_binding->m_PreviousPacket;
             if (dmHID::GetMousePacket(mouse_binding->m_Mouse, packet))
             {
+                double scroll = dmHID::GetMouseScroll(mouse_binding->m_Mouse);
                 const dmArray<MouseTrigger>& triggers = mouse_binding->m_Triggers;
                 for (uint32_t i = 0; i < triggers.Size(); ++i)
                 {
@@ -1101,36 +1112,52 @@ namespace dmInput
                     dmHID::InputSource source = dmHID::INPUT_SOURCE_MOUSE;
                     switch (trigger.m_Input)
                     {
-                    case dmInputDDF::MOUSE_WHEEL_UP:
-                        v = (float) (packet->m_Wheel - prev_packet->m_Wheel);
-                        break;
-                    case dmInputDDF::MOUSE_WHEEL_DOWN:
-                        v = (float) -(packet->m_Wheel - prev_packet->m_Wheel);
-                        break;
-                    default:
-                    {
-                        dmHID::MouseButton button = MOUSE_BUTTON_MAP[trigger.m_Input];
-                        v = dmHID::GetMouseButton(packet, button) ? 1.0f : 0.0f;
-                        if (button == dmHID::MOUSE_BUTTON_LEFT && packet->m_LeftButtonFromTouch)
+                        case dmInputDDF::MOUSE_WHEEL_UP:
                         {
-                            source = dmHID::INPUT_SOURCE_TOUCH;
+                            v = packet->m_Wheel > prev_packet->m_Wheel ? 1.0f : 0.0f;
+                            break;
                         }
-                        break;
-                    }
+                        case dmInputDDF::MOUSE_WHEEL_DOWN:
+                        {
+                            v = packet->m_Wheel < prev_packet->m_Wheel ? 1.0f : 0.0f;
+                            break;
+                        }
+                        case dmInputDDF::MOUSE_SCROLL:
+                        {
+                            // Cancelling bursts can leave rounding errors even near zero.
+                            // Keep an absolute floor and scale with the accumulated scroll position.
+                            const double delta = scroll - mouse_binding->m_PreviousScroll;
+                            const double tolerance = dmMath::Max(1e-12, 128.0 * DBL_EPSILON * dmMath::Abs(scroll));
+                            v = dmMath::Abs(delta) <= tolerance ? 0.0f : (float)delta;
+                            break;
+                        }
+                        default:
+                        {
+                            dmHID::MouseButton button = MOUSE_BUTTON_MAP[trigger.m_Input];
+                            v = dmHID::GetMouseButton(packet, button) ? 1.0f : 0.0f;
+                            if (button == dmHID::MOUSE_BUTTON_LEFT && packet->m_LeftButtonFromTouch)
+                            {
+                                source = dmHID::INPUT_SOURCE_TOUCH;
+                            }
+
+                            break;
+                        }
                     }
 
-                    v = dmMath::Clamp(v, 0.0f, 1.0f);
                     Action* action = binding->m_Actions.Get(trigger.m_ActionId);
 
                     if (action != 0x0)
                     {
                         if (v != 0.0f)
                         {
-                            action->m_Source = source;
-                        }
-                        if (dmMath::Abs(action->m_Value) < v)
-                        {
-                            action->m_Value = v;
+                            // A shared scroll delta must never mask an active key, button or wheel step.
+                            const bool is_scroll = trigger.m_Input == dmInputDDF::MOUSE_SCROLL;
+                            if (!is_scroll || action->m_Value == 0.0f)
+                            {
+                                action->m_Source = source;
+                                action->m_Value = v;
+                                action->m_IsScroll = is_scroll;
+                            }
                         }
                         action->m_X = packet->m_PositionX;
                         action->m_Y = packet->m_PositionY;
@@ -1156,6 +1183,7 @@ namespace dmInput
                     }
                 }
 
+                mouse_binding->m_PreviousScroll = scroll;
                 *prev_packet = *packet;
             }
         }
@@ -1348,6 +1376,7 @@ namespace dmInput
                         // NOTE: We assume dmHID::MAX_TOUCH_COUNT for both source and destination here
                         assert(tn <= (int32_t) (sizeof(action->m_Touch) / sizeof(action->m_Touch[0])));
                         action->m_Value = 0;
+                        action->m_IsScroll = 0;
                         for (int j = 0; j < tn; ++j) {
                             action->m_Touch[j] = packet->m_Touches[j];
                             dmHID::Phase p = packet->m_Touches[j].m_Phase;

@@ -69,9 +69,10 @@ add_custom_target(input_test_data DEPENDS
 function(input_configure_test target)
   add_dependencies(${target} input_test_data)
 
-  # Include parent binary dir for generated headers (e.g. input/input_ddf.h)
-  target_include_directories(${target} PRIVATE
+  # Prefer this build's input and HID headers over the installed SDK.
+  target_include_directories(${target} BEFORE PRIVATE
       "${CMAKE_CURRENT_BINARY_DIR}/../../"
+      ${INPUT_HID_INCLUDE_DIR}
   )
 
   defold_target_link_libraries(${target} "${TARGET_PLATFORM}"
@@ -112,3 +113,14 @@ endfunction()
 
 input_configure_test(test_input)
 input_configure_test(test_input_api)
+
+if(TARGET_PLATFORM_OS STREQUAL "web")
+  # Exercise the browser's persistent wheel position through native HID and input.
+  defold_add_executable(test_input_web "${CMAKE_CURRENT_LIST_DIR}/test_input_web.cpp")
+  target_include_directories(test_input_web BEFORE PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/../../" ${INPUT_HID_INCLUDE_DIR})
+  if(TARGET platform AND DEFOLD_PLATFORM_BINARY_DIR)
+    target_include_directories(test_input_web BEFORE PRIVATE "${DEFOLD_PLATFORM_BINARY_DIR}/include")
+  endif()
+  defold_target_link_libraries(test_input_web "${TARGET_PLATFORM}" input hid platform dlib profile_null testmain)
+  defold_register_test_target(test_input_web ON "${INPUT_TEST_RUNTIME_DIR}")
+endif()

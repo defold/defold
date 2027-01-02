@@ -1433,6 +1433,340 @@ TEST_F(InputTest, SharedButtonSourcesFollowActiveInputs)
 }
 #endif
 
+// Fractional movement must reach the action iterator without changing the discrete wheel actions.
+TEST_F(InputTest, MouseScroll)
+{
+    dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+    dmInput::SetBinding(binding, m_TestDDF);
+    dmHID::HMouse mouse = dmHID::GetMouse(m_HidContext, 0);
+    dmHID::SetMousePosition(mouse, 20, 30);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_DT);
+
+    struct Step
+    {
+        double  m_Scroll;
+        int32_t m_Wheel;
+        float   m_Delta;
+        float   m_Up;
+        float   m_Down;
+    };
+    const Step steps[] = {
+        // Filter tiny deltas without suppressing wheel steps or changing the sign of larger deltas.
+        {  5e-13, 0,    0.0f, 0.0f, 0.0f },
+        {  0.0,   0,    0.0f, 0.0f, 0.0f },
+        {  1e-12, 1,    0.0f, 1.0f, 0.0f },
+        {  0.0,   0,    0.0f, 0.0f, 1.0f },
+        { -2e-12, 0, -2e-12f, 0.0f, 0.0f },
+        {  0.0,   0,  2e-12f, 0.0f, 0.0f },
+
+        {  0.25,  0,  0.25f, 0.0f, 0.0f },
+        {  0.50,  1,  0.25f, 1.0f, 0.0f },
+        {  0.75,  1,  0.25f, 0.0f, 0.0f },
+        {  0.25,  0, -0.50f, 0.0f, 1.0f },
+        { -2.00, -2, -2.25f, 0.0f, 1.0f },
+        {  1.50,  2,  3.50f, 1.0f, 0.0f },
+        {  1.50,  2,  0.00f, 0.0f, 0.0f },
+    };
+    const Step initial = {};
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(steps); ++i)
+    {
+        const Step& step = steps[i];
+        const Step& prev = i == 0 ? initial : steps[i - 1];
+        dmHID::SetMouseWheel(mouse, step.m_Wheel);
+        dmHID::TestSetMouseScroll(mouse, step.m_Scroll);
+        ASSERT_EQ(step.m_Scroll != prev.m_Scroll || step.m_Wheel != prev.m_Wheel, dmHID::Update(m_HidContext));
+        dmInput::UpdateBinding(binding, m_DT);
+        ASSERT_EQ(step.m_Up, dmInput::GetValue(binding, dmHashString64("up")));
+        ASSERT_EQ(step.m_Down, dmInput::GetValue(binding, dmHashString64("down")));
+
+        dmInput::ActionIterator iterator = dmInput::IterateActions(m_Context);
+        uint32_t count = 0;
+        while (dmInput::ActionIterateNext(&iterator))
+        {
+            if (dmInput::ActionGetId(&iterator) == dmHashString64("scroll"))
+            {
+                ++count;
+                ASSERT_EQ(step.m_Delta, dmInput::ActionGetValue(&iterator));
+                ASSERT_EQ(dmInput::ACTION_SOURCE_MOUSE, dmInput::ActionGetSource(&iterator));
+                ASSERT_FALSE(dmInput::ActionIsPressed(&iterator));
+                ASSERT_FALSE(dmInput::ActionIsReleased(&iterator));
+                ASSERT_FALSE(dmInput::ActionIsRepeated(&iterator));
+                const dmInput::InputAction* action = dmInput::GetInputAction(&iterator);
+                ASSERT_TRUE(action->m_PositionSet);
+                ASSERT_EQ(20.0f, action->m_Position.m_X);
+                ASSERT_EQ(30.0f, action->m_Position.m_Y);
+            }
+        }
+        ASSERT_EQ(step.m_Delta != 0.0f ? 1u : 0u, count);
+    }
+    dmInput::DeleteBinding(binding);
+}
+
+// Opposing precise events in one frame must not dispatch scroll or shared wheel actions due to roundoff.
+TEST_F(InputTest, MouseScrollSameFrameCancellation)
+{
+    dmInputDDF::MouseTrigger triggers[] = {
+        { dmInputDDF::MOUSE_SCROLL, "scroll" },
+        { dmInputDDF::MOUSE_WHEEL_UP, "up" },
+        { dmInputDDF::MOUSE_SCROLL, "up" },
+        { dmInputDDF::MOUSE_SCROLL, "down" },
+        { dmInputDDF::MOUSE_WHEEL_DOWN, "down" },
+    };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_MouseTrigger.m_Data = triggers;
+    ddf.m_MouseTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+    dmHID::HMouse mouse = dmHID::GetMouse(m_HidContext, 0);
+    const double starts[] = { 0.0, 10000000.0 };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(starts); ++i)
+    {
+        for (int sign = -1; sign <= 1; sign += 2)
+        {
+            double position = sign * starts[i];
+            dmHID::TestSetMouseScroll(mouse, position);
+            dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+            dmInput::SetBinding(binding, &ddf);
+
+            // macOS scales each precise event by 0.1 before accumulating it.
+            const int deltas[] = { 3, -2, -1 };
+            for (uint32_t j = 0; j < DM_ARRAY_SIZE(deltas); ++j)
+            {
+                position += sign * deltas[j] * 0.1;
+            }
+            dmHID::TestSetMouseScroll(mouse, position);
+            dmHID::Update(m_HidContext);
+            dmInput::UpdateBinding(binding, m_DT);
+            EXPECT_EQ(0.0f, dmInput::GetValue(binding, dmHashString64("scroll")));
+            EXPECT_EQ(0u, m_Context->m_InputActions.Size());
+
+            // Larger bursts can leave a residual even when the final position is near zero.
+            const double steps[] = { 0.1, 0.2 };
+            for (uint32_t j = 0; j < DM_ARRAY_SIZE(steps); ++j)
+            {
+                const double step = sign * steps[j];
+                for (int k = 0; k < 100; ++k)
+                {
+                    position += step;
+                }
+                position -= 100 * step;
+                dmHID::TestSetMouseScroll(mouse, position);
+                dmHID::Update(m_HidContext);
+                dmInput::UpdateBinding(binding, m_DT);
+                EXPECT_EQ(0.0f, dmInput::GetValue(binding, dmHashString64("scroll")));
+                EXPECT_EQ(0u, m_Context->m_InputActions.Size());
+            }
+
+            // A small genuine movement on the following frame must still be delivered.
+            const double delta = sign * (starts[i] == 0.0 ? 1e-10 : 1.0 / 1024.0);
+            dmHID::TestSetMouseScroll(mouse, position + delta);
+            dmHID::Update(m_HidContext);
+            dmInput::UpdateBinding(binding, m_DT);
+            EXPECT_EQ((float)delta, dmInput::GetValue(binding, dmHashString64("scroll")));
+            EXPECT_EQ(3u, m_Context->m_InputActions.Size());
+            dmInput::DeleteBinding(binding);
+        }
+    }
+}
+
+// Both wheel directions must keep their button value and transitions regardless of where a shared scroll trigger appears.
+TEST_F(InputTest, MouseScrollSharedWheel)
+{
+    dmInputDDF::MouseTrigger triggers[] = {
+        { dmInputDDF::MOUSE_SCROLL, "scroll_first" },
+        { dmInputDDF::MOUSE_WHEEL_UP, "scroll_first" },
+        { dmInputDDF::MOUSE_WHEEL_DOWN, "scroll_first" },
+        { dmInputDDF::MOUSE_WHEEL_UP, "scroll_last" },
+        { dmInputDDF::MOUSE_WHEEL_DOWN, "scroll_last" },
+        { dmInputDDF::MOUSE_SCROLL, "scroll_last" },
+        { dmInputDDF::MOUSE_SCROLL, "scroll" },
+    };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_MouseTrigger.m_Data = triggers;
+    ddf.m_MouseTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+    dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+    dmInput::SetBinding(binding, &ddf);
+    dmHID::HMouse mouse = dmHID::GetMouse(m_HidContext, 0);
+    const dmhash_t shared[] = { dmHashString64("scroll_first"), dmHashString64("scroll_last") };
+    const int32_t directions[] = { 1, -1 };
+    int32_t wheel = 0;
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(directions); ++i)
+    {
+        // A single step, a continued multi-step scroll, then an idle frame.
+        const int32_t deltas[] = { directions[i], 2 * directions[i], 0 };
+        for (uint32_t frame = 0; frame < DM_ARRAY_SIZE(deltas); ++frame)
+        {
+            wheel += deltas[frame];
+            dmHID::SetMouseWheel(mouse, wheel);
+            dmHID::Update(m_HidContext);
+            dmInput::UpdateBinding(binding, 0.5f);
+            ASSERT_EQ((float)deltas[frame], dmInput::GetValue(binding, dmHashString64("scroll")));
+            for (uint32_t j = 0; j < DM_ARRAY_SIZE(shared); ++j)
+            {
+                const dmInput::Action* action = dmInput::GetAction(binding, shared[j]);
+                ASSERT_EQ(dmHID::INPUT_SOURCE_MOUSE, action->m_Source);
+                ASSERT_EQ(frame < 2 ? 1.0f : 0.0f, action->m_Value);
+                ASSERT_EQ(frame == 0, action->m_Pressed);
+                ASSERT_EQ(frame == 1, action->m_Repeated);
+                ASSERT_EQ(frame == 2, action->m_Released);
+            }
+        }
+    }
+    dmInput::DeleteBinding(binding);
+}
+
+// Scrolling while holding a shared button must not release it, restart its repeat timer, or press it again.
+TEST_F(InputTest, MouseScrollSharedButton)
+{
+    dmInputDDF::MouseTrigger triggers[] = {
+        { dmInputDDF::MOUSE_BUTTON_LEFT, "shared" },
+        { dmInputDDF::MOUSE_SCROLL, "shared" },
+    };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_MouseTrigger.m_Data = triggers;
+    ddf.m_MouseTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+    dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+    dmInput::SetBinding(binding, &ddf);
+    dmHID::HMouse mouse = dmHID::GetMouse(m_HidContext, 0);
+    const dmInput::Action* action = dmInput::GetAction(binding, dmHashString64("shared"));
+
+    dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_LEFT, true);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_TRUE(action->m_Pressed);
+
+    dmHID::TestSetMouseScroll(mouse, -2.5);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, 0.5f);
+    ASSERT_FALSE(action->m_Released);
+    ASSERT_TRUE(action->m_Repeated);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_FALSE(action->m_Pressed);
+
+    dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_LEFT, false);
+    dmHID::TestSetMouseScroll(mouse, -2.25);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_TRUE(action->m_Released);
+    ASSERT_EQ(0.25f, action->m_Value);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_FALSE(action->m_Released);
+    dmInput::DeleteBinding(binding);
+}
+
+// A suppressed scroll must preserve the touch source through press, repeat and release in either binding order.
+TEST_F(InputTest, MouseScrollSharedTouchSource)
+{
+    dmInputDDF::MouseTrigger triggers[] = {
+        { dmInputDDF::MOUSE_BUTTON_LEFT, "button_first" },
+        { dmInputDDF::MOUSE_SCROLL, "button_first" },
+        { dmInputDDF::MOUSE_SCROLL, "scroll_first" },
+        { dmInputDDF::MOUSE_BUTTON_LEFT, "scroll_first" },
+    };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_MouseTrigger.m_Data = triggers;
+    ddf.m_MouseTrigger.m_Count = DM_ARRAY_SIZE(triggers);
+    dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+    dmInput::SetBinding(binding, &ddf);
+    dmHID::HMouse mouse = dmHID::GetMouse(m_HidContext, 0);
+    const dmhash_t shared[] = { dmHashString64("button_first"), dmHashString64("scroll_first") };
+
+    // Scroll on press and repeat, release without scrolling, then scroll alone.
+    struct Step
+    {
+        bool               m_Down;
+        double             m_Scroll;
+        float              m_Value;
+        dmHID::InputSource m_Source;
+    };
+    const Step steps[] = {
+        { true,   0.125, 1.0f,  dmHID::INPUT_SOURCE_TOUCH },
+        { true,  -0.125, 1.0f,  dmHID::INPUT_SOURCE_TOUCH },
+        { false, -0.125, 0.0f,  dmHID::INPUT_SOURCE_TOUCH },
+        { false,  0.125, 0.25f, dmHID::INPUT_SOURCE_MOUSE },
+    };
+    for (uint32_t frame = 0; frame < DM_ARRAY_SIZE(steps); ++frame)
+    {
+        const Step& step = steps[frame];
+        dmHID::SetMouseButton(mouse, dmHID::MOUSE_BUTTON_LEFT, step.m_Down);
+        dmHID::TestSetMouseLeftButtonFromTouch(mouse, step.m_Down);
+        dmHID::TestSetMouseScroll(mouse, step.m_Scroll);
+        dmHID::Update(m_HidContext);
+        dmInput::UpdateBinding(binding, 0.5f);
+        for (uint32_t i = 0; i < DM_ARRAY_SIZE(shared); ++i)
+        {
+            const dmInput::Action* action = dmInput::GetAction(binding, shared[i]);
+            EXPECT_EQ(step.m_Source, action->m_Source);
+            ASSERT_EQ(step.m_Value, action->m_Value);
+            ASSERT_EQ(frame == 0, action->m_Pressed);
+            ASSERT_EQ(frame == 1, action->m_Repeated);
+            ASSERT_EQ(frame == 2, action->m_Released);
+        }
+    }
+    dmInput::DeleteBinding(binding);
+}
+
+#if DM_HAVE_KEYBOARD_SUPPORT
+// Scrolling while a shared key is held must not attribute its repeat or subsequent release to the mouse.
+TEST_F(InputTest, MouseScrollSharedKeySource)
+{
+    dmInputDDF::KeyTrigger key = { dmInputDDF::KEY_0, "shared" };
+    dmInputDDF::MouseTrigger scroll = { dmInputDDF::MOUSE_SCROLL, "shared" };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_KeyTrigger.m_Data = &key;
+    ddf.m_KeyTrigger.m_Count = 1;
+    ddf.m_MouseTrigger.m_Data = &scroll;
+    ddf.m_MouseTrigger.m_Count = 1;
+    dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+    dmInput::SetBinding(binding, &ddf);
+    dmHID::HKeyboard keyboard = dmHID::GetKeyboard(m_HidContext, 0);
+    const dmInput::Action* action = dmInput::GetAction(binding, dmHashString64("shared"));
+
+    dmHID::SetKey(keyboard, dmHID::KEY_0, true);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_TRUE(action->m_Pressed);
+
+    dmHID::TestSetMouseScroll(dmHID::GetMouse(m_HidContext, 0), 2.5);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, 0.5f);
+    ASSERT_TRUE(action->m_Repeated);
+    ASSERT_EQ(1.0f, action->m_Value);
+    EXPECT_EQ(dmHID::INPUT_SOURCE_KEYBOARD, action->m_Source);
+
+    dmHID::SetKey(keyboard, dmHID::KEY_0, false);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_TRUE(action->m_Released);
+    EXPECT_EQ(dmHID::INPUT_SOURCE_KEYBOARD, action->m_Source);
+    dmInput::DeleteBinding(binding);
+}
+#endif
+
+// A new binding starts at the current position and must retain small deltas after long scrolling sessions.
+TEST_F(InputTest, MouseScrollInitialPosition)
+{
+    dmHID::HMouse mouse = dmHID::GetMouse(m_HidContext, 0);
+    dmHID::SetMouseWheel(mouse, 10000000);
+    dmHID::Update(m_HidContext);
+    dmInputDDF::MouseTrigger trigger = { dmInputDDF::MOUSE_SCROLL, "scroll" };
+    dmInputDDF::InputBinding ddf = {};
+    ddf.m_MouseTrigger.m_Data = &trigger;
+    ddf.m_MouseTrigger.m_Count = 1;
+    dmInput::HBinding binding = dmInput::NewBinding(m_Context);
+    dmInput::SetBinding(binding, &ddf);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_EQ(0u, m_Context->m_InputActions.Size());
+
+    // Two polls before the next binding update should deliver only the net change.
+    dmHID::TestSetMouseScroll(mouse, 10000000.25);
+    dmHID::Update(m_HidContext);
+    dmHID::TestSetMouseScroll(mouse, 9999999.875);
+    dmHID::Update(m_HidContext);
+    dmInput::UpdateBinding(binding, m_DT);
+    ASSERT_EQ(-0.125f, dmInput::GetValue(binding, dmHashString64("scroll")));
+    dmInput::DeleteBinding(binding);
+}
+
 // Verifies wheel releases retain mouse source even without a new wheel delta.
 TEST_F(InputTest, WheelSourceRelease)
 {

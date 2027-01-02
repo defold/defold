@@ -240,6 +240,9 @@ namespace dmHID
      */
     bool IsMouseConnected(HMouse mouse);
 
+    // The full scroll position is kept separate from the SDK's integer MousePacket::m_Wheel.
+    double GetMouseScroll(HMouse mouse);
+
     /**
      * Check if the supplied gamepad is connected or not.
      *

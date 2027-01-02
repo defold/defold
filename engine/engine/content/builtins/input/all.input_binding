@@ -507,6 +507,10 @@ mouse_trigger {
   action: "mouse_wheel_down"
 }
 mouse_trigger {
+  input: MOUSE_SCROLL
+  action: "mouse_scroll"
+}
+mouse_trigger {
   input: MOUSE_BUTTON_LEFT
   action: "mouse_button_left"
 }

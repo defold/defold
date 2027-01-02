@@ -14,6 +14,8 @@ add_compile_definitions(DLIB_LOG_DOMAIN="HID")
 
 # Sources
 set(HID_SRC_DIR "${CMAKE_CURRENT_LIST_DIR}/src")
+set(HID_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/include")
+configure_file("${HID_SRC_DIR}/hid.h" "${HID_GENERATED_INCLUDE_DIR}/hid/hid.h" COPYONLY)
 set(HID_DEPENDENCIES dlib)
 set(HID_NULL_DEPENDENCIES
     dlib
@@ -64,6 +66,11 @@ if(TARGET_PLATFORM MATCHES "^(arm64-macos|x86_64-macos|arm64-ios|arm64_sim-ios)$
 endif()
 defold_target_link_libraries(hid "${TARGET_PLATFORM}" SCOPE PUBLIC ${HID_DEPENDENCIES})
 defold_target_link_platform(hid "${TARGET_PLATFORM}" SCOPE PUBLIC)
+# Both targets compiling hid_native.cpp need the current window.hpp ahead of an installed SDK.
+if(TARGET platform AND DEFOLD_PLATFORM_BINARY_DIR)
+    set(HID_PLATFORM_INCLUDE_DIR "${DEFOLD_PLATFORM_BINARY_DIR}/include")
+    target_include_directories(hid BEFORE PRIVATE "${HID_PLATFORM_INCLUDE_DIR}")
+endif()
 if(DEFOLD_PLATFORM_HID_LIBS)
     target_link_libraries(hid PUBLIC ${DEFOLD_PLATFORM_HID_LIBS})
 endif()
@@ -113,7 +120,9 @@ endif()
 # ===================== Tests =====================
 
 if(BUILD_TESTS)
+    configure_file("${HID_SRC_DIR}/test/hid_test.hpp" "${HID_GENERATED_INCLUDE_DIR}/hid/hid_test.hpp" COPYONLY)
     defold_add_library(hid_test STATIC "${HID_SRC_DIR}/test/hid_test.cpp")
+    target_include_directories(hid_test BEFORE PRIVATE "${HID_GENERATED_INCLUDE_DIR}")
     defold_target_link_libraries(hid_test "${TARGET_PLATFORM}" SCOPE PUBLIC dlib)
     add_dependencies(hid_test hid_sdk_headers)
     defold_add_sdk_headers_target(hid_test_sdk_headers
@@ -143,7 +152,7 @@ if(BUILD_TESTS)
             "${HID_SRC_DIR}/native/hid_native.cpp"
             "${HID_SRC_DIR}/test/test_hid_native.cpp"
         )
-        target_include_directories(test_hid_native PRIVATE "${HID_SRC_DIR}")
+        target_include_directories(test_hid_native BEFORE PRIVATE "${HID_SRC_DIR}" ${HID_PLATFORM_INCLUDE_DIR})
         defold_target_link_libraries(test_hid_native "${TARGET_PLATFORM}" platform_null dlib profile_null testmain)
         defold_target_link_socket(test_hid_native "${TARGET_PLATFORM}" PRIVATE)
         defold_register_test_target(test_hid_native ON "${CMAKE_CURRENT_LIST_DIR}")

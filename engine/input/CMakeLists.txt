@@ -38,6 +38,11 @@ add_library(input STATIC
 target_compile_definitions(input PRIVATE "DLIB_LOG_DOMAIN=\"INPUT\"")
 
 target_include_directories(input PUBLIC ${INPUT_SRC_DIR} ${CMAKE_CURRENT_BINARY_DIR})
+# Prefer this build's HID headers even if another build updated the shared SDK more recently.
+if(TARGET hid AND DEFOLD_HID_BINARY_DIR)
+    set(INPUT_HID_INCLUDE_DIR "${DEFOLD_HID_BINARY_DIR}/include")
+    target_include_directories(input BEFORE PRIVATE "${INPUT_HID_INCLUDE_DIR}")
+endif()
 defold_target_link_libraries(input "${TARGET_PLATFORM}" SCOPE PUBLIC ${INPUT_DEPENDENCIES})
 add_dependencies(input input_proto_headers input_proto_py)
 

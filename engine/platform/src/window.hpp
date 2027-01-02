@@ -105,6 +105,8 @@ namespace dmPlatform
     int32_t        GetKey(HWindow window, int32_t code);
     int32_t        GetMouseButton(HWindow window, int32_t button);
     int32_t        GetMouseWheel(HWindow window);
+    // Cumulative vertical position in wheel steps, including fractional movement.
+    double         GetMouseScroll(HWindow window);
     void           GetMousePosition(HWindow window, int32_t* x, int32_t* y);
     bool           IsMouseLeftButtonFromTouch(HWindow window);
     bool           IsMousePositionFromTouch(HWindow window);

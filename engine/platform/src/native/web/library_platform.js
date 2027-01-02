@@ -35,6 +35,7 @@ var LibraryDefoldPlatform = {
     touchFunc: null,
     params: null,
     wheelPos: 0,
+    scrollY: 0,
     buttons: 0,
     mouseLeftButtonFromTouch: false,
     mousePositionFromTouch: false,
@@ -551,7 +552,16 @@ var LibraryDefoldPlatform = {
     onMouseWheel: function(event) {
       if (!DefoldPlatform.isCanvasActive(event)) { return; }
 
-      DefoldPlatform.wheelPos += Browser.getMouseWheelDelta(event);
+      var delta = Browser.getMouseWheelDelta(event);
+      DefoldPlatform.wheelPos += delta;
+
+      // The legacy wheelDelta falls back to X when Y is zero. Keep that behavior for wheel buttons only.
+      if (event.type === 'mousewheel' && typeof event.wheelDeltaY === 'number') {
+        delta = event.wheelDeltaY / 120;
+      } else if (event.type === 'DOMMouseScroll' && event.axis !== undefined && event.axis === event.HORIZONTAL_AXIS) {
+        delta = 0;
+      }
+      DefoldPlatform.scrollY += delta;
 
       if (event.target == Module["canvas"]) {
         if (DefoldPlatform.mouseWheelFunc) {
@@ -1147,6 +1157,10 @@ var LibraryDefoldPlatform = {
   // I believe it is not possible to move the mouse with javascript
   dmNativeGetMouseWheel: function() {
     return DefoldPlatform.wheelPos;
+  },
+
+  dmNativeGetMouseScroll: function() {
+    return DefoldPlatform.scrollY;
   },
 
   dmNativeSetCursorVisible: function(visible) {

@@ -561,6 +561,11 @@ namespace dmPlatform
         return (int32_t)round(window->m_Scroll);
     }
 
+    double GetMouseScroll(HWindow window)
+    {
+        return window->m_Scroll;
+    }
+
     void SetKeyboardCharCallback(HWindow window, FWindowAddKeyboardCharCallback cb, void* data)
     {
         window->m_InputCallbacks.m_CharCallback = cb;
