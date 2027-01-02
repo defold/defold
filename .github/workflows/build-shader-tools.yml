@@ -45,7 +45,7 @@ jobs:
           python-version: '3.13'
 
       - name: Install CMake and Ninja
-        uses: lukka/get-cmake@f86dd60acae0d132056913e248bdabf0e0580b7a # v4.4.5
+        uses: lukka/get-cmake@a1a8216777d3cbbf5602c73b9ddd3e98257ecdc4 # v4.5.1
 
       - name: Setup MSVC
         if: runner.os == 'Windows'
