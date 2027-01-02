@@ -156,8 +156,9 @@ namespace dmRig
         // A source owns playback. Followers keep their own mesh and optional overlays.
         HRigInstance                     m_PoseSource;
         uint32_t                         m_EnabledFollowers;
-        // Local transforms retained only for an outgoing channel crossfade.
+        // Local transforms and mesh-specific weights retained for an outgoing channel crossfade.
         dmArray<dmTransform::Transform>  m_BlendFromPose;
+        dmArray<float>                   m_BlendFromMorphWeights;
 
         /// Rig input data
         const dmArray<RigBone>*         m_BindPose;
