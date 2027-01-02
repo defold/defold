@@ -2563,6 +2563,120 @@ static dmRig::HRigInstance CreateMorphOnlyRigInstance(dmRig::HRigContext ctx, dm
     return inst;
 }
 
+// A rotated child of a non-uniformly scaled parent must be skinned with the parent's shear.
+TEST_F(RigContextTest, PoseMatrixNonUniformParentScale)
+{
+    const uint64_t model_id = dmHashString64("test");
+    dmRigDDF::MeshSet* mesh_set = NewMorphMeshSet(model_id, 0);
+    dmRigDDF::AnimationSet* animation_set = NewEmptyAnimationSet();
+
+    const uint32_t bone_count = 2;
+    dmRigDDF::Skeleton* skeleton = new dmRigDDF::Skeleton();
+    skeleton->m_Bones.m_Data = new dmRigDDF::Bone[bone_count];
+    skeleton->m_Bones.m_Count = bone_count;
+
+    dmRigDDF::Bone& parent = skeleton->m_Bones.m_Data[0];
+    parent.m_Parent = dmRig::INVALID_BONE_INDEX;
+    parent.m_Id = 0;
+    parent.m_Length = 0.0f;
+    parent.m_Local.SetIdentity();
+    parent.m_Local.SetTranslation(Vector3(0.0f, 1.0f, 0.0f));
+
+    dmRigDDF::Bone& child = skeleton->m_Bones.m_Data[1];
+    child.m_Parent = 0;
+    child.m_Id = 1;
+    child.m_Length = 1.0f;
+    child.m_Local.SetIdentity();
+    child.m_Local.SetTranslation(Vector3(0.0f, 2.0f, 0.0f));
+    child.m_Local.SetRotation(Quat::rotationX((float)M_PI / 2.0f));
+
+    CalcWorldTransforms(skeleton->m_Bones.m_Data, bone_count);
+    for (uint32_t i = 0; i < bone_count; ++i)
+    {
+        dmRigDDF::Bone& bone = skeleton->m_Bones.m_Data[i];
+        bone.m_InverseBindPose = dmTransform::Inv(bone.m_World);
+    }
+
+    dmArray<dmRig::RigBone> bind_pose;
+    dmRig::CopyBindPose(*skeleton, bind_pose);
+    dmHashTable64<uint32_t> bone_indices;
+    bone_indices.SetCapacity(2, bone_count);
+    for (uint32_t i = 0; i < bone_count; ++i)
+    {
+        bone_indices.Put(skeleton->m_Bones[i].m_Id, i);
+    }
+
+    dmRig::InstanceCreateParams create_params = {};
+    create_params.m_BindPose = &bind_pose;
+    create_params.m_BoneIndices = &bone_indices;
+    create_params.m_Skeleton = skeleton;
+    create_params.m_MeshSet = mesh_set;
+    create_params.m_AnimationSet = animation_set;
+    create_params.m_ModelId = model_id;
+    dmRig::HRigInstance instance = 0x0;
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::InstanceCreate(m_Context, create_params, &instance));
+    ASSERT_NE(dmRig::INVALID_POSE_MATRIX_CACHE_ENTRY, dmRig::AcquirePoseMatrixCacheEntry(m_Context, instance));
+    const dmRig::PoseMatrixCache* cache = dmRig::GetPoseMatrixCache(m_Context);
+    const uint32_t cache_offset = dmRig::GetPoseMatrixCacheDataOffset(m_Context, instance);
+
+    // A vertex weighted to the child, one unit along the child's Y axis
+    const Point3 vertex(0.0f, 3.0f, 1.0f);
+
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 1.0f));
+    ASSERT_EQ(Vector3(0.0f, 3.0f, 1.0f), (cache->m_PoseMatrices[cache_offset + 1] * vertex).getXYZ());
+
+    // The child's Y axis is the parent's Z axis, so the stretch moves the vertex away from the child
+    dmArray<dmRig::BonePose>& pose = *dmRig::GetPose(instance);
+    pose[0].m_Local.SetScale(Vector3(1.0f, 1.0f, 2.0f));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 1.0f));
+    ASSERT_EQ(Vector3(0.0f, 3.0f, 2.0f), (cache->m_PoseMatrices[cache_offset + 1] * vertex).getXYZ());
+    ASSERT_EQ(Vector3(0.0f, 1.0f, 0.0f), (cache->m_PoseMatrices[cache_offset] * Point3(0.0f, 1.0f, 0.0f)).getXYZ());
+    // The same point, given in the child's space
+    ASSERT_EQ(Vector3(0.0f, 3.0f, 2.0f), (dmRig::GetBoneMatrix(instance, 1) * Point3(0.0f, 1.0f, 0.0f)).getXYZ());
+
+    // A node above the root moves the root's world transform but not its local one
+    skeleton->m_Bones[0].m_World.SetTranslation(Vector3(0.0f, 5.0f, 0.0f));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 1.0f));
+    ASSERT_EQ(Vector3(0.0f, 7.0f, 2.0f), (cache->m_PoseMatrices[cache_offset + 1] * vertex).getXYZ());
+    ASSERT_EQ(Vector3(0.0f, 5.0f, 0.0f), dmRig::GetBoneMatrix(instance, 0).getTranslation());
+    ASSERT_EQ(Vector3(0.0f, 7.0f, 2.0f), (dmRig::GetBoneMatrix(instance, 1) * Point3(0.0f, 1.0f, 0.0f)).getXYZ());
+
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::InstanceDestroy(m_Context, instance));
+    DeleteRigData(mesh_set, skeleton, animation_set);
+}
+
+// Until the first pose update, a bone keeps the skeleton's world transform, which may include
+// nodes that are missing from the local transforms. Composing it would move unanimated meshes.
+TEST_F(RigInstanceTest, BoneMatrixBeforePoseUpdate)
+{
+    dmRig::BonePose& bone = (*dmRig::GetPose(m_Instance))[1];
+    ASSERT_NE(dmRig::INVALID_BONE_INDEX, bone.m_ParentIndex);
+    bone.m_World.SetTranslation(Vector3(0.0f, 10.0f, 0.0f));
+    ASSERT_EQ(Vector3(0.0f, 10.0f, 0.0f), dmRig::GetBoneMatrix(m_Instance, 1).getTranslation());
+
+    // CPU skinning uses the same matrices
+    dmRig::RigModelVertex vertices[4];
+    ASSERT_EQ(4 * 3u, m_FirstMesh->m_Positions.m_Count);
+    dmRig::GenerateVertexData(m_Context, m_Instance, m_FirstMesh, Matrix4::identity(), vertices);
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        const float* position = &m_FirstMesh->m_Positions[i * 3];
+        Vector4 expected(0.0f);
+        for (uint32_t j = 0; j < 4; ++j)
+        {
+            const uint32_t bone_index = m_FirstMesh->m_BoneIndices[i * 4 + j];
+            const Matrix4 skin_matrix = dmRig::GetBoneMatrix(m_Instance, bone_index) * m_BindPose[bone_index].m_ModelToLocal;
+            expected += skin_matrix * Point3(position[0], position[1], position[2]) * m_FirstMesh->m_Weights[i * 4 + j];
+        }
+        ASSERT_EQ(expected.getXYZ(), Vector3(vertices[i].pos[0], vertices[i].pos[1], vertices[i].pos[2]));
+    }
+
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(m_Instance, dmHashString64("valid"), dmRig::PLAYBACK_LOOP_FORWARD, 0.0f, 0.0f, 1.0f));
+    dmRig::Update(m_Context, 0.0f);
+    ASSERT_EQ(bone.m_World.GetTranslation(), dmRig::GetBoneMatrix(m_Instance, 1).getTranslation());
+    ASSERT_NE(10.0f, bone.m_World.GetTranslation().getY());
+}
+
 static void CountPoseUpdate(void* user_data, void*)
 {
     ++*(uint32_t*)user_data;

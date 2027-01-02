@@ -66,6 +66,16 @@ namespace dmRig
     Result          CancelAnimation(HRigInstance instance, HAnimationLayer layer);
 
     /**
+     * Gets the model space matrix of a bone, composed the same way as the skinning matrices.
+     * Unlike BonePose::m_World, it keeps the shear from non-uniformly scaled parents.
+     * Before the first pose update, it is the skeleton's world transform of the bone
+     * @param instance The rig instance
+     * @param bone_index The bone index
+     * @return The bone to model space matrix
+     */
+    dmVMath::Matrix4 GetBoneMatrix(HRigInstance instance, uint32_t bone_index);
+
+    /**
      * Gets the pose matrix cache data pointer and number of matrices in the cache
      * @param context The rig context
      * @param pose_matrices A pointer to where the pose matrix pointer will be stored
