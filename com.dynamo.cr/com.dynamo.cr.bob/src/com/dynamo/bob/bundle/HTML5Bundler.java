@@ -187,6 +187,7 @@ public class HTML5Bundler implements IBundler {
 
         // When running "Build HTML and Launch" we need to ignore the archive location prefix/suffix.
         boolean localLaunch = project.option("local-launch", "false").equals("true");
+        properties.put("DEFOLD_EDITOR_LOG_TOKEN", localLaunch ? project.option("editor-log-token", "") : "");
         if (localLaunch) {
             properties.put("DEFOLD_ARCHIVE_LOCATION_PREFIX", "archive");
             properties.put("DEFOLD_ARCHIVE_LOCATION_SUFFIX", "");

@@ -32,7 +32,7 @@
             [util.coll :as coll])
   (:import [com.dynamo.discovery MDNS MDNS$Logger MDNSServiceInfo]
            [java.io ByteArrayOutputStream]
-           [java.net InetAddress NetworkInterface URL URLConnection]
+           [java.net InetAddress NetworkInterface SocketException URL URLConnection]
            [java.util UUID]
            [java.util.concurrent TimeUnit]))
 
@@ -489,6 +489,17 @@
                   :user-data :new-local-engine}
                  separator]
                 mdns-options))))))
+
+(defn lan-addresses []
+  (try
+    (coll/into-> (MDNS/getMCastInterfaces) []
+      (mapcat MDNS/getIPv4Addresses)
+      (filter InetAddress/.isSiteLocalAddress)
+      (map InetAddress/.getHostAddress)
+      (distinct))
+    (catch SocketException _
+      ;; An interface can disappear while we enumerate its addresses.
+      [])))
 
 (defn- locate-device [ip port]
   (when (coll/not-empty ip)

@@ -419,6 +419,92 @@ function loadLoaderEnvironment(hasWebGPU = false, verifySize = true, parameters 
     return context;
 }
 
+function setupEditorLogs(origin = "http://localhost:53121") {
+    const context = loadLoaderEnvironment(false, true, {
+        DEFOLD_EDITOR_LOG_TOKEN: "launch-token", "html5.retry_count": 1, "html5.retry_time": 1
+    });
+    const timers = [], output = [];
+    context.window.location = new URL(origin + "/html5/index.html");
+    context.console = { log: text => output.push(text), error: text => output.push(text) };
+    context.setTimeout = (callback, delay) => timers.push({ callback, delay });
+    context.Module.setupCanvas = () => {};
+    context.ProgressView.addProgress = () => {};
+    context.CUSTOM_PARAMETERS.resize_window_callback = null;
+    context.GameStartup.run = async () => {};
+
+    async function flush(status = 204) {
+        assert.strictEqual(timers.length, 1);
+        const requests = [];
+        context.fetch = async (url, options) => {
+            requests.push({ url, ...options });
+            if (status === "offline") throw new Error("Network interruption");
+            return new Response(null, { status: await status });
+        };
+        await timers.shift().callback();
+        assert.strictEqual(requests.length, 1);
+        return requests[0];
+    }
+    return { context, output, timers, flush, load: () => context.EngineLoader.load("canvas", "game") };
+}
+
+// The same editor build must send logs to the page's origin when opened from another device.
+async function testLoaderEditorLogOrigin() {
+    for (const origin of ["http://192.168.1.23:53121", "http://127.0.0.1:53122", "https://[2001:db8::1]:8443"]) {
+        const { context, load, flush } = setupEditorLogs(origin);
+        await load();
+        context.Module.print("message");
+        assert.strictEqual((await flush()).url, origin + "/console");
+    }
+}
+
+// Restarting with a POST in flight must preserve log order and call template callbacks exactly once.
+async function testLoaderEditorLogging() {
+    const { context, load, output, timers, flush } = setupEditorLogs();
+    const module = context.Module;
+    module.print = function(text, tag) {
+        assert.strictEqual(this, module);
+        output.push([tag, text]);
+    };
+    module.printErr = text => output.push(["error", text]);
+    await load();
+    module.print("first\n", "log");
+    module.printErr("error\ntrace");
+    const status = deferred();
+    const sending = flush(status.promise);
+    module.print("second", "log");
+    await load();
+    module.printErr("third");
+    assert.strictEqual(timers.length, 0);
+    status.resolve(204);
+    const first = await sending;
+    assert.strictEqual(first.method, "POST");
+    assert.strictEqual(first.mode, "same-origin");
+    assert.strictEqual(first.headers["X-Defold-Log-Token"], "launch-token");
+    assert.strictEqual(first.body, "first\nerror\ntrace\n");
+    assert.strictEqual((await flush()).body, "second\nthird\n");
+    module.print("stale", "log");
+    await flush(403);
+    module.printErr("after rebuild");
+    assert.strictEqual(timers.length, 0);
+    assert.deepStrictEqual(output, [["log", "first\n"], ["error", "error\ntrace"],
+                                   ["log", "second"], ["error", "third"], ["log", "stale"], ["error", "after rebuild"]]);
+}
+
+// A noisy game or disconnected editor must not block or break browser logging.
+async function testLoaderEditorLogLimits() {
+    const { context, load, output, timers, flush } = setupEditorLogs();
+    await load();
+    context.Module.print("message");
+    context.Module.print("x".repeat(65536));
+    assert.match((await flush("offline")).body, /^message\nWARNING:ENGINE: .*1 .*\n$/);
+    context.Module.print("next");
+    assert.strictEqual(timers[0].delay, context.FileLoader.options.retryInterval);
+    assert.strictEqual((await flush("offline")).body, "next\n");
+    context.Module.print("browser only");
+    assert.strictEqual(timers.length, 0);
+    assert.deepStrictEqual(output, ["message", "x".repeat(65536), "next", "browser only"]);
+}
+
 function loadResizeEnvironment(settings = {}, scaleMode = "stretch") {
     const context = loadLoaderEnvironment(false, true, {
         "display.width": 640, "display.height": 480, "display.high_dpi": true,
@@ -3427,6 +3513,7 @@ function testMixedTouchAndMouseSources() {
 async function runTests() {
     for (const test of [testWindowCloseAndReopen, testWebGLContextCreationFailure, testWebGLDepthStencil, testGraphicsFallbackCanvasListeners,
                        testGamepadCapabilitiesAndInput, testLoaderFullscreenToggle,
+                       testLoaderEditorLogOrigin, testLoaderEditorLogging, testLoaderEditorLogLimits,
                        testModifierKeyEvents, testModifierPhysicalKeyCodes, testKeyboardMappingFallbacks,
                        testRemappedModifierKeys,
                        testPunctuationPhysicalKeyCodes,

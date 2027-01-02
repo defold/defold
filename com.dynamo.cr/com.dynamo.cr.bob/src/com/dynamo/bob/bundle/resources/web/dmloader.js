@@ -741,6 +741,10 @@ var GameStartup = {
     },
     start: function(descriptionUrl, exeName) {
         const session = this.begin();
+        {{#DEFOLD_EDITOR_LOG_TOKEN}}
+        // Custom HTML templates can replace Module.print and printErr before starting the game.
+        forwardEditorLogs(session.scope);
+        {{/DEFOLD_EDITOR_LOG_TOKEN}}
         session.engine = EngineLoader.selectEngine(exeName || CUSTOM_PARAMETERS['exe_name']);
         session.ready = this.track(session, this.run(session, descriptionUrl));
         return session.ready;
@@ -1619,6 +1623,81 @@ var Module = {
         }
     },
 };
+
+{{#DEFOLD_EDITOR_LOG_TOKEN}}
+// Keep one queue per page so a loader restart cannot overtake an in-flight batch.
+var forwardEditorLogs = (function() {
+    let pending = "";
+    let busy = false;
+    let enabled = true;
+    let failures = 0;
+    let dropped = 0;
+
+    // Keep only one request in flight so stdout and stderr stay in order.
+    function scheduleFlush() {
+        if (busy) return;
+        busy = true;
+        setTimeout(flush, failures ? FileLoader.options.retryInterval : 50);
+    }
+
+    async function flush() {
+        const body = pending + (dropped ? "WARNING:ENGINE: Skipped " + dropped + " messages in the editor console.\n" : "");
+        pending = "";
+        dropped = 0;
+        try {
+            // Another device can open the same build using the editor's LAN address.
+            const response = await fetch(window.location.origin + "/console", {
+                method: "POST",
+                mode: "same-origin",
+                headers: { "X-Defold-Log-Token": "{{DEFOLD_EDITOR_LOG_TOKEN}}" },
+                body
+            });
+            // Finish the response before sending the next batch.
+            await response.text();
+            enabled = response.ok;
+            failures = 0;
+        } catch {
+            // The editor may have received this batch. Only send new messages.
+            enabled = ++failures <= FileLoader.options.retryCount;
+        }
+        busy = false;
+        if (!enabled) pending = "";
+        else if (pending || dropped) scheduleFlush();
+    }
+
+    function enqueue(text) {
+        if (!enabled || typeof text !== "string") return;
+        const line = text.endsWith("\n") ? text : text + "\n";
+        // Bound the queue if the editor cannot keep up. JavaScript measures
+        // string length in UTF-16 code units, each of which requires at most
+        // three bytes when encoded as UTF-8. This limits the queued messages
+        // to 192 KiB of UTF-8 data.
+        if (pending.length + line.length > 64 * 1024) {
+            ++dropped;
+        } else {
+            pending += line;
+        }
+        scheduleFlush();
+    }
+
+    // Mirror engine output to the launching editor, keeping the browser console intact.
+    return function(scope) {
+        if (window.location.protocol !== "http:" && window.location.protocol !== "https:") return;
+        for (const name of ["print", "printErr"]) {
+            const print = Module[name];
+            function mirror(text) {
+                const result = print.apply(this, arguments);
+                enqueue(text);
+                return result;
+            }
+            Module[name] = mirror;
+            scope.own(function() {
+                if (Module[name] === mirror) Module[name] = print;
+            });
+        }
+    };
+})();
+{{/DEFOLD_EDITOR_LOG_TOKEN}}
 
 // common engine setup
 Module['persistentStorage'] = (typeof window !== 'undefined') && !!(window.indexedDB || window.mozIndexedDB || window.webkitIndexedDB || window.msIndexedDB);

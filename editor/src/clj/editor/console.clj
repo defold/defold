@@ -34,6 +34,7 @@
             [editor.code.util :as util :refer [re-match-result-seq split-lines]]
             [editor.code.view :as view]
             [editor.error-reporting :as error-reporting]
+            [editor.future :as future]
             [editor.fxui :as fxui]
             [editor.graph-util :as gu]
             [editor.handler :as handler]
@@ -47,7 +48,8 @@
             [util.http-server :as http-server]
             [util.http-server.types :as http-server.types])
   (:import [editor.code.data Cursor CursorRange LayoutInfo Rect]
-           [java.io BufferedReader IOException]
+           [java.io BufferedReader IOException InputStream]
+           [java.nio.charset StandardCharsets]
            [java.util.concurrent ArrayBlockingQueue]
            [java.util.regex MatchResult]
            [javafx.beans.property SimpleStringProperty]
@@ -141,14 +143,13 @@
     (when (= @console-stream log-stream)
       (append-console-line! line))))
 
-(defn set-log-service-stream [log-stream]
-  (reset-console-stream! log-stream)
-  (reset-remote-log-pump-thread! (when log-stream
-                                   (start-log-pump! log-stream (make-remote-log-sink log-stream)))))
+(defn pipe-log-stream-to-console! [input-stream stream-id]
+  (reset-console-stream! stream-id)
+  (reset-remote-log-pump-thread! (when input-stream
+                                   (start-log-pump! input-stream (make-remote-log-sink stream-id)))))
 
-(defn pipe-log-stream-to-console! [input-stream]
-  (reset-console-stream! input-stream)
-  (reset-remote-log-pump-thread! (start-log-pump! input-stream (make-remote-log-sink input-stream))))
+(defn set-log-service-stream [log-stream]
+  (pipe-log-stream-to-console! log-stream log-stream))
 
 (defn- consume-entries-in-state [state ^long n]
   (let [{:keys [^long index entries]} state]
@@ -905,11 +906,36 @@
             (finally
               (swap! pending-atom update :stream-subscribers disj subscriber))))))))
 
+(defn- post-logs! [{:keys [headers ^InputStream body]}]
+  (let [token (get headers "x-defold-log-token")]
+    (if-not (and (string? token) (current-stream? token))
+      http-server/forbidden
+      (future/io
+        ;; dmloader.js sends up to 192 KiB of UTF-8 encoded log messages per
+        ;; request, plus an optional warning about skipped messages.
+        ;; Round up to 256 KiB to leave some headroom.
+        (let [max-size (* 256 1024)
+
+              ^bytes bytes
+              (try
+                ;; Read one extra byte to detect requests exceeding the limit.
+                (.readNBytes body (inc max-size))
+                (catch IOException _ nil))]
+          (cond
+            (nil? bytes) (http-server/response 400)
+            (> (alength bytes) max-size) (http-server/response 413)
+
+            :else
+            (let [text (String. bytes StandardCharsets/UTF_8)]
+              (.forEach (.lines text) (make-remote-log-sink token))
+              (http-server/response 204))))))))
+
 (defn routes [console-view]
   (let [console-node (g/node-value console-view :resource-node)]
     (assert (g/node-instance? ConsoleNode console-node))
     {"/console"
-     {"GET" (with-meta
+     {"POST" post-logs!
+      "GET" (with-meta
               (bound-fn [_]
                 (g/node-value console-node :request-response))
               {:openapi

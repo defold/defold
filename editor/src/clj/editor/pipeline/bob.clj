@@ -240,9 +240,9 @@
      "build-server-header" (native-extensions/get-build-server-headers prefs)
      "defoldsdk" defold-sdk-sha1
      "texture-compression" (prefs/get prefs [:build :texture-compression])
-     ;; internal option: can't set using command line, but it is needed to run
-     ;; the HTML5 build locally.
+     ;; Internal options for editor launches only.
      :local-launch true
+     :editor-log-token (str (random-uuid))
      "email" ""
      "auth" ""}))
 
