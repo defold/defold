@@ -505,7 +505,7 @@
                   (console/pipe-log-stream-to-console! (ByteArrayInputStream. bob-output) editor-log-token)
                   (is (= 403 (post! nil "unrelated")))
                   (is (= 403 (post! (:editor-log-token (bob/build-html5-bob-options project prefs)) "other launch")))
-                  (is (= 413 (post! editor-log-token (byte-array 262145))))
+                  (is (= 413 (post! editor-log-token (byte-array (inc (* 256 1024))))))
                   (testing "An interrupted upload discards the partial batch without an editor error"
                     ;; Simulate a disconnect after one complete line.
                     (let [handle-request (http-server/handler server)
