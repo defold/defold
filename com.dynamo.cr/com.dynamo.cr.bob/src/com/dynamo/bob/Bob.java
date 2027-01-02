@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -56,11 +56,9 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.logging.Level;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -601,6 +599,14 @@ public class Bob {
             helpFormatter.printHelp("bob [options] [commands]", options);
             return null;
         }
+        // getOptionValue returns only the first value, which can hide an invalid target.
+        for (String name : List.of("platform", "architectures")) {
+            String[] values = cmd.getOptionValues(name);
+            if (values != null && Arrays.stream(values).distinct().count() > 1) {
+                System.out.printf("ERROR! Conflicting values for --%s: %s%n", name, String.join(", ", values));
+                throw new OptionValidationException(1);
+            }
+        }
         if (cmd.hasOption("ce") || cmd.hasOption("pk")) {
             System.out.println("Android signing using certificate and private key is no longer supported. You must use keystore signing.");
             HelpFormatter helpFormatter = new HelpFormatter();
@@ -913,32 +919,16 @@ public class Bob {
 
                 projectOptions.forEach(project::setOption);
 
-                // Get and set architectures list.
+                project.registerPipelinePlugins();
+
                 Platform platform = project.getPlatform();
-                String[] architectures = platform.getArchitectures().getDefaultArchitectures();
-                List<String> availableArchitectures = Arrays.asList(platform.getArchitectures().getArchitectures());
-
-                if (cmd.hasOption("architectures")) {
-                    architectures = cmd.getOptionValue("architectures").split(",");
-                }
-
-                if (architectures.length == 0) {
-                    System.out.printf("ERROR! --architectures cannot be empty. Available architectures: %s%n", String.join(", ", availableArchitectures));
+                try {
+                    String[] architectures = project.resolveArchitectures(platform);
+                    project.setOption("architectures", String.join(",", architectures));
+                } catch (CompileExceptionError e) {
+                    System.out.println("ERROR! " + e.getMessage());
                     throw new OptionValidationException(1);
                 }
-
-                // Remove duplicates and make sure they are all supported for
-                // selected platform.
-                Set<String> uniqueArchitectures = new HashSet<String>();
-                for (String architecture : architectures) {
-                    if (!availableArchitectures.contains(architecture)) {
-                        System.out.printf("ERROR! %s is not a supported architecture for %s platform. Available architectures: %s%n", architecture, platform.getPair(), String.join(", ", availableArchitectures));
-                        throw new OptionValidationException(1);
-                    }
-                    uniqueArchitectures.add(architecture);
-                }
-
-                project.setOption("architectures", String.join(",", uniqueArchitectures));
 
                 if (cmd.hasOption("archive")) {
                     System.out.println("WARNING: --archive is deprecated and ignored. Use the bundle command to create archives.");

@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -168,10 +168,7 @@ public class ShaderProgramBuilder extends Builder {
         String resourceOutputPath = task.getOutputs().get(0).getPath();
 
         String platform = this.project.getPlatformStrings()[0];
-        Platform platformKey = Platform.get(platform);
-        if (platformKey == null) {
-            throw new CompileExceptionError("Unknown platform for shader program '" + resourceOutputPath + "'': " + platform);
-        }
+        Platform platformKey = project.getPlatform(platform);
 
         for (int i = 0; i < this.modulesDescs.size(); i++) {
             this.modulesDescs.get(i).source = this.modulePreprocessors.get(i).getCompiledSource();
@@ -1035,10 +1032,7 @@ public class ShaderProgramBuilder extends Builder {
             modules.add(GetShaderDesc(project, args[1], contentRoot));
         }
 
-        Platform outputPlatform = Platform.get(platform);
-        if (outputPlatform == null) {
-            throw new CompileExceptionError("Unable to build shader - unknown platform: " + platform);
-        }
+        Platform outputPlatform = project.getPlatform(platform);
         IShaderCompiler shaderCompiler = project.getShaderCompiler(outputPlatform);
         if (shaderCompiler == null) {
             throw new CompileExceptionError("Unable to build shader - no shader compiler found.");
@@ -1101,9 +1095,9 @@ public class ShaderProgramBuilder extends Builder {
                     + "--batch requires one or more groups of vertex, fragment, output, platform and content root.");
         }
 
-        project.scanJavaClasses();
-        // Standalone engine builds also need to resolve includes from /builtins.
+        // Mount builtins and dependencies before discovering platform providers and shader compilers.
         project.mount(new ClassLoaderResourceScanner());
+        project.scanJavaClasses();
         if (batch) {
             for (int i = 1; i < args.length; i += 5) {
                 compileStandalone(project, Arrays.copyOfRange(args, i, i + 5), language);

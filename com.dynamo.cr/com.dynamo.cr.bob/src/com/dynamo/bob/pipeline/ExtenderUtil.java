@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -45,6 +45,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -1350,6 +1351,11 @@ public class ExtenderUtil {
     }
 
     public static void storeResources(File targetDirectory, List<IResource> resources) throws CompileExceptionError {
+        storeResources(targetDirectory, resources, file -> {});
+    }
+
+    public static void storeResources(File targetDirectory, List<IResource> resources, Consumer<File> onFile)
+            throws CompileExceptionError {
         Map<Boolean, List<IResource>> separatedResources = resources.stream().collect(Collectors.groupingBy(r -> isPluginZip(r.getPath())));
         // sort plugin zips in specificity order, then extract
         List<IResource> pluginZips = separatedResources.getOrDefault(true, Collections.emptyList());
@@ -1361,7 +1367,8 @@ public class ExtenderUtil {
                 zip.mount();
                 ArrayList<String> results = new ArrayList<>();
                 zip.walk("", new FileSystemWalker(), results);
-                storeResources(outputFile.getParentFile(), results.stream().map(zip::get).collect(Collectors.toList()));
+                List<IResource> entries = results.stream().map(zip::get).collect(Collectors.toList());
+                storeResources(outputFile.getParentFile(), entries, onFile);
             } catch (IOException e) {
                 throw new CompileExceptionError(zipResource, 0, e);
             } finally {
@@ -1370,7 +1377,7 @@ public class ExtenderUtil {
         }
         // simply extract other resources
         for (IResource resource : separatedResources.getOrDefault(false, Collections.emptyList())) {
-            storeResource(targetDirectory, resource);
+            onFile.accept(storeResource(targetDirectory, resource));
         }
     }
 

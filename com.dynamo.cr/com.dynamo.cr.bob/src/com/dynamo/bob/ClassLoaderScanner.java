@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -13,6 +13,8 @@
 // specific language governing permissions and limitations under the License.
 
 package com.dynamo.bob;
+
+import com.defold.extension.pipeline.IPlatformProvider;
 
 import java.io.File;
 import java.io.FileNotFoundException;
@@ -34,7 +36,7 @@ import org.apache.commons.io.IOUtils;
 public class ClassLoaderScanner implements IClassScanner {
 
     private List<URL> extraJars = new ArrayList<>();
-    URLClassLoader classLoader = null;
+    private URLClassLoader classLoader;
     private boolean dirty = true;
     private ClassLoader baseClassLoader = null;
 
@@ -109,13 +111,30 @@ public class ClassLoaderScanner implements IClassScanner {
         if (classLoader == null || dirty) {
             try {
                 URL[] urls = extraJars.toArray(new URL[0]);
-                classLoader = new URLClassLoader(urls, baseClassLoader);
+                classLoader = new URLClassLoader(urls, baseClassLoader) {
+                    // Editor class loaders also contain JARs from previously mounted dependencies.
+                    // Discover platform services only from the current project's plugin URLs.
+                    @Override
+                    public Enumeration<URL> getResources(String name) throws IOException {
+                        if (name.equals("META-INF/services/" + IPlatformProvider.class.getName())) {
+                            return findResources(name);
+                        }
+                        return super.getResources(name);
+                    }
+                };
             } catch (Exception e) {
                 throw new RuntimeException("Couldn't create custom class loader", e);
             }
             dirty = false;
         }
         return classLoader;
+    }
+
+    void close() throws IOException {
+        if (classLoader != null) {
+            classLoader.close();
+            classLoader = null;
+        }
     }
 
     private static void scanLoader(ClassLoader classLoader, String pkg, Set<String> classes) {

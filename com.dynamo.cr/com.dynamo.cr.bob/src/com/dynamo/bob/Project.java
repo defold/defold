@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -18,6 +18,7 @@ import com.defold.extender.client.ExtenderClient;
 import com.defold.extender.client.ExtenderClientException;
 import com.defold.extender.client.ExtenderResource;
 import com.defold.extension.pipeline.ILuaTranspiler;
+import com.defold.extension.pipeline.IPlatformProvider;
 import com.defold.extension.pipeline.texture.ITextureCompressor;
 import com.defold.extension.pipeline.texture.TextureCompression;
 import com.defold.extension.pipeline.texture.TextureCompressorPreset;
@@ -96,6 +97,8 @@ import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.ServiceConfigurationError;
+import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -155,8 +158,11 @@ public class Project implements AutoCloseable {
     private TextureProfiles textureProfiles;
     private List<Class<? extends IBundler>> bundlerClasses = new ArrayList<>();
     private Set<Class<? extends IPlugin>> pluginClasses = new HashSet<>();
-    private final GuiCustomTypeRegistry guiCustomTypeRegistry = new GuiCustomTypeRegistry();
+    private GuiCustomTypeRegistry guiCustomTypeRegistry = new GuiCustomTypeRegistry();
     private ClassLoader classLoader = null;
+    private ClassLoaderScanner pipelineScanner;
+    private boolean pipelineClassesScanned;
+    private Map<String, Platform> pluginPlatforms = Collections.emptyMap();
 
     private List<Class<? extends IShaderCompiler>> shaderCompilerClasses = new ArrayList();
     private List<Class<? extends ITextureCompressor>> textureCompressorClasses = new ArrayList();
@@ -216,6 +222,7 @@ public class Project implements AutoCloseable {
     }
 
     public void dispose() {
+        discardPipelinePlugins();
         try {
             this.fileSystem.close();
         } finally {
@@ -341,11 +348,6 @@ public class Project implements AutoCloseable {
 
     public Publisher getPublisher() {
         return this.publisher;
-    }
-
-    private ClassLoaderScanner createClassLoaderScanner() throws IOException {
-        scanner = new ClassLoaderScanner(getClassLoader());
-        return scanner;
     }
 
     public ClassLoader getClassLoader() {
@@ -924,6 +926,7 @@ public class Project implements AutoCloseable {
     }
 
     public void mount(IResourceScanner resourceScanner, List<Library.Result> dependencies) throws IOException, CompileExceptionError {
+        discardPipelinePlugins();
         this.resourceWalker.clearCaches();
         this.fileSystem.clearMountPoints();
         this.fileSystem.addMountPoint(new ClassLoaderMountPoint(this.fileSystem, "builtins/**", resourceScanner));
@@ -1203,43 +1206,75 @@ public class Project implements AutoCloseable {
         return false;
     }
 
-    public List<Platform> getArchitectures() throws CompileExceptionError {
-        Platform p = getPlatform();
-        return Platform.getArchitecturesFromString(option("architectures", ""), p);
+    String[] resolveArchitectures(Platform platform) throws CompileExceptionError {
+        String option = option("architectures", null);
+        String[] pairs = option == null ? platform.getDefaultArchitectures() : option.split(",", -1);
+        List<String> supported = Arrays.asList(platform.getSupportedArchitectures());
+        Set<String> selected = new LinkedHashSet<>();
+        for (String pair : pairs) {
+            if (!supported.contains(pair)) {
+                throw new CompileExceptionError("Invalid architecture '" + pair + "' for " + platform.getPair()
+                        + ". Available architectures: " + String.join(", ", supported));
+            }
+            selected.add(pair);
+        }
+        return selected.toArray(String[]::new);
     }
+
+    public List<Platform> getArchitectures() throws CompileExceptionError {
+        List<Platform> targets = new ArrayList<>();
+        for (String pair : resolveArchitectures(getPlatform())) {
+            targets.add(getPlatform(pair));
+        }
+        return targets;
+    }
+
+    /** List all built-in targets and the targets registered by this project's plugins. */
+    public List<Platform> getPlatforms() {
+        List<Platform> platforms = new ArrayList<>(Arrays.asList(Platform.values()));
+        platforms.addAll(pluginPlatforms.values());
+        return platforms;
+    }
+
+    /** Resolve a built-in or plugin-provided architecture-platform pair in this project. */
+    public Platform getPlatform(String pair) throws CompileExceptionError {
+        Platform platform = pluginPlatforms.get(pair);
+        if (platform == null) {
+            platform = Platform.get(pair);
+        }
+        if (platform == null) {
+            throw new CompileExceptionError("Platform " + pair + " not supported");
+        }
+        return platform;
+    }
+
+    // Reserve legacy command-line names so the same pair cannot select two different platforms.
+    private static final Map<String, Platform> DEPRECATED_PLATFORMS = Map.of(
+            "x86_64-darwin", Platform.X86_64MacOS,
+            "arm64-darwin", Platform.Arm64Ios);
 
     public Platform getPlatform() throws CompileExceptionError {
         String pair = option("platform", null);
-        Platform p = Platform.getHostPlatform();
-        if (pair != null) {
-            // backwards compatibility.
-            // TODO: remove in some future update
-            if (pair.equals("x86_64-darwin")) {
-                String deprecatedPair = pair;
-                pair = Platform.X86_64MacOS.getPair();
-                System.out.printf("Platform name %s is deprecated. Please use '%s' instead\n", deprecatedPair, pair);
-            } else if (pair.equals("arm64-darwin")) {
-                String deprecatedPair = pair;
-                pair = Platform.Arm64Ios.getPair();
-                System.out.printf("Platform name %s is deprecated. Please use '%s' instead\n", deprecatedPair, pair);
-            }
-            p = Platform.get(pair);
+        if (pair == null) {
+            return Platform.getHostPlatform();
         }
-
-        if (p == null) {
-            throw new CompileExceptionError(null, -1, String.format("Platform %s not supported", pair));
+        Platform replacement = DEPRECATED_PLATFORMS.get(pair);
+        if (replacement != null) {
+            System.out.printf("Platform name %s is deprecated. Please use '%s' instead%n", pair, replacement.getPair());
+            return replacement;
         }
-
-        return p;
+        return getPlatform(pair);
     }
 
     public String[] getPlatformStrings() throws CompileExceptionError {
         Platform p = getPlatform();
-        PlatformArchitectures platformArchs = p.getArchitectures();
+        if (pluginPlatforms.containsKey(p.getPair())) {
+            return resolveArchitectures(p);
+        }
         String[] platformStrings;
         if (p == Platform.Arm64Ios || p == Platform.WasmWeb || p == Platform.WasmPthreadWeb || p == Platform.Armv7Android || p == Platform.Arm64Android) {
             // Here we'll get a list of all associated architectures (armv7, arm64) and build them at the same time
-            platformStrings = platformArchs.getArchitectures();
+            platformStrings = p.getSupportedArchitectures();
         } else {
             platformStrings = new String[1];
             platformStrings[0] = p.getPair();
@@ -1403,7 +1438,7 @@ public class Project implements AutoCloseable {
             List<Future<?>> buildEngineFutures = new ArrayList<>();
 
             for (String architecture : architectures) {
-                Platform platform = Platform.get(architecture);
+                Platform platform = getPlatform(architecture);
                 String buildPlatform = platform.getExtenderPair();
                 File buildDir = new File(FilenameUtils.concat(outputDir, buildPlatform));
                 buildDir.mkdirs();
@@ -1478,7 +1513,7 @@ public class Project implements AutoCloseable {
 
             String outputDir = getBinaryOutputDirectory();
             for (String platformString : platformStrings) {
-                Platform platform = Platform.get(platformString);
+                Platform platform = getPlatform(platformString);
                 cleanEngine(platform, new File(outputDir, platform.getExtenderPair()));
                 split.worked();
             }
@@ -1506,11 +1541,56 @@ public class Project implements AutoCloseable {
         logger.info("Set %s to '%s'", variable, newPath);
     }
 
-    private void registerPipelinePlugins() throws CompileExceptionError {
+    /**
+     * Load platform providers after mounting dependencies, before resolving options.
+     * The builder scan must wait for the final options used by builder digests.
+     */
+    public void registerPipelinePlugins() throws CompileExceptionError {
+        if (pipelineScanner != null) {
+            discardPipelinePlugins();
+            resourceWalker.clearCaches();
+        }
         TimeProfiler.start("registerPipelinePlugins");
+        pipelineScanner = new ClassLoaderScanner(getClassLoader());
+        try {
+            addPipelinePlugins(pipelineScanner);
+            pluginPlatforms = loadPlatforms(pipelineScanner.getClassLoader());
+        } catch (CompileExceptionError | RuntimeException e) {
+            discardPipelinePlugins();
+            throw e;
+        } finally {
+            TimeProfiler.stop();
+        }
+    }
+
+    private void discardPipelinePlugins() {
+        if (pipelineScanner == null) {
+            return;
+        }
+        if (pipelineClassesScanned) {
+            extToBuilder.clear();
+            bundlerClasses.clear();
+            shaderCompilerClasses.clear();
+            textureCompressorClasses.clear();
+            pluginClasses.clear();
+            guiCustomTypeRegistry = new GuiCustomTypeRegistry();
+            pipelineClassesScanned = false;
+        }
+        if (scanner == pipelineScanner) {
+            scanner = null;
+        }
+        try {
+            pipelineScanner.close();
+        } catch (IOException e) {
+            logger.warning("Could not close plugin class loader: %s", e.getMessage());
+        }
+        pipelineScanner = null;
+        pluginPlatforms = Collections.emptyMap();
+    }
+
+    private void addPipelinePlugins(ClassLoaderScanner loader) throws CompileExceptionError {
         // Find the plugins and register them now, before we're building the content
-        BundleHelper.extractPipelinePlugins(this, getPluginsDirectory());
-        List<File> plugins = BundleHelper.getPipelinePlugins(this, getPluginsDirectory());
+        Set<File> plugins = BundleHelper.extractAndGetPipelinePlugins(this, getPluginsDirectory());
         if (!plugins.isEmpty()) {
             logger.info("\nFound plugins:");
         }
@@ -1518,7 +1598,7 @@ public class Project implements AutoCloseable {
         String hostPlatform = Platform.getHostPlatform().getExtenderPair();
 
         for (File plugin : plugins) {
-            scanner.addUrl(plugin);
+            loader.addUrl(plugin);
 
             File pluginsDir = plugin.getParentFile().getParentFile(); // The <extension>/plugins dir
             File libDir = new File(pluginsDir, "lib");
@@ -1533,7 +1613,57 @@ public class Project implements AutoCloseable {
             logger.info("  %s", relativePath);
         }
         logger.info("");
-        TimeProfiler.stop();
+    }
+
+    // Use the same architecture and OS syntax as Extender's build endpoint.
+    private static boolean isValidPair(String pair) {
+        return pair != null && pair.matches("[a-z0-9_]+-[a-z0-9]+");
+    }
+
+    private static Map<String, Platform> loadPlatforms(ClassLoader loader) throws CompileExceptionError {
+        Map<String, Platform> platforms = new HashMap<>();
+        try {
+            for (IPlatformProvider provider : ServiceLoader.load(IPlatformProvider.class, loader)) {
+                for (Platform platform : provider.getPlatforms()) {
+                    String pair = platform.getPair();
+                    if (platform.getArch() == null || platform.getOs() == null
+                            || !isValidPair(pair)
+                            || !pair.equals(platform.getArch() + "-" + platform.getOs())) {
+                        throw new CompileExceptionError("Invalid platform pair '" + pair + "' from "
+                                + provider.getClass().getName());
+                    }
+                    if (!isValidPair(platform.getExtenderPair())) {
+                        throw new CompileExceptionError("Invalid Extender pair '" + platform.getExtenderPair()
+                                + "' for platform " + pair);
+                    }
+                    if (DEPRECATED_PLATFORMS.containsKey(pair)) {
+                        throw new CompileExceptionError("Platform " + pair + " is a reserved alias");
+                    }
+                    if (Platform.get(pair) != null || platforms.putIfAbsent(pair, platform) != null) {
+                        throw new CompileExceptionError("Platform " + pair + " already registered by another provider"
+                                + " or by Bob. Cannot register it from " + provider.getClass().getName());
+                    }
+                    if (!Arrays.asList(platform.getSupportedArchitectures()).contains(pair)) {
+                        throw new CompileExceptionError("Platform " + pair + " must support its own architecture");
+                    }
+                }
+            }
+        } catch (ServiceConfigurationError | RuntimeException e) {
+            throw new CompileExceptionError("Failed to load platform provider: " + e.getMessage(), e);
+        }
+        for (Platform platform : platforms.values()) {
+            for (String pair : platform.getSupportedArchitectures()) {
+                Platform target = platforms.get(pair);
+                if (target == null) {
+                    target = Platform.get(pair);
+                }
+                if (target == null || !target.getOs().equals(platform.getOs())) {
+                    throw new CompileExceptionError("Unknown architecture " + pair
+                            + " for platform " + platform.getPair());
+                }
+            }
+        }
+        return platforms;
     }
 
     private boolean shouldBuildArtifact(String artifact) {
@@ -1548,10 +1678,15 @@ public class Project implements AutoCloseable {
     }
 
     public void scanJavaClasses() throws IOException, CompileExceptionError {
-        createClassLoaderScanner();
         registerPipelinePlugins();
-        scan(scanner, "com.dynamo.bob");
-        scan(scanner, "com.defold.extension.pipeline");
+        scanPipelineClasses();
+    }
+
+    private void scanPipelineClasses() {
+        scanner = pipelineScanner;
+        pipelineClassesScanned = true;
+        scan(pipelineScanner, "com.dynamo.bob");
+        scan(pipelineScanner, "com.defold.extension.pipeline");
     }
 
     private Future buildRemoteEngine(IProgress progress, ExecutorService executor, AtomicBoolean remoteBuildFailed) {
@@ -1574,13 +1709,7 @@ public class Project implements AutoCloseable {
                 appmanifestOptions.put("buildArtifacts", s);
             }
 
-            Platform platform = getPlatform();
-
-            String[] architectures = platform.getArchitectures().getDefaultArchitectures();
-            String customArchitectures = option("architectures", null);
-            if (customArchitectures != null) {
-                architectures = customArchitectures.split(",");
-            }
+            String[] architectures = resolveArchitectures(getPlatform());
 
             long tstart = System.currentTimeMillis();
 
@@ -1788,7 +1917,7 @@ public class Project implements AutoCloseable {
         options.add(new GameProjectBuildOption("prometheus-disabled", "prometheus-disabled", "prometheus", "disabled", GameProjectBuildOption.ValueType.BOOLEAN));
 
         Platform currentPlatform = getPlatform();
-        final List<Platform> architectures = Platform.getArchitecturesFromString(this.option("architectures", ""), currentPlatform);
+        final List<Platform> architectures = getArchitectures();
         Set<String> architectureSet = new HashSet<>();
         for (Platform platform : architectures) {
             architectureSet.add(platform.toString());
@@ -2084,13 +2213,17 @@ public class Project implements AutoCloseable {
             boolean generateBundleReport = hasOption("bundle-report-html")
                     && BundleHelper.isArchiveIncluded(this) && Arrays.asList(commands).contains("bundle");
             var split = progress.split(commands.length + 1L + (generateBundleReport ? 1L : 0L));
-            // it should be done before scanJavaClasses to have updated options
+            // The CLI has already loaded providers for option validation. Direct builds start here.
+            if (pipelineScanner == null || pipelineClassesScanned) {
+                registerPipelinePlugins();
+            }
+            // Builder parameter digests must use the final options.
             configurePreBuildProjectOptions();
             {
                 TimeProfiler.start("scanJavaClasses");
                 try (var readClassesProgress = split.subtask()) {
                     readClassesProgress.message(IProgress.Message.ReadingClasses.INSTANCE);
-                    scanJavaClasses();
+                    scanPipelineClasses();
                 }
                 TimeProfiler.stop();
             }

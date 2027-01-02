@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -137,7 +137,7 @@ public final class PackageProviders {
         String architectureOption = project.option("architectures", null);
         List<String> architectures;
         if (architectureOption == null) {
-            architectures = List.of(project.getPlatform().getArchitectures().getDefaultArchitectures());
+            architectures = List.of(project.getPlatform().getDefaultArchitectures());
         } else {
             architectures = Arrays.stream(architectureOption.split(","))
                         .map(String::trim)

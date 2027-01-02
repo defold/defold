@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -63,6 +63,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -1010,6 +1011,11 @@ public class BundleHelper {
     }
 
     public static void extractPipelinePlugins(Project project, String pluginsDir) throws CompileExceptionError {
+        extractAndGetPipelinePlugins(project, pluginsDir);
+    }
+
+    public static Set<File> extractAndGetPipelinePlugins(Project project, String pluginsDir)
+            throws CompileExceptionError {
         TimeProfiler.start("extractPipelinePlugins");
         List<IResource> sources = new ArrayList<>();
         List<String> extensionFolders = ExtenderUtil.getExtensionFolders(project);
@@ -1022,8 +1028,16 @@ public class BundleHelper {
             sources.addAll(listFilesRecursive(project, extension + "/plugins/"));
         }
 
-        ExtenderUtil.storeResources(new File(pluginsDir), sources);
+        // The extraction directory can still contain JARs from removed extensions.
+        // Collect only current files, including entries in the host-specific ZIPs.
+        Set<File> jars = new LinkedHashSet<>();
+        ExtenderUtil.storeResources(new File(pluginsDir), sources, file -> {
+            if (file.getName().endsWith(".jar")) {
+                jars.add(file);
+            }
+        });
         TimeProfiler.stop();
+        return jars;
     }
 
     public static boolean isArchiveIncluded(Project project) {

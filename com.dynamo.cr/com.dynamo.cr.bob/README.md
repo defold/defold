@@ -219,6 +219,63 @@ fields marked deprecated produce a build error if no plugin migrates them,
 including sparse override markers that select an omitted default value. These
 checks run before task signatures so cached output cannot hide a missing migration.
 
+### Adding a target in a plugin
+
+A plugin can define its own `Platform` subclass and implement
+[`IPlatformProvider`](src/com/defold/extension/pipeline/IPlatformProvider.java).
+For a single target the provider can return itself.
+
+```java
+package example;
+
+import com.defold.extension.pipeline.IPlatformProvider;
+import com.dynamo.bob.Platform;
+import com.dynamo.graphics.proto.Graphics.PlatformProfile.OS;
+import java.util.List;
+
+public final class Console extends Platform implements IPlatformProvider {
+    public Console() {
+        super(OS.OS_ID_GENERIC, "cpu", false, "console",
+              new String[] {".elf"}, "", "lib", ".a",
+              new String[] {"console", "cpu-console"}, "cpu-console");
+    }
+
+    @Override
+    public List<Platform> getPlatforms() {
+        return List.of(this);
+    }
+}
+```
+
+In the plugin JAR, add a text file named
+`META-INF/services/com.defold.extension.pipeline.IPlatformProvider` containing
+`example.Console`. Put the JAR in `<extension>/plugins/share/` alongside the
+extension's other Bob plugins. Bob loads providers with Java's `ServiceLoader`
+after mounting dependencies and before validating `--platform` and
+`--architectures`. The provider needs a public no-argument constructor.
+
+The example defines a 32-bit ABI with generic texture profiles. The platform
+pair is `cpu-console`. The last argument is the Extender target, and the two
+paths select the platform sections in extension manifests. Register an
+`IBundler` with `@BundlerParams(platforms = "cpu-console")` for `bundle`.
+The extension must also supply any required shader compiler and the build
+server must support the target.
+
+Use lowercase letters and digits in both parts of the platform and Extender
+pairs. The architecture can also contain underscores. Bob reserves built-in
+names and legacy aliases. For multiple architectures, return
+one platform per pair and pass two arrays before the final constructor argument
+(`String[] supported`, `String[] defaults`). Each pair must be registered for
+the same OS. Use `platform.getSupportedArchitectures()` and
+`platform.getDefaultArchitectures()` for any target. The legacy
+`platform.getArchitectures()` enum is available only for built-ins.
+
+Use
+`project.getPlatforms()`, `project.getPlatform(pair)` and
+`project.getArchitectures()` in plugins. `Platform.values()` and `Platform.get(pair)`
+only see built-ins. Java callers that need to query targets before building can
+call `project.registerPipelinePlugins()` after mounting the project.
+
 ### Byte order
 
 When reading or writing binary graphics resources in Java, use
