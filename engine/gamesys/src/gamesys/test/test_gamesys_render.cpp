@@ -2711,6 +2711,45 @@ TEST_F(ModelTest, ReloadModelSkeleton)
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
+// Reloading bones in another order must keep attachments on their named bone, even after deferred deletes.
+TEST_F(ModelTest, ReloadReorderedModelBones)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance owner = Spawn(m_Factory, m_Collection, "/model/benchmark_animated.goc", dmHashString64("/fox"));
+    ASSERT_NE((dmGameObject::HInstance)0, owner);
+    uint32_t type;
+    dmGameObject::HComponent component;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(owner, dmHashString64("model"), &type, &component, 0));
+    dmGameSystem::HModelComponent model = (dmGameSystem::HModelComponent)component;
+    dmGameSystem::SkeletonResource* resource = dmGameSystem::CompModelGetModelResource(model)->m_RigScene->m_SkeletonRes;
+    dmhash_t right = dmHashString64("b_RightHand_08");
+    dmhash_t left = dmHashString64("b_LeftHand_011");
+    uint32_t a = *resource->m_BoneIndices.Get(right);
+    uint32_t b = *resource->m_BoneIndices.Get(left);
+    dmGameObject::HInstance hand = dmGameSystem::CompModelGetNodeInstance(model, a);
+    dmGameObject::HInstance attachment = dmGameObject::New(m_Collection, 0);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetParent(attachment, hand));
+
+    dmRigDDF::Skeleton* skeleton = resource->m_Skeleton;
+    skeleton->m_Bones[a].m_Id = left;
+    skeleton->m_Bones[b].m_Id = right;
+    dmArray<uint8_t> bytes;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(skeleton, dmRigDDF::Skeleton::m_DDFDescriptor, bytes));
+    skeleton->m_Bones[a].m_Id = right;
+    skeleton->m_Bones[b].m_Id = left;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(m_Factory, dmHashString64("/model/fox.skeletonc"), bytes.Begin(), bytes.Size()));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(b, *resource->m_BoneIndices.Get(right));
+    ASSERT_EQ(hand, dmGameSystem::CompModelGetNodeInstance(model, b));
+    ASSERT_EQ(hand, dmGameObject::GetParent(attachment));
+    ASSERT_EQ(dmGameSystem::CompModelGetNodeInstance(model, resource->m_Skeleton->m_Bones[b].m_Parent), dmGameObject::GetParent(hand));
+    dmGameObject::Delete(m_Collection, attachment, false);
+    dmGameObject::Delete(m_Collection, owner, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 // Verifies resource reload releases active layer and base callbacks before recreating the rig.
 TEST_F(ModelTest, AnimationLayersReload)
 {

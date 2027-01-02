@@ -79,9 +79,12 @@ namespace dmGameSystem
         }
 
         SkeletonResource* ss_resource = (SkeletonResource*)dmResource::GetResource(params->m_Resource);
-        ReleaseResources(params->m_Factory, ss_resource);
+        // Keep the old bone names available until all model reload callbacks have remapped their attachments.
+        SkeletonResource* previous = new SkeletonResource();
+        previous->m_Skeleton = ss_resource->m_Skeleton;
+        previous->m_BoneIndices.Swap(ss_resource->m_BoneIndices);
+        dmResource::SetPrevResource(params->m_Resource, previous);
         ss_resource->m_Skeleton = spine_scene;
-        ss_resource->m_BoneIndices.Clear();
         CreateBoneIndexMap(ss_resource->m_Skeleton, &ss_resource->m_BoneIndices);
         return dmResource::RESULT_OK;
     }
