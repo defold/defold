@@ -122,11 +122,99 @@
       (with-open [_ (test-util/build! node)]
         (is (not (g/error? (g/node-value node :build-targets))))))))
 
+(defn- use-app-manifest! [project manifest]
+  (let [game-project (test-util/resource-node project "/game.project")]
+    (g/transact (form/set-value (:form-ops (g/node-value game-project :form-data))
+                                ["native_extension" "app_manifest"]
+                                (g/node-value manifest :resource)))))
+
+(defn- texture-compressor-options [node format]
+  (let [panel-form-fn
+        (get-in (g/node-value node :form-data)
+                [:sections 0 :fields 1 :panel-form
+                 :sections 0 :fields 0 :panel-form
+                 :sections 0 :fields 1 :panel-form-fn])
+
+        fields
+        (get-in (panel-form-fn {:format format :compressor "Uncompressed" :compressor-preset "UNCOMPRESSED"})
+                [:sections 0 :fields])]
+    (into {} (:options (first fields)))))
+
+;; The manifest filters only Basis compressors. Incompatible values must survive
+;; manifest edits so that switching back restores a valid profile.
+(deftest texture-profile-basis-transcoder
+  (test-util/with-scratch-project project-path
+    (let [node (test-util/resource-node project "/test.texture_profiles")
+
+          manifest
+          (test-util/make-resource-node! project "/textures.appmanifest")
+
+          format-path [:profiles 0 :platforms 0 :formats 0]
+
+          uastc-format
+          {:format :texture-format-rgba
+           :compressor "BasisU"
+           :compressor-preset "BASISU_LOW"}]
+      (g/transact (form/set-value (:form-ops (g/node-value node :form-data)) format-path uastc-format))
+      (is (= :uastc (g/node-value project :basis-transcoder)))
+      (is (not (g/error? (g/node-value node :build-targets))))
+      (use-app-manifest! project manifest)
+      (doseq [decoder [:xuastc :none :uastc]]
+        (g/set-property! manifest :basis-transcoder decoder)
+        (let [rgba (texture-compressor-options node :texture-format-rgba)
+
+              astc
+              (texture-compressor-options node :texture-format-rgba-astc-8x8)]
+          (is (= (when (= :uastc decoder) "UASTC") (get rgba "BasisU")))
+          (is (= (when (= :xuastc decoder) "XUASTC") (get astc "XUASTC")))
+          (is (contains? rgba "Uncompressed"))
+          (is (contains? astc "ASTC")))
+        (is (= (not= :uastc decoder) (boolean (g/error? (g/node-value node :build-targets)))))
+        (is (= uastc-format (get-in (g/node-value node :save-value) format-path)))))))
+
+;; Switching compressors picks the default. A chosen effort survives save,
+;; reload and build.
+(deftest xuastc-texture-profile-edit
+  (test-util/with-scratch-project project-path
+    (let [node (test-util/resource-node project "/test.texture_profiles")
+
+          manifest
+          (test-util/make-resource-node! project "/textures.appmanifest")
+
+          format-path [:profiles 0 :platforms 0 :formats 0]
+
+          xuastc-format
+          {:format :texture-format-rgba-astc-10x8
+           :compressor "XUASTC"
+           :compressor-preset "XUASTC_EFFORT_0"}
+
+          form-ops (:form-ops (g/node-value node :form-data))]
+      (g/transact (form/set-value form-ops format-path (assoc xuastc-format :compressor-preset "BASISU_LOW")))
+      (is (= "XUASTC_EFFORT_3" (get-in (g/node-value node :save-value) (conj format-path :compressor-preset))))
+      (g/transact (form/set-value form-ops (conj format-path :compressor-preset) "XUASTC_EFFORT_0"))
+      (is (= xuastc-format (get-in (g/node-value node :save-value) format-path)))
+      (is (g/error? (g/node-value node :build-targets)))
+      (g/set-property! manifest :basis-transcoder :xuastc)
+      (use-app-manifest! project manifest)
+      (test-util/save-project! project)
+      (let [profile-resource (g/node-value node :resource)
+            read-fn (:read-fn (resource/resource-type profile-resource))
+
+            read-opts
+            (workspace/make-read-opts (g/now) workspace :include-editor-dependencies false)]
+        (is (= xuastc-format (get-in (read-fn read-opts profile-resource profile-resource) format-path))))
+      (with-open [_ (test-util/build! node)]
+        (is (not (g/error? (g/node-value node :build-targets))))))))
+
 ;; The open form must highlight the offending field before building,
 ;; and clear the error when the profile is repaired through its form operations.
 (deftest texture-profile-form-validation
-  (test-util/with-loaded-project project-path
+  (test-util/with-scratch-project project-path
     (let [node (test-util/resource-node project "/test.texture_profiles")
+
+          manifest
+          (test-util/make-resource-node! project "/textures.appmanifest")
+
           form-ops (:form-ops (g/node-value node :form-data))
           format-path [:profiles 0 :platforms 0 :formats 0]
           valid-format {:format :texture-format-rgba
@@ -160,7 +248,20 @@
                                  (.lookupAll error-field ".label"))))))
             (set-format! valid-format)
             (ui/run-now
-              (is (coll/empty? (find-error-fields))))))))))
+              (is (coll/empty? (find-error-fields))))))
+        (g/set-property! manifest :basis-transcoder :xuastc)
+        (use-app-manifest! project manifest)
+        (set-format! {:format :texture-format-rgba-astc-10x8 :compressor "XUASTC"})
+        (ui/run-now
+          (let [content (.getContent ^ScrollPane (.lookup parent "ScrollPane"))
+
+                labels
+                (coll/into-> (.lookupAll content ".label") #{}
+                  (map #(.getText ^Label %)))]
+            (is (contains? labels "XUASTC"))
+            (is (contains? labels "Compressor Preset"))
+            (is (contains? labels "Effort 3 (default)"))
+            (is (coll/empty? (find-error-fields)))))))))
 
 (deftest test-load
   (with-clean-system

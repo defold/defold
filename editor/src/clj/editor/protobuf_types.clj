@@ -21,7 +21,7 @@
             [editor.resource-node :as resource-node]
             [editor.workspace :as workspace]
             [util.coll :as coll])
-  (:import [com.defold.extension.pipeline.texture TextureCompressorASTC TextureCompressorBasisU TextureCompressorUncompressed]
+  (:import [com.defold.extension.pipeline.texture TextureCompressorASTC TextureCompressorBasisU TextureCompressorUncompressed TextureCompressorXUASTC]
            [com.dynamo.gamesys.proto Physics$ConvexShape]
            [com.dynamo.graphics.proto Graphics$TextureFormatAlternative$CompressionLevel Graphics$TextureProfiles]
            [com.dynamo.input.proto Input$InputBinding]))
@@ -48,6 +48,10 @@
       {:compressor TextureCompressorBasisU/TextureCompressorName
        :compressor-preset (TextureCompressorBasisU/GetMigratedCompressionPreset compression-level-pb)}
 
+      :compression-type-basis-xuastc
+      {:compressor TextureCompressorXUASTC/TextureCompressorName
+       :compressor-preset TextureCompressorXUASTC/DefaultPresetName}
+
       :compression-type-astc
       {:compressor TextureCompressorASTC/TextureCompressorName
        :compressor-preset (TextureCompressorASTC/GetMigratedCompressionPreset compression-level-pb)}
@@ -55,14 +59,26 @@
       {:compressor TextureCompressorUncompressed/TextureCompressorName
        :compressor-preset (TextureCompressorUncompressed/GetMigratedCompressionPreset)})))
 
+(defn- resolve-xuastc-preset [texture-format]
+  (if (= TextureCompressorXUASTC/TextureCompressorName (:compressor texture-format))
+    (update texture-format :compressor-preset #(TextureCompressorXUASTC/resolvePresetName %))
+    texture-format))
+
 (defn- sanitize-texture-profile-format [texture-format]
-  (let [migrated-format (if (and (:compressor texture-format) (:compressor-preset texture-format))
-                          texture-format
-                          (merge texture-format (migrate-texture-profile-format (:compression-type texture-format) (:compression-level texture-format))))]
+  (let [migrated-format
+        (cond
+          (= TextureCompressorXUASTC/TextureCompressorName (:compressor texture-format))
+          (resolve-xuastc-preset texture-format)
+
+          (and (:compressor texture-format) (:compressor-preset texture-format))
+          texture-format
+
+          :else
+          (merge texture-format (migrate-texture-profile-format (:compression-type texture-format) (:compression-level texture-format))))]
     ;; Remove deprecated fields
     (dissoc migrated-format :compression-level :compression-type)))
 
-(defn- sanitize-texture-profiles [_read-opts _owner-resource pb]
+(defn- update-texture-profile-formats [pb update-format]
   (protobuf/sanitize-repeated
     pb :profiles
     (fn [profile]
@@ -71,13 +87,21 @@
         (fn [platform]
           (protobuf/sanitize-repeated
             platform :formats
-            sanitize-texture-profile-format))))))
+            update-format))))))
 
-(defn- texture-profiles-errors-fn [node-id resource texture-profiles]
+(defn- sanitize-texture-profiles [_read-opts _owner-resource pb]
+  (update-texture-profile-formats pb sanitize-texture-profile-format))
+
+(defn- set-texture-profile-field [{:keys [node-id]} path value]
+  (g/update-property node-id :pb
+                     (fn [pb]
+                       (update-texture-profile-formats (assoc-in pb path value) resolve-xuastc-preset))))
+
+(defn- texture-profiles-errors-fn [node-id resource texture-profiles basis-transcoder]
   (coll/into-> (:profiles texture-profiles) []
     (mapcat :platforms)
     (mapcat :formats)
-    (map protobuf-forms/texture-profile-format-errors)
+    (map #(protobuf-forms/texture-profile-format-errors basis-transcoder %))
     (mapcat vals)
     (keep #(when % (g/->error node-id :pb :fatal resource %)))))
 
@@ -106,10 +130,10 @@
 (defn- build-pb [resource dep-resources user-data]
   {:resource resource :content (protobuf/map->bytes (:pb-class user-data) (:pb user-data))})
 
-(g/defnk produce-build-targets [_node-id resource pb def]
+(g/defnk produce-build-targets [_node-id resource pb def basis-transcoder]
   (g/precluding-errors
     (when-some [pb-errors-fn (:pb-errors-fn def)]
-      (pb-errors-fn _node-id resource pb))
+      (pb-errors-fn _node-id resource pb basis-transcoder))
     [(bt/with-content-hash
        {:node-id _node-id
         :resource (workspace/make-build-resource resource)
@@ -117,8 +141,10 @@
         :user-data {:pb pb
                     :pb-class (:pb-class def)}})]))
 
-(g/defnk produce-form-data [_node-id pb def]
-  (protobuf-forms/produce-form-data _node-id pb def))
+(g/defnk produce-form-data [_node-id pb def basis-transcoder]
+  (cond-> (protobuf-forms/produce-form-data _node-id pb (assoc def :basis-transcoder basis-transcoder))
+    (= Graphics$TextureProfiles (:pb-class def))
+    (assoc-in [:form-ops :set] set-texture-profile-field)))
 
 (g/defnk produce-save-value [def pb]
   (let [pb-class (:pb-class def)]
@@ -126,6 +152,8 @@
 
 (g/defnode ProtobufNode
   (inherits resource-node/ResourceNode)
+
+  (input basis-transcoder g/Keyword)
 
   (property pb g/Any ; Always assigned in load-fn.
             (dynamic visible (g/constantly false)))
@@ -136,12 +164,14 @@
   (output save-value g/Any :cached produce-save-value)
   (output build-targets g/Any :cached produce-build-targets))
 
-(defn load-pb [def _load-opts {self :node-id pb-map-without-defaults :source-value}]
+(defn load-pb [def {:keys [project]} {self :node-id pb-map-without-defaults :source-value}]
   (let [pb-class (:pb-class def)
         pb-map-with-defaults (protobuf/inject-defaults pb-class pb-map-without-defaults)]
-    (g/set-properties self
-      :def def
-      :pb pb-map-with-defaults)))
+    (cond-> [(g/set-properties self
+               :def def
+               :pb pb-map-with-defaults)]
+      (= Graphics$TextureProfiles pb-class)
+      (conj (g/connect project :basis-transcoder self :basis-transcoder)))))
 
 (defn- register [workspace def]
   (let [ext (:ext def)

@@ -1749,6 +1749,7 @@
   (input settings g/Any :substitute nil)
   (input display-profiles g/Any)
   (input texture-profiles g/Any)
+  (input basis-transcoder g/Keyword)
   (input use-font-layout g/Bool)
   (input use-rich-text g/Bool)
   (input collision-groups g/Any :array :substitute gu/array-subst-remove-errors)
@@ -1809,6 +1810,7 @@
                                                                  (not (resource/read-only? resource))))))
                                                    save-data)))
   (output settings g/Any (g/fnk [settings] (or settings gpc/default-settings)))
+  (output basis-transcoder g/Keyword (gu/passthrough basis-transcoder))
   (output use-font-layout g/Bool (g/fnk [use-font-layout] (true? use-font-layout)))
   (output use-rich-text g/Bool (g/fnk [use-rich-text] (not (false? use-rich-text))))
   (output display-width g/Num (g/fnk [settings]
