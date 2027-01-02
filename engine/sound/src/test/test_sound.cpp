@@ -2226,6 +2226,7 @@ struct SoundStreamingTest : jc_test_base_class
         ASSERT_GT(total_decoded, 0U);
     }
 
+    void VerifyPlaybackRetry();
 };
 
 static const uint8_t MONO_PCM16_WAV[] = {
@@ -2283,6 +2284,29 @@ TEST_F(SoundStreamingTest, WavPCM16MissingFinalByte)
         EXPECT_FALSE(dmSound::IsPlaying(m_Instance));
         ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(m_Instance));
         m_Instance = 0;
+    }
+}
+
+// Splitting the first stereo PCM16 frame at any byte must preserve channel order on resume.
+TEST_F(SoundStreamingTest, WavPCM16StereoPlaybackRetry)
+{
+    const uint8_t wav[] = {
+        'R', 'I', 'F', 'F', 52, 0, 0, 0, 'W', 'A', 'V', 'E',
+        'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 2, 0,
+        0x44, 0xac, 0, 0, 0x10, 0xb1, 2, 0, 4, 0, 16, 0,
+        'd', 'a', 't', 'a', 16, 0, 0, 0,
+        0x12, 0x40, 0x34, 0xc0, 0x56, 0x30, 0x78, 0xd0,
+        0x9a, 0x20, 0xbc, 0xe0, 0xde, 0x10, 0xf0, 0xf0
+    };
+    const uint32_t header_size = 44;
+    CreateSoundData(wav, sizeof(wav), header_size, dmSound::SOUND_DATA_TYPE_WAV);
+    for (uint32_t split = 1; split < 4; ++split)
+    {
+        m_Source.m_Available = header_size + split;
+        VerifyPlaybackRetry();
+        ASSERT_GE(g_LoopbackDevice->m_AllOutput.Size(), 2U);
+        EXPECT_GT(g_LoopbackDevice->m_AllOutput[0], 0);
+        EXPECT_LT(g_LoopbackDevice->m_AllOutput[1], 0);
     }
 }
 
@@ -2383,7 +2407,11 @@ TEST_F(SoundStreamingTest, OpusTagsPlaybackRetry)
 {
     ASSERT_TRUE(MakeOpusWithLargeTags(MONO_RESAMPLE_FRAMECOUNT_16000_OPUS, MONO_RESAMPLE_FRAMECOUNT_16000_OPUS_SIZE, m_Opus));
     CreateSoundData(m_Opus.Begin(), m_Opus.Size(), 16 * 1024, dmSound::SOUND_DATA_TYPE_OPUS);
+    VerifyPlaybackRetry();
+}
 
+void SoundStreamingTest::VerifyPlaybackRetry()
+{
     // Record a complete reference playback first, then replay through the streaming
     // callback. Compare the final mixed samples, including resampling and the tail.
     dmArray<int16_t> reference;
@@ -2406,8 +2434,8 @@ TEST_F(SoundStreamingTest, OpusTagsPlaybackRetry)
 
             ASSERT_GT(m_Source.m_EmptyReads, 0U);
             ASSERT_LE(m_Source.m_EmptyReads, 64U);
-            // Waiting for tags must leave the instance playing at sample zero;
-            // the mixer may queue silence, but must not consume any audio yet.
+            // The mixer may queue silence while waiting for the first frame.
+            // Playback must stay active at sample zero.
             ASSERT_TRUE(dmSound::IsPlaying(m_Instance));
             ASSERT_EQ(0, dmSound::GetInternalPos(m_Instance));
             for (uint32_t sample = 0; sample < g_LoopbackDevice->m_AllOutput.Size(); ++sample)
