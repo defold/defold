@@ -1585,6 +1585,9 @@
 (defn- start-new-log-pipe!
   ^PipedOutputStream [stream-id]
   (let [in (PipedInputStream.)]
+    ;; HTML5 builds use the launch token as the console stream identity so the
+    ;; browser can continue appending log messages over HTTP after the build
+    ;; completes and the pipe is closed.
     (console/pipe-log-stream-to-console! in (or stream-id in))
     (PipedOutputStream. in)))
 
