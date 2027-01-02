@@ -58,6 +58,7 @@ public final class AppManifestMigration {
                 "basis_encoder",
                 "basis_encoder_noasan",
                 "basis_transcoder",
+                "basis_transcoder_xuastc",
                 "crashext",
                 "crashext_null",
                 "datastore",

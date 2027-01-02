@@ -887,13 +887,15 @@ public class TextureGenerator {
                     TextureImage.CompressionType compressionType;
 
                     if (compress) {
-                        if (textureCompressor.isEmpty()) {
-                            compressionType = textureFormatToSupportedCompressionTypeOrDefault(textureFormat, formatAlternative.getCompressionType());
-                        } else {
-                            compressionType = textureCompressorToCompressionType(textureCompressor);
-                        }
+                        compressionType = getCompressionType(formatAlternative, textureFormat);
 
-                        if (textureCompressorPreset.isEmpty()) {
+                        if (compressionType == TextureImage.CompressionType.COMPRESSION_TYPE_BASIS_XUASTC) {
+                            if (source.hdr) {
+                                continue;
+                            }
+                            textureCompressor = TextureCompressorXUASTC.TextureCompressorName;
+                            textureCompressorPreset = TextureCompressorXUASTC.resolvePresetName(textureCompressorPreset);
+                        } else if (textureCompressorPreset.isEmpty()) {
                             textureCompressor = compressionTypeToTextureCompressor(compressionType);
                             textureCompressorPreset = compressionLevelToTextureCompressorPreset(compressionType, formatAlternative.getCompressionLevel());
                         }
@@ -926,7 +928,7 @@ public class TextureGenerator {
             }
 
             if (source.hdr && textureBuilder.getAlternativesCount() == 0) {
-                throw new TextureGeneratorException("HDR textures require a texture profile with RGBA16F, RGBA32F, or ASTC texture formats.");
+                throw new TextureGeneratorException("HDR textures require a texture profile with RGBA16F, RGBA32F, or direct ASTC encoding.");
             }
         }
 
@@ -957,14 +959,17 @@ public class TextureGenerator {
         return generate(origImage, texProfile, compress, EnumSet.of(FlipAxis.FLIP_AXIS_Y));
     }
 
-    private static TextureImage.CompressionType textureFormatToSupportedCompressionTypeOrDefault(TextureImage.TextureFormat format, TextureImage.CompressionType defaultType) {
+    static TextureImage.CompressionType getCompressionType(TextureFormatAlternative alternative, TextureFormat format) {
+        if (!alternative.getCompressor().isEmpty()) {
+            return textureCompressorToCompressionType(alternative.getCompressor());
+        }
         // Issue 5753: Since we currently don't support pre compressed hardware textures, so we use UASTC instead
         if (format == TextureFormat.TEXTURE_FORMAT_RGB_PVRTC_2BPPV1 || format == TextureFormat.TEXTURE_FORMAT_RGB_PVRTC_4BPPV1 || format == TextureFormat.TEXTURE_FORMAT_RGB_ETC1) {
             return TextureImage.CompressionType.COMPRESSION_TYPE_BASIS_UASTC;
         } else if (format == TextureFormat.TEXTURE_FORMAT_RGBA_PVRTC_2BPPV1 || format == TextureFormat.TEXTURE_FORMAT_RGBA_PVRTC_4BPPV1) {
             return TextureImage.CompressionType.COMPRESSION_TYPE_BASIS_UASTC;
         }
-        return defaultType;
+        return alternative.getCompressionType();
     }
 
     private static TextureImage.TextureFormat textureFormatToSupportedTextureFormat(TextureImage.TextureFormat format) {
@@ -984,6 +989,7 @@ public class TextureGenerator {
             case COMPRESSION_TYPE_BASIS_ETC1S,
                  COMPRESSION_TYPE_BASIS_UASTC,
                  COMPRESSION_TYPE_WEBP_LOSSY -> TextureCompressorBasisU.TextureCompressorName;
+            case COMPRESSION_TYPE_BASIS_XUASTC -> TextureCompressorXUASTC.TextureCompressorName;
             case COMPRESSION_TYPE_ASTC -> TextureCompressorASTC.TextureCompressorName;
         };
     }
@@ -1005,6 +1011,8 @@ public class TextureGenerator {
             return TextureImage.CompressionType.COMPRESSION_TYPE_DEFAULT;
         } else if (compressor.equals(TextureCompressorBasisU.TextureCompressorName)) {
             return TextureImage.CompressionType.COMPRESSION_TYPE_BASIS_UASTC;
+        } else if (compressor.equals(TextureCompressorXUASTC.TextureCompressorName)) {
+            return TextureImage.CompressionType.COMPRESSION_TYPE_BASIS_XUASTC;
         } else if (compressor.equals(TextureCompressorASTC.TextureCompressorName)) {
             return TextureImage.CompressionType.COMPRESSION_TYPE_ASTC;
         }
@@ -1070,6 +1078,7 @@ public class TextureGenerator {
         // Install default texture compressors
         TextureCompression.registerCompressor(new TextureCompressorBasisU());
         TextureCompression.registerCompressor(new TextureCompressorASTC());
+        TextureCompression.registerCompressor(new TextureCompressorXUASTC());
 
         try (BufferedInputStream is = new BufferedInputStream(new FileInputStream(args[0]));
         BufferedOutputStream os = new BufferedOutputStream(new FileOutputStream(args[1]))) {

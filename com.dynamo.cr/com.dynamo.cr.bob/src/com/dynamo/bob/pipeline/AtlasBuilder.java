@@ -28,6 +28,7 @@ import java.nio.file.Paths;
 
 import com.defold.extension.pipeline.texture.TextureCompression;
 import com.defold.extension.pipeline.texture.TextureCompressorASTC;
+import com.defold.extension.pipeline.texture.TextureCompressorXUASTC;
 import com.defold.extension.pipeline.texture.TextureCompressorBasisU;
 import com.dynamo.bob.BuilderParams;
 import com.dynamo.bob.CompileExceptionError;
@@ -127,6 +128,7 @@ public class AtlasBuilder extends ProtoBuilder<Atlas.Builder> {
 
         TextureCompression.registerCompressor(new TextureCompressorBasisU());
         TextureCompression.registerCompressor(new TextureCompressorASTC());
+        TextureCompression.registerCompressor(new TextureCompressorXUASTC());
 
         String atlasInPath = args[0];
         String textureSetOutPath = args[1];

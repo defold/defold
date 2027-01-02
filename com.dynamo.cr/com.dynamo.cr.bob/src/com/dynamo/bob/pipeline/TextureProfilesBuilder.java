@@ -37,6 +37,7 @@ public class TextureProfilesBuilder extends ProtoBuilder<Graphics.TextureProfile
     public Task create(IResource input) throws IOException, CompileExceptionError {
         if (project.option("texture-compression", "false").equals("true")) {
             Platform targetPlatform = project.getPlatform();
+            String transcoder = project.option("basis-transcoder", "UASTC");
             for (Graphics.TextureProfile profile : getSrcBuilder(input).getProfilesList()) {
                 for (Graphics.PlatformProfile platform : profile.getPlatformsList()) {
                     if (!targetPlatform.matchesOS(platform.getOs())) {
@@ -47,6 +48,16 @@ public class TextureProfilesBuilder extends ProtoBuilder<Graphics.TextureProfile
                         if (!compressor.isEmpty() && TextureCompression.getCompressor(compressor) == null) {
                             throw new CompileExceptionError(input, -1,
                                     String.format("Texture compressor '%s' not found in texture profile '%s'.", compressor, profile.getName()));
+                        }
+                        String required = switch (TextureGenerator.getCompressionType(format, format.getFormat())) {
+                            case COMPRESSION_TYPE_BASIS_UASTC, COMPRESSION_TYPE_BASIS_ETC1S, COMPRESSION_TYPE_WEBP_LOSSY -> "UASTC";
+                            case COMPRESSION_TYPE_BASIS_XUASTC -> "XUASTC";
+                            default -> null;
+                        };
+                        if (required != null && !required.equals(transcoder)) {
+                            throw new CompileExceptionError(input, -1,
+                                    String.format("Texture profile '%s' requires %s. The app manifest selects '%s' for Basis Transcoder. Change the compressor or the manifest.",
+                                            profile.getName(), required, transcoder));
                         }
                         String preset = format.getCompressorPreset();
                         if (!preset.isEmpty() && TextureCompression.getPreset(preset) == null) {
