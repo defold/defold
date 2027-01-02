@@ -16,7 +16,7 @@
 #include "memory.h"
 #include <stdlib.h>
 #include <errno.h>
-#if defined(__ANDROID__) || defined(_MSC_VER)
+#if defined(__ANDROID__) || defined(_MSC_VER) || defined(DM_USE_MEMALIGN)
 #include <malloc.h>
 #endif
 
@@ -60,10 +60,10 @@ static dmMemory::Result AllocateAligned(void** memptr, size_t alignment, size_t 
         alignment = sizeof(void*);
     }
 
-#if defined(__ANDROID__)
-    *memptr = memalign(alignment, size);
-#elif defined(_MSC_VER)
+#if defined(_MSC_VER)
     *memptr = _aligned_malloc(size, alignment);
+#elif defined(__ANDROID__) || defined(DM_USE_MEMALIGN)
+    *memptr = memalign(alignment, size);
 #elif defined(__GNUC__)
     int error = posix_memalign(memptr, alignment, size);
     if (error)
