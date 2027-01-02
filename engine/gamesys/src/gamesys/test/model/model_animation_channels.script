@@ -108,6 +108,8 @@ function init(self)
             assert(model.set_channel(a, nil) and not model.set_channel(b, group))
             self.done = true
         end)
+        -- Both clips finish together. Removing the last follower in the base callback drops the layer callback.
+        model.play_channel_anim(name, "Run", once, { layer = self.upper, playback_rate = 100 }, never)
     end)
 end
 

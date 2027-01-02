@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -1443,8 +1443,11 @@ TEST_F(AnimationLayerTest, BlendFromSharedPose)
     ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.1f));
     ASSERT_NEAR(20, (*dmRig::GetPose(m_Instance))[3].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
 
+    // Validate the new clip before detaching, even when the follower has a private layer.
+    ASSERT_EQ(dmRig::RESULT_ANIM_NOT_FOUND, dmRig::PlayAnimation(m_Instance, 999, dmRig::PLAYBACK_LOOP_FORWARD, 1, 0, 1));
+    ASSERT_EQ(source, m_Instance->m_PoseSource);
     ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(m_Instance, 2, dmRig::PLAYBACK_LOOP_FORWARD, 1, 0, 1));
-    dmRig::SetPoseSource(m_Instance, 0);
+    ASSERT_EQ((dmRig::HRigInstance)0, m_Instance->m_PoseSource);
     dmRig::DeletePoseSource(m_Context, source);
     ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.1f));
     ASSERT_NEAR(11, (*dmRig::GetPose(m_Instance))[0].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
@@ -2874,7 +2877,6 @@ TEST_F(AnimationLayerTest, SharedMorphTracks)
     ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(source, 1, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1));
     ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.75f));
     ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(follower, 2, dmRig::PLAYBACK_LOOP_FORWARD, 1, 0, 1));
-    dmRig::SetPoseSource(follower, 0);
     dmRig::DeletePoseSource(m_Context, source);
     ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0));
     EXPECT_NEAR(0.75f, weights[0], RIG_EPSILON_FLOAT);
