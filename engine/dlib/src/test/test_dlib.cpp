@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -221,6 +221,20 @@ TEST_F(dlib, Endian)
 #endif
 }
 
+// Each C++ overload must select the C conversion for its width and byte order.
+TEST(dlib, EndianByteOrder)
+{
+    const uint16_t value16 = 0x1234U;
+    const uint32_t value32 = 0x12345678U;
+    const uint64_t value64 = 0x123456789abcdef0ULL;
+
+    ASSERT_EQ(EndianSwap16LE(value16), dmEndian::ByteSwapLE(value16));
+    ASSERT_EQ(EndianSwap32LE(value32), dmEndian::ByteSwapLE(value32));
+    ASSERT_EQ(EndianSwap64LE(value64), dmEndian::ByteSwapLE(value64));
+    ASSERT_EQ(EndianSwap16BE(value16), dmEndian::ByteSwapBE(value16));
+    ASSERT_EQ(EndianSwap32BE(value32), dmEndian::ByteSwapBE(value32));
+    ASSERT_EQ(EndianSwap64BE(value64), dmEndian::ByteSwapBE(value64));
+}
 
 TEST_F(dlib, ReverseHashSafeStack)
 {
