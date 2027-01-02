@@ -1,0 +1,24 @@
+English Wikipedia Main Page Screenshot Notice
+=============================================
+
+This custom license reference (LicenseRef-Wikipedia-MainPage-Screenshot) covers
+the English Wikipedia Main Page screenshot (December 2021):
+- test_files/wikipedia.png
+
+Mixed Rights & Terms:
+- Wikipedia article text is licensed under the Creative Commons Attribution-
+  ShareAlike 3.0 Unported License (CC BY-SA 3.0,
+  https://creativecommons.org/licenses/by-sa/3.0/) and the GNU Free
+  Documentation License (GFDL).
+- The Wikimedia puzzle-globe logo and Wikipedia wordmark are trademarks of the
+  Wikimedia Foundation, Inc., and are not covered by CC BY-SA or Apache-2.0.
+- Embedded photographs and illustrations depicted in the screenshot carry their
+  respective Wikimedia Commons licenses and author attributions.
+
+Notice:
+  This screenshot is retained solely as a UI/text compression regression test
+  fixture. It is NOT required to build or use the Basis Universal codec, is not
+  copyrighted or owned by Binomial LLC, and is distributed independently of the
+  Apache-2.0 software license.
+
+See also: test_files/image_license.txt.

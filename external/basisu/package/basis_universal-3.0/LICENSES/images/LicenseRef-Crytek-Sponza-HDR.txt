@@ -1,0 +1,36 @@
+Crytek Sponza Atrium HDR Render Benchmark Image Notice
+======================================================
+
+This custom license reference (LicenseRef-Crytek-Sponza-HDR) covers the Crytek
+Sponza Atrium HDR render benchmark image:
+- webgl/ktx2_studio/assets/sponza.exr (1920x1080, EXR metadata FILE_NAME: h_10.hdr)
+
+Scene / Model Attribution:
+  Crytek Sponza Atrium — Model: Frank Meinl / Crytek, based on the original
+  architectural model by Marko Dabrović (2002).
+  Archived source reference:
+  https://web.archive.org/web/20140331102908/http://www.crytek.com/cryengine/cryengine3/downloads
+
+Original Crytek Download Page Statement (verbatim):
+  "The Atrium Sponza Palace, Dubrovnik, is an elegant and improved model
+  created by Frank Meinl. The original Sponza model was created by Marko
+  Dabrovic in early 2002. Over the years, the Sponza Atrium scene has become
+  one of the most popular 3D scenes for testing global illumination and
+  radiosity due to it's specific architectural structure which is particularly
+  complex for global illumination light.
+
+  However, nowadays it is considered as a simple model, thus it was decided to
+  crate a new model with highly improved appearance and scene complexity. It is
+  donated to the public for  radiosity and is represented in several different
+  formats (3ds, Obj) for use with various commercial 3D applications and
+  renderers."
+
+Notice:
+  While Crytek stated that the Crytek Sponza model was donated to the public
+  for radiosity and use with commercial 3D applications and renderers, no
+  standard SPDX open-source license identifier accompanies this HDR render. It
+  is retained for HDR codec evaluation, is NOT required to build or use the
+  Basis Universal codec, is not copyrighted or owned by Binomial LLC, and is
+  distributed independently of the Apache-2.0 software license.
+
+See also: webgl/image_license.txt.

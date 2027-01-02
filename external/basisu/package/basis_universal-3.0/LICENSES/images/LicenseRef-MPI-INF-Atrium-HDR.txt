@@ -1,0 +1,26 @@
+MPI-INF HDR Image Gallery — AtriumNight HDR Benchmark Image Terms
+=================================================================
+
+This custom license reference (LicenseRef-MPI-INF-Atrium-HDR) covers the
+AtriumNight HDR benchmark image (760x1016):
+- test_files/atrium.exr
+- webgl/ktx2_studio/assets/atrium.exr
+
+Copyright:
+  Frédéric Drago (University of Aizu, Japan)
+
+Source:
+  Max Planck Institute for Informatics (MPI-INF) HDR Image Gallery
+  https://web.archive.org/web/20120313025050/http://www.mpi-inf.mpg.de:80/resources/hdr/gallery.html
+
+Terms:
+  "All of the images shown in this page can be freely downloaded and used
+  although their copyrights belong to the original authors."
+
+Notice:
+  These terms are a custom permission grant and not a standard SPDX open-source
+  license. This benchmark image is NOT required to build or use the Basis
+  Universal codec, is not copyrighted or owned by Binomial LLC, and is
+  distributed independently of the Apache-2.0 software license.
+
+See also: test_files/image_license.txt and webgl/image_license.txt.
