@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -13,6 +13,8 @@
 // specific language governing permissions and limitations under the License.
 
 #include <stdint.h>
+#include <string.h>
+#include <dlib/endian.hpp>
 #include <dlib/index_pool.h>
 #include <dlib/log.h>
 #include <dlib/math.h>
@@ -22,61 +24,24 @@
 #include "sound.h"
 #include "sound_decoder.h"
 
-#if DM_ENDIAN == DM_ENDIAN_LITTLE
-#define FOUR_CC(a,b,c,d) (((uint32_t)d << 24) | ((uint32_t)c << 16) | ((uint32_t)b << 8) | ((uint32_t)a))
-#else
-#define FOUR_CC(a,b,c,d) (((uint32_t)a << 24) | ((uint32_t)b << 16) | ((uint32_t)c << 8) | ((uint32_t)d))
-#endif
-
 namespace dmSoundCodec
 {
     namespace
     {
-    #if DM_ENDIAN == DM_ENDIAN_LITTLE
-        static uint16_t Swap16(uint16_t x)
-        {
-          return x;
-        }
-
-        static uint32_t Swap32(uint32_t x)
-        {
-          return x;
-        }
-    #else
-        static uint16_t Swap16(uint16_t x)
-        {
-          return ((x & 0xff00) >> 8) |
-               ((x & 0x00ff) << 8);
-        }
-
-        static uint32_t Swap32(uint32_t x)
-        {
-          return ((x & 0xff000000) >> 24) |
-               ((x & 0x00ff0000) >>  8) |
-               ((x & 0x0000ff00) <<  8) |
-               ((x & 0x000000ff) << 24);
-        }
-    #endif
-
         struct CommonHeader
         {
             uint32_t m_ChunkID;
             uint32_t m_ChunkSize;
 
-            void SwapHeader() {
-                m_ChunkID = Swap32(m_ChunkID);
-                m_ChunkSize = Swap32(m_ChunkSize);
+            void SwapHeader()
+            {
+                m_ChunkSize = dmEndian::ByteSwapLE(m_ChunkSize);
             }
         };
 
         struct RiffHeader : CommonHeader
         {
             uint32_t m_Format;
-            void Swap()
-            {
-                SwapHeader();
-                m_Format = Swap32(m_Format);
-            }
         };
 
         struct FmtChunk : CommonHeader
@@ -91,12 +56,12 @@ namespace dmSoundCodec
             void Swap()
             {
                 SwapHeader();
-                m_AudioFormat = Swap16(m_AudioFormat);
-                m_NumChannels = Swap16(m_NumChannels);
-                m_SampleRate = Swap32(m_SampleRate);
-                m_ByteRate = Swap32(m_ByteRate);
-                m_BlockAlign = Swap16(m_BlockAlign);
-                m_BitsPerSample = Swap16(m_BitsPerSample);
+                m_AudioFormat = dmEndian::ByteSwapLE(m_AudioFormat);
+                m_NumChannels = dmEndian::ByteSwapLE(m_NumChannels);
+                m_SampleRate = dmEndian::ByteSwapLE(m_SampleRate);
+                m_ByteRate = dmEndian::ByteSwapLE(m_ByteRate);
+                m_BlockAlign = dmEndian::ByteSwapLE(m_BlockAlign);
+                m_BitsPerSample = dmEndian::ByteSwapLE(m_BitsPerSample);
             }
 
         };
@@ -114,7 +79,9 @@ namespace dmSoundCodec
 
             Info m_Info;
             bool m_IsADPCM : 1;
-            uint8_t : 7;
+            bool m_HasPendingByte : 1;
+            uint8_t : 6;
+            char m_PendingByte;
             uint32_t m_Cursor;
             const void* m_Buffer;
             uint32_t m_BufferOffset;
@@ -160,9 +127,9 @@ namespace dmSoundCodec
             return RESULT_INVALID_FORMAT;
         }
 
-        if (header.m_ChunkID == FOUR_CC('R', 'I', 'F', 'F') &&
-            header.m_Format == FOUR_CC('W', 'A', 'V', 'E')) {
-
+        if (memcmp(&header.m_ChunkID, "RIFF", 4) == 0 &&
+            memcmp(&header.m_Format, "WAVE", 4) == 0)
+        {
             DecodeStreamInfo *streamOut = nullptr;
 
             uint32_t current_offset = sizeof(header);
@@ -185,7 +152,8 @@ namespace dmSoundCodec
                 memcpy(&header, &org_header, sizeof(header));
                 header.SwapHeader();
 
-                if (header.m_ChunkID == FOUR_CC('f', 'm', 't', ' ')) {
+                if (memcmp(&header.m_ChunkID, "fmt ", 4) == 0)
+                {
                     FmtChunk fmt;
 
                     memcpy(&fmt, &org_header, sizeof(CommonHeader));
@@ -232,8 +200,9 @@ namespace dmSoundCodec
                     streamOut->m_Info.m_Channels = fmt.m_NumChannels;
                     streamOut->m_Info.m_BitsPerSample = streamOut->m_IsADPCM ? 16 : fmt.m_BitsPerSample;    // IMA ADPCM has 4-bits per sample in data, but we output 16-bit
                     streamOut->m_Info.m_IsInterleaved = true;
-
-                } else if (header.m_ChunkID == FOUR_CC('d', 'a', 't', 'a')) {
+                }
+                else if (memcmp(&header.m_ChunkID, "data", 4) == 0)
+                {
                     if (streamOut != nullptr) {
                         data_found = true;
 
@@ -249,6 +218,7 @@ namespace dmSoundCodec
 
             if (fmt_found && data_found) {
                 streamOut->m_Cursor = 0;
+                streamOut->m_HasPendingByte = false;
                 *stream = streamOut;
                 return RESULT_OK;
             } else {
@@ -275,6 +245,7 @@ namespace dmSoundCodec
     {
         DecodeStreamInfo *streamInfo = (DecodeStreamInfo *) stream;
         streamInfo->m_Cursor = 0;
+        streamInfo->m_HasPendingByte = false;
         if (streamInfo->m_IsADPCM) {
             DecodeStreamInfoADPCM* streamInfoADPCM = static_cast<DecodeStreamInfoADPCM*>(streamInfo);
             streamInfoADPCM->m_OutFramesOffset = 0;
@@ -317,28 +288,58 @@ namespace dmSoundCodec
     {
         DM_PROFILE(__FUNCTION__);
 
-        if (!((DecodeStreamInfo *)stream)->m_IsADPCM) {
-            //
+        if (!((DecodeStreamInfo*)stream)->m_IsADPCM)
+        {
             // PCM8/16 data delivery
-            //
-            // (assumes little endian system!)
-            //
-            DecodeStreamInfo *streamInfo = (DecodeStreamInfo *) stream;
+            DecodeStreamInfo* streamInfo = (DecodeStreamInfo*) stream;
 
             assert(streamInfo->m_Cursor <= streamInfo->m_Info.m_Size);
 
-            uint32_t n = dmMath::Min(buffer_size, streamInfo->m_Info.m_Size - streamInfo->m_Cursor);
+            // Stop at the data chunk boundary even if the file contains more chunks.
+            uint32_t remaining = streamInfo->m_Info.m_Size - streamInfo->m_Cursor;
+            if (streamInfo->m_Info.m_BitsPerSample == 16)
+            {
+                remaining &= ~1U;
+            }
 
-            // WAV files can contain data beyond the end of the data chunk. Hence the EOS of the reader is not the only thing tgat can trigger an EOS logically!
-            if (n == 0) {
+            // The cursor counts delivered bytes. Resume after any byte already read for the next sample.
+            uint32_t pending = streamInfo->m_HasPendingByte;
+            uint32_t n = dmMath::Min(buffer_size, remaining);
+            if (n <= pending)
+            {
                 *decoded = 0;
-                return RESULT_END_OF_STREAM;
+                return n == 0 ? RESULT_END_OF_STREAM : RESULT_OK;
             }
 
             uint32_t read_size;
-            dmSound::Result res = dmSound::SoundDataRead(streamInfo->m_SoundData, streamInfo->m_BufferOffset + streamInfo->m_Cursor, n, buffer[0], &read_size);
+            uint32_t offset = streamInfo->m_BufferOffset + streamInfo->m_Cursor + pending;
+            dmSound::Result res = dmSound::SoundDataRead(streamInfo->m_SoundData, offset, n - pending, buffer[0] + pending, &read_size);
             if (res == dmSound::RESULT_OK || res == dmSound::RESULT_PARTIAL_DATA)
             {
+                if (streamInfo->m_Info.m_BitsPerSample == 16)
+                {
+                    if (pending)
+                    {
+                        buffer[0][0] = streamInfo->m_PendingByte;
+                        ++read_size;
+                    }
+
+                    streamInfo->m_HasPendingByte = (read_size & 1U) != 0;
+                    if (streamInfo->m_HasPendingByte)
+                    {
+                        --read_size;
+                        streamInfo->m_PendingByte = buffer[0][read_size];
+                    }
+
+                    for (uint32_t i = 0; i < read_size; i += 2)
+                    {
+                        uint16_t sample;
+                        memcpy(&sample, buffer[0] + i, sizeof(sample));
+                        sample = dmEndian::ByteSwapLE(sample);
+                        memcpy(buffer[0] + i, &sample, sizeof(sample));
+                    }
+                }
+
                 *decoded = read_size;
                 streamInfo->m_Cursor += read_size;
             }
@@ -415,8 +416,11 @@ namespace dmSoundCodec
                 }
 
                 int8_t* in = streamInfo->m_InBuffer.Begin();
-                for(uint32_t c=0; c<num_channels; ++c) {
-                    streamInfo->m_Pred[c] = *(int16_t*)in;
+                for (uint32_t c = 0; c < num_channels; ++c)
+                {
+                    uint16_t predictor;
+                    memcpy(&predictor, in, sizeof(predictor));
+                    streamInfo->m_Pred[c] = (int16_t)dmEndian::ByteSwapLE(predictor);
                     streamInfo->m_StepIndex[c] = in[2];
                     streamInfo->m_Step[c] = ima_step_table[streamInfo->m_StepIndex[c]];
                     in += 4;
@@ -492,11 +496,13 @@ namespace dmSoundCodec
                 int32_t step1 = streamInfo->m_Step[1];
 
                 int32_t bytes = num;
-                for(int32_t i=bytes; i>7; i-=8) {
-
-                    uint32_t blk0 = *(uint32_t*)&in[0];
-                    uint32_t blk1 = *(uint32_t*)&in[4];
-                    in += 8;
+                for (int32_t i = bytes; i > 7; i -= 8)
+                {
+                    uint32_t blocks[2];
+                    memcpy(blocks, in, sizeof(blocks));
+                    in += sizeof(blocks);
+                    uint32_t blk0 = dmEndian::ByteSwapLE(blocks[0]);
+                    uint32_t blk1 = dmEndian::ByteSwapLE(blocks[1]);
 
                     for(uint32_t b=0; b<8; ++b) {
                         DecodeNibble(blk0, pred0, step_index0, step0);
@@ -562,6 +568,10 @@ namespace dmSoundCodec
             }
 
             uint32_t n = dmMath::Min(bytes, streamInfo->m_Info.m_Size - streamInfo->m_Cursor);
+            if (n > 0)
+            {
+                streamInfo->m_HasPendingByte = false;
+            }
             *skipped = n;
             streamInfo->m_Cursor += n;
             return RESULT_OK;
