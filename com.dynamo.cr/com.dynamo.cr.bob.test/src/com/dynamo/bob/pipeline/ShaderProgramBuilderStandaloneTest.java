@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -17,6 +17,7 @@ package com.dynamo.bob.pipeline;
 import com.dynamo.bob.Platform;
 import com.dynamo.bob.Project;
 import com.dynamo.bob.fs.DefaultFileSystem;
+import com.dynamo.bob.test.PlatformProviderTest;
 import com.dynamo.graphics.proto.Graphics.ShaderDesc;
 import org.junit.Rule;
 import org.junit.Test;
@@ -103,6 +104,17 @@ public class ShaderProgramBuilderStandaloneTest {
                 assertEquals(ShaderDesc.Language.LANGUAGE_GLSL_SM330, shader.getLanguage());
             }
         }
+    }
+
+    // Mounting the standalone project must not discard a plugin target before compiler selection.
+    @Test
+    public void testStandalonePluginPlatform() throws Exception {
+        PlatformProviderTest.installProvider(temporary.getRoot().toPath(), PlatformProviderTest.SampleProvider.class);
+        String[] program = createProgram("plugin", "1.0, 0.0, 0.0, 1.0");
+        compile(new String[] {"--language", "GLSL_SM330", program[0], program[1], program[2],
+                "cpu32-sample", program[4]});
+        ShaderDesc desc = ShaderDesc.parseFrom(Files.readAllBytes(Path.of(program[2])));
+        assertEquals(2, desc.getShadersCount());
     }
 
     // The original four-argument interface must still compile a single shader stage.

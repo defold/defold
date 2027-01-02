@@ -90,16 +90,39 @@ public class Platform {
     String libSuffix;
     String libPrefix;
     String[] extenderPaths = null;
-    PlatformArchitectures architectures;
+    private PlatformArchitectures architectures;
+    private final String[] supportedArchitectures;
+    private final String[] defaultArchitectures;
     String extenderPair;
 
+    Platform(OS os, String arch, boolean isPlatform64bit, String osName,
+            String[] exeSuffixes, String exePrefix, String libPrefix, String libSuffix,
+            String[] extenderPaths, PlatformArchitectures architectures, String extenderPair) {
+        this(os, arch, isPlatform64bit, osName, exeSuffixes, exePrefix, libPrefix, libSuffix,
+                extenderPaths, architectures.getArchitectures(), architectures.getDefaultArchitectures(), extenderPair);
+        this.architectures = architectures;
+    }
+
     /**
-     * Define a target for a platform provider. Use OS_ID_GENERIC for a new OS
+     * Define a target with one architecture. Use OS_ID_GENERIC for a new OS
      * without a dedicated texture profile. Set isPlatform64bit for a 64-bit pointer ABI.
      */
     protected Platform(OS os, String arch, boolean isPlatform64bit, String osName,
-                       String[] exeSuffixes, String exePrefix, String libPrefix, String libSuffix,
-                       String[] extenderPaths, PlatformArchitectures architectures, String extenderPair) {
+            String[] exeSuffixes, String exePrefix, String libPrefix, String libSuffix,
+            String[] extenderPaths, String extenderPair) {
+        this(os, arch, isPlatform64bit, osName, exeSuffixes, exePrefix, libPrefix, libSuffix,
+                extenderPaths, new String[] {arch + "-" + osName}, new String[] {arch + "-" + osName}, extenderPair);
+    }
+
+    /** Define supported architecture-platform pairs and the subset built by default. */
+    protected Platform(OS os, String arch, boolean isPlatform64bit, String osName,
+            String[] exeSuffixes, String exePrefix, String libPrefix, String libSuffix,
+            String[] extenderPaths, String[] supported, String[] defaults, String extenderPair) {
+        if (defaults.length == 0 || !Arrays.asList(supported).containsAll(Arrays.asList(defaults))) {
+            throw new IllegalArgumentException("Expected at least one default architecture supported by the platform");
+        }
+        this.supportedArchitectures = supported.clone();
+        this.defaultArchitectures = defaults.clone();
         this.osID = os;
         this.arch = arch;
         this.isPlatform64bit = isPlatform64bit;
@@ -109,7 +132,6 @@ public class Platform {
         this.libSuffix = libSuffix;
         this.libPrefix = libPrefix;
         this.extenderPaths = extenderPaths;
-        this.architectures = architectures;
         this.extenderPair = extenderPair;
     }
 
@@ -157,14 +179,25 @@ public class Platform {
         return extenderPair;
     }
 
+    /** Legacy built-in architecture group, or null for a plugin target. */
     public PlatformArchitectures getArchitectures() {
         return architectures;
+    }
+
+    public String[] getSupportedArchitectures() {
+        return supportedArchitectures.clone();
+    }
+
+    public String[] getDefaultArchitectures() {
+        return defaultArchitectures.clone();
     }
 
     /** Built-in bundler helper. Use {@link Project#getArchitectures()} for plugin targets. */
     public static List<Platform> getArchitecturesFromString(String architectures, Platform defaultPlatform) {
         List<Platform> out = new ArrayList<>();
-        for (String pair : defaultPlatform.getArchitectures().resolve(architectures)) {
+        String[] pairs = architectures == null || architectures.isEmpty()
+                ? defaultPlatform.getDefaultArchitectures() : architectures.split(",");
+        for (String pair : pairs) {
             out.add(defaultPlatform.matchesPair(pair) ? defaultPlatform : Platform.get(pair));
         }
         return out;

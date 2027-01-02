@@ -1095,9 +1095,9 @@ public class ShaderProgramBuilder extends Builder {
                     + "--batch requires one or more groups of vertex, fragment, output, platform and content root.");
         }
 
-        project.scanJavaClasses();
-        // Standalone engine builds also need to resolve includes from /builtins.
+        // Mount builtins and dependencies before discovering platform providers and shader compilers.
         project.mount(new ClassLoaderResourceScanner());
+        project.scanJavaClasses();
         if (batch) {
             for (int i = 1; i < args.length; i += 5) {
                 compileStandalone(project, Arrays.copyOfRange(args, i, i + 5), language);

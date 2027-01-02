@@ -230,7 +230,6 @@ package example;
 
 import com.defold.extension.pipeline.IPlatformProvider;
 import com.dynamo.bob.Platform;
-import com.dynamo.bob.PlatformArchitectures;
 import com.dynamo.graphics.proto.Graphics.PlatformProfile.OS;
 import java.util.List;
 
@@ -238,8 +237,7 @@ public final class Console extends Platform implements IPlatformProvider {
     public Console() {
         super(OS.OS_ID_GENERIC, "cpu", false, "console",
               new String[] {".elf"}, "", "lib", ".a",
-              new String[] {"console", "cpu-console"},
-              new PlatformArchitectures("cpu-console"), "cpu-console");
+              new String[] {"console", "cpu-console"}, "cpu-console");
     }
 
     @Override
@@ -263,9 +261,16 @@ paths select the platform sections in extension manifests. Register an
 The extension must also supply any required shader compiler and the build
 server must support the target.
 
-For multiple architectures, return one platform per pair. Pass the supported
-pairs and the default subset to `new PlatformArchitectures(supported, defaults)`.
-Bob rejects duplicate pairs and missing architectures. Use
+Use lowercase letters and digits in both parts of the platform and Extender
+pairs. The architecture can also contain underscores. Bob reserves built-in
+names and legacy aliases. For multiple architectures, return
+one platform per pair and pass two arrays before the final constructor argument
+(`String[] supported`, `String[] defaults`). Each pair must be registered for
+the same OS. Use `platform.getSupportedArchitectures()` and
+`platform.getDefaultArchitectures()` for any target. The legacy
+`platform.getArchitectures()` enum is available only for built-ins.
+
+Use
 `project.getPlatforms()`, `project.getPlatform(pair)` and
 `project.getArchitectures()` in plugins. `Platform.values()` and `Platform.get(pair)`
 only see built-ins. Java callers that need to query targets before building can
