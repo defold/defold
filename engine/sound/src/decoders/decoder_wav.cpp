@@ -79,9 +79,9 @@ namespace dmSoundCodec
 
             Info m_Info;
             bool m_IsADPCM : 1;
-            bool m_HasPendingByte : 1;
-            uint8_t : 6;
-            char m_PendingByte;
+            uint8_t m_PendingByteCount : 2;
+            uint8_t : 5;
+            char m_PendingBytes[3]; // At most one incomplete stereo PCM16 frame.
             uint32_t m_Cursor;
             const void* m_Buffer;
             uint32_t m_BufferOffset;
@@ -218,7 +218,7 @@ namespace dmSoundCodec
 
             if (fmt_found && data_found) {
                 streamOut->m_Cursor = 0;
-                streamOut->m_HasPendingByte = false;
+                streamOut->m_PendingByteCount = 0;
                 *stream = streamOut;
                 return RESULT_OK;
             } else {
@@ -245,7 +245,7 @@ namespace dmSoundCodec
     {
         DecodeStreamInfo *streamInfo = (DecodeStreamInfo *) stream;
         streamInfo->m_Cursor = 0;
-        streamInfo->m_HasPendingByte = false;
+        streamInfo->m_PendingByteCount = 0;
         if (streamInfo->m_IsADPCM) {
             DecodeStreamInfoADPCM* streamInfoADPCM = static_cast<DecodeStreamInfoADPCM*>(streamInfo);
             streamInfoADPCM->m_OutFramesOffset = 0;
@@ -297,13 +297,16 @@ namespace dmSoundCodec
 
             // Stop at the data chunk boundary even if the file contains more chunks.
             uint32_t remaining = streamInfo->m_Info.m_Size - streamInfo->m_Cursor;
+            uint32_t frame_mask = 0;
             if (streamInfo->m_Info.m_BitsPerSample == 16)
             {
-                remaining &= ~1U;
+                // The mixer consumes complete frames of two bytes (mono) or four bytes (stereo).
+                frame_mask = streamInfo->m_Info.m_Channels == 2 ? 3U : 1U;
+                remaining &= ~frame_mask;
             }
 
-            // The cursor counts delivered bytes. Resume after any byte already read for the next sample.
-            uint32_t pending = streamInfo->m_HasPendingByte;
+            // The cursor counts delivered bytes. Resume after the bytes already read for the next frame.
+            uint32_t pending = streamInfo->m_PendingByteCount;
             uint32_t n = dmMath::Min(buffer_size, remaining);
             if (n <= pending)
             {
@@ -316,19 +319,20 @@ namespace dmSoundCodec
             dmSound::Result res = dmSound::SoundDataRead(streamInfo->m_SoundData, offset, n - pending, buffer[0] + pending, &read_size);
             if (res == dmSound::RESULT_OK || res == dmSound::RESULT_PARTIAL_DATA)
             {
-                if (streamInfo->m_Info.m_BitsPerSample == 16)
+                if (frame_mask && read_size)
                 {
                     if (pending)
                     {
-                        buffer[0][0] = streamInfo->m_PendingByte;
-                        ++read_size;
+                        memcpy(buffer[0], streamInfo->m_PendingBytes, pending);
+                        read_size += pending;
                     }
 
-                    streamInfo->m_HasPendingByte = (read_size & 1U) != 0;
-                    if (streamInfo->m_HasPendingByte)
+                    uint32_t tail = read_size & frame_mask;
+                    streamInfo->m_PendingByteCount = tail;
+                    if (tail)
                     {
-                        --read_size;
-                        streamInfo->m_PendingByte = buffer[0][read_size];
+                        read_size -= tail;
+                        memcpy(streamInfo->m_PendingBytes, buffer[0] + read_size, tail);
                     }
 
                     for (uint32_t i = 0; i < read_size; i += 2)
@@ -570,7 +574,7 @@ namespace dmSoundCodec
             uint32_t n = dmMath::Min(bytes, streamInfo->m_Info.m_Size - streamInfo->m_Cursor);
             if (n > 0)
             {
-                streamInfo->m_HasPendingByte = false;
+                streamInfo->m_PendingByteCount = 0;
             }
             *skipped = n;
             streamInfo->m_Cursor += n;
