@@ -77,15 +77,15 @@ namespace dmSoundCodec
         struct DecodeStreamInfo {
             virtual ~DecodeStreamInfo() {}
 
-            Info m_Info;
-            bool m_IsADPCM : 1;
-            uint8_t m_PendingByteCount : 2;
-            uint8_t : 5;
-            char m_PendingBytes[3]; // At most one incomplete stereo PCM16 frame.
-            uint32_t m_Cursor;
-            const void* m_Buffer;
-            uint32_t m_BufferOffset;
+            const void*         m_Buffer;
             dmSound::HSoundData m_SoundData;
+            Info                m_Info;
+            uint32_t            m_Cursor;
+            uint32_t            m_BufferOffset;
+            char                m_PendingBytes[3]; // At most one incomplete stereo PCM16 frame.
+            uint8_t             m_PendingByteCount : 2;
+            uint8_t             m_IsADPCM : 1;
+            uint8_t : 5;
         };
 
         struct DecodeStreamInfoADPCM : public DecodeStreamInfo {
