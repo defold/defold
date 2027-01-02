@@ -1613,7 +1613,6 @@
                 (g/update-cache-from-evaluation-context! evaluation-context)
                 (build-errors-view/clear-build-errors build-errors-view))
 
-            ;; HTML5 keeps logging to Bob's console after the pipe closes.
             build-results
             (with-open [out (start-new-log-pipe! (:editor-log-token options))]
               (disk/bob-build! render-reload-progress! render-save-progress! render-build-progress!
