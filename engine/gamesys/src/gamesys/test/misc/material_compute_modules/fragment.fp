@@ -16,7 +16,7 @@ void main()
 {
     vec4 u_sampler2d_val = texture2D(u_sampler2d, vec2(0.0, 0.0));
     vec4 u_samplerCube_val = textureCube(u_samplerCube, vec3(0.0, 0.0, 0.0));
-    vec4 u_sampler2dArray_val = texture2DArray(u_sampler2dArray, vec3(0.0, 0.0, 0.0), 0.0);
+    vec4 u_sampler2dArray_val = texture2DArray(u_sampler2dArray, vec3(0.0, 0.0, 0.0));
 
     gl_FragColor = vec4(0.0);
     gl_FragColor.r = var_page_index + var_custom_one.x + var_custom_two.x + var_custom_three.x;

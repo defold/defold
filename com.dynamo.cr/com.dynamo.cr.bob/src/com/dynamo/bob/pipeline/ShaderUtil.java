@@ -267,9 +267,13 @@ public class ShaderUtil {
 
     public static class VariantTextureArrayFallback {
         private static void generateTextureArrayFn(ArrayList<String> buffer, String samplerName, int maxPages, String textureLookup) {
-            buffer.add(String.format("vec4 texture2DArray_%s(vec3 dm_texture_array_args) {", samplerName));
+            boolean explicitLod = textureLookup.equals("texture2DLod");
+            String parameter = explicitLod ? ", float dm_texture_lod" : "";
+            String argument = explicitLod ? ", dm_texture_lod" : "";
+            buffer.add(String.format("vec4 texture2DArray_%s(vec3 dm_texture_array_args%s) {", samplerName, parameter));
             buffer.add("    int page_index = int(dm_texture_array_args.z + 0.5);");
-            String lineFmt = "    %s if (page_index == %d) return " + textureLookup + "(%s_%d, dm_texture_array_args.st);";
+            String lineFmt = "    %s if (page_index == %d) return " + textureLookup
+                    + "(%s_%d, dm_texture_array_args.st" + argument + ");";
 
             for (int i = 0; i < maxPages; i++) {
                 if (i == 0) {
@@ -293,10 +297,25 @@ public class ShaderUtil {
         }
 
         public static Common.GLSLCompileResult transform(String shaderSource, int maxPageCount, ShaderDesc.Language shaderLanguage) {
+            return transform(shaderSource, maxPageCount, shaderLanguage, null);
+        }
+
+        private static Pattern samplerLookup(String lookup, String samplerName) {
+            return Pattern.compile("\\b" + lookup + "\\s*\\(\\s*" + Pattern.quote(samplerName) + "\\s*,");
+        }
+
+        public static boolean usesTexture2DLod(String source, String samplerName) {
+            return samplerLookup("texture2DLod", samplerName).matcher(source).find();
+        }
+
+        public static Common.GLSLCompileResult transform(String shaderSource, int maxPageCount,
+                ShaderDesc.Language shaderLanguage, ShaderDesc.ShaderType shaderType) {
             // For the texture array fallback variant, we need to convert texture2DArray functions
             // into separate texture samplers. Samplers in arrays (uniform sampler2D my_samplers[4]; does not work on all platforms unfortunately)
             Common.GLSLCompileResult result = new Common.GLSLCompileResult();
             String textureLookup = isRequired(shaderLanguage) ? "texture2D" : "texture";
+            boolean gles100Vertex = shaderLanguage == ShaderDesc.Language.LANGUAGE_GLES_SM100
+                    && shaderType == ShaderDesc.ShaderType.SHADER_TYPE_VERTEX;
 
             ArrayList<String> arraySamplers = new ArrayList<String>();
             ArrayList<String> shaderBody = new ArrayList<>();
@@ -319,7 +338,15 @@ public class ShaderUtil {
                     }
 
                     shaderBody.add("");
-                    generateTextureArrayFn(shaderBody, uniformName, maxPageCount, textureLookup);
+                    // SPIRV-Cross emits texture2DLod even for implicit vertex lookups.
+                    // Legacy shaders can also call the one-argument helper.
+                    boolean vertexLod = gles100Vertex && usesTexture2DLod(shaderSource, uniformName);
+                    if (vertexLod) {
+                        generateTextureArrayFn(shaderBody, uniformName, maxPageCount, "texture2DLod");
+                    }
+                    if (!vertexLod || samplerLookup("texture2D(?:Array)?", uniformName).matcher(shaderSource).find()) {
+                        generateTextureArrayFn(shaderBody, uniformName, maxPageCount, textureLookup);
+                    }
                     arraySamplers.add(uniformName);
                 } else {
                     shaderBody.add(line);
@@ -333,10 +360,11 @@ public class ShaderUtil {
             String shaderBodyStr = String.join("\n", shaderBody);
             shaderBodyStr = shaderBodyStr.replaceAll(arrayReplaceTextureRegex, "texture2DArray_$1(");
 
+            // Replace only the sampler argument, preserving the coordinate and LOD expressions.
+            String lookup = gles100Vertex ? "texture2D(?:Lod)?" : textureLookup;
             for (String samplerName : arraySamplers) {
-                String texture2DReplaceTextureRegex = String.format("\\b%s\\s*\\(\\s*%s\\s*,", textureLookup, Pattern.quote(samplerName));
-                String texture2DReplaceTextureReplacement = String.format("texture2DArray_%s(", samplerName);
-                shaderBodyStr = shaderBodyStr.replaceAll(texture2DReplaceTextureRegex, texture2DReplaceTextureReplacement);
+                shaderBodyStr = samplerLookup(lookup, samplerName).matcher(shaderBodyStr)
+                        .replaceAll("texture2DArray_" + samplerName + "(");
             }
 
             result.source = shaderBodyStr + "\n";

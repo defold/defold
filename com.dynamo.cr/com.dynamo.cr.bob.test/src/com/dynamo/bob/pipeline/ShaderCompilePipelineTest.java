@@ -199,7 +199,7 @@ public class ShaderCompilePipelineTest {
         ShaderCompilePipeline.destroyShaderPipeline(pipelineFragment);
     }
 
-    private ArrayList<ShaderCompilePipeline.ShaderModuleDesc> toShaderDescs(String vsShader, String fsShader) {
+    static ArrayList<ShaderCompilePipeline.ShaderModuleDesc> toShaderDescs(String vsShader, String fsShader) {
         ShaderCompilePipeline.ShaderModuleDesc vsDesc = new ShaderCompilePipeline.ShaderModuleDesc();
         vsDesc.source = vsShader;
         vsDesc.type = ShaderDesc.ShaderType.SHADER_TYPE_VERTEX;
@@ -451,7 +451,7 @@ public class ShaderCompilePipelineTest {
         }
     }
 
-    private Shaderc.ShaderResource getShaderResource(SPIRVReflector reflector, String name) {
+    static Shaderc.ShaderResource getShaderResource(SPIRVReflector reflector, String name) {
         for (Shaderc.ShaderResource input : reflector.getInputs()) {
             if (input.name.equals(name))
                 return input;

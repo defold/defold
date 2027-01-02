@@ -16,6 +16,9 @@ package com.dynamo.bob.pipeline;
 
 import com.dynamo.bob.ClassLoaderResourceScanner;
 import com.dynamo.bob.CompileExceptionError;
+import com.dynamo.bob.Progress;
+import com.dynamo.bob.fs.DefaultFileSystem;
+import com.dynamo.bob.fs.FileSystemMountPoint;
 import com.dynamo.bob.fs.ResourceUtil;
 import com.dynamo.bob.util.MurmurHash;
 import com.dynamo.graphics.proto.Graphics;
@@ -24,8 +27,12 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -38,6 +45,94 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
     @Before
     public void setup() {
         addTestFiles();
+    }
+
+    private void configureGles100Project() throws Exception {
+        var project = getProject();
+        project.setOption("platform", "wasm-web");
+        project.setOption("exclude-gles-sm100", "false");
+        project.mount(new ClassLoaderResourceScanner());
+    }
+
+    private List<String> getGles100Materials() throws Exception {
+        var project = getProject();
+        Path root = Path.of("../../engine/gamesys/src/gamesys/test").toRealPath();
+        var fixtures = new DefaultFileSystem();
+        fixtures.setRootDirectory(root.toString());
+        getFileSystem().addMountPoint(new FileSystemMountPoint(getFileSystem(), fixtures));
+
+        List<String> paths = new ArrayList<>();
+        project.findResourcePaths("builtins", paths);
+        for (String folder : Files.readAllLines(root.resolve("test_data_folders.txt"))) {
+            if (!folder.isBlank() && !folder.startsWith("#")) {
+                project.findResourcePaths(folder, paths);
+            }
+        }
+
+        // The light buffer and vector fonts require newer backends. Keep the
+        // remaining materials in those same folders under GLES 2.0 coverage.
+        Set<String> unsupportedFragments = Set.of(
+                "/builtins/fonts/font-vector.fp",
+                "/builtins/materials/gltf.fp", "/builtins/materials/model_lit.fp",
+                "/material/light_buffer.fp", "/material/light_buffer_small.fp");
+        List<String> materials = new ArrayList<>();
+        for (String path : paths) {
+            if (!path.endsWith(".material")) {
+                continue;
+            }
+            var material = MaterialDesc.newBuilder();
+            ProtoUtil.merge(project.getResource(path), material);
+            if (!unsupportedFragments.contains(material.getFragmentProgram())) {
+                materials.add(path);
+            }
+        }
+        return materials;
+    }
+
+    // Checks that every supported built-in and gamesys test material emits both GLES 2.0 shader stages.
+    @Test
+    public void testGles100Materials() throws Exception {
+        configureGles100Project();
+        List<String> materials = getGles100Materials();
+        assertTrue(materials.contains("builtins/fonts/font-df.material"));
+        assertTrue(materials.contains("material/material_constant_array_v140.material"));
+        assertGles100Stages(materials);
+    }
+
+    // Compile the actual glTF shader pair that reproduced #12866 without assuming runtime lighting support.
+    @Test
+    public void testGles100GltfCompilation() throws Exception {
+        configureGles100Project();
+        assertGles100Stages(List.of("builtins/materials/gltf.material"));
+    }
+
+    // Keep compile-time coverage of both model_lit stages separate from the WebGL 1 runtime support list.
+    @Test
+    public void testGles100ModelLitCompilation() throws Exception {
+        configureGles100Project();
+        assertGles100Stages(List.of("builtins/materials/model_lit.material"));
+    }
+
+    private void assertGles100Stages(List<String> materials) throws Exception {
+        var project = getProject();
+        project.setInputs(materials);
+        for (var result : project.build(Progress.discarding(), "build")) {
+            assertTrue(result.toString(), result.isOk());
+        }
+        for (String path : materials) {
+            var material = MaterialDesc.parseFrom(project.getResource(path).changeExt(".materialc").getContent());
+            var program = Graphics.ShaderDesc.parseFrom(
+                    project.getResource(material.getProgram()).output().getContent());
+            var stages = EnumSet.noneOf(Graphics.ShaderDesc.ShaderType.class);
+            for (var shader : program.getShadersList()) {
+                if (shader.getLanguage() == Graphics.ShaderDesc.Language.LANGUAGE_GLES_SM100) {
+                    assertFalse(path, shader.getSource().isEmpty());
+                    stages.add(shader.getShaderType());
+                }
+            }
+            assertEquals(path, EnumSet.of(Graphics.ShaderDesc.ShaderType.SHADER_TYPE_VERTEX,
+                    Graphics.ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT), stages);
+        }
     }
 
     // Integer texture shaders must fail with an actionable compatibility error until the user opts out of GLES2.
@@ -72,8 +167,14 @@ public class MaterialBuilderTest extends AbstractProtoBuilderTest {
                         variant -> variant.getLanguage() == Graphics.ShaderDesc.Language.LANGUAGE_GLES_SM100));
             } catch (CompileExceptionError error) {
                 assertFalse(error.getMessage(), exclude);
-                assertTrue(error.getMessage(), error.getMessage().contains("shader.exclude_gles_sm100"));
-                assertTrue(error.getMessage(), error.getMessage().contains("OpenGL ES 2.0 / WebGL 1.0"));
+                assertTrue(error.getMessage(),
+                        error.getMessage().contains("Failed to compile fragment shader '/custom.fp'"));
+                assertTrue(error.getMessage(),
+                        error.getMessage().contains("shader.exclude_gles_sm100"));
+                assertTrue(error.getMessage(),
+                        error.getMessage().contains("OpenGL ES 2.0 / WebGL 1.0 (GLSL ES 1.00)"));
+                assertTrue(error.getMessage(),
+                        error.getMessage().contains("Shader > Exclude GLES 2.0 in game.project."));
             }
         }
     }

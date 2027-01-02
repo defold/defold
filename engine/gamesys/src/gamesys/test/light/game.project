@@ -1,0 +1,2 @@
+[shader]
+exclude_gles_sm100 = 1

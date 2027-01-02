@@ -83,9 +83,9 @@ public class ShaderProgramBuilderEditorTest {
         }
     }
 
+    // Paged sampler previews must retain the original names and use the target's lookup syntax.
     @Test
     public void pagedSamplersUseTargetAppropriateLookups() throws Exception {
-        // Paged samplers use separate 2D textures and the lookup syntax of the selected target.
         String fragment = """
                 #version 140
                 uniform sampler2DArray pages;
@@ -94,7 +94,11 @@ public class ShaderProgramBuilderEditorTest {
                 out vec4 color;
                 void main() { color = texture(pages, uv) * texture(ordinary, uv.xy); }
                 """;
-        for (ShaderDesc.Language language : new ShaderDesc.Language[] {ShaderDesc.Language.LANGUAGE_GLSL_SM120, ShaderDesc.Language.LANGUAGE_GLSL_SM330}) {
+        for (ShaderDesc.Language language : new ShaderDesc.Language[] {
+            ShaderDesc.Language.LANGUAGE_GLES_SM100,
+            ShaderDesc.Language.LANGUAGE_GLSL_SM120,
+            ShaderDesc.Language.LANGUAGE_GLSL_SM330
+        }) {
             ShaderUtil.Common.GLSLCompileResult result = compile(fragment, ShaderDesc.ShaderType.SHADER_TYPE_FRAGMENT, language);
             assertArrayEquals(new String[] {"pages"}, result.arraySamplers);
             assertFalse(result.source.contains("sampler2DArray"));

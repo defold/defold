@@ -38,28 +38,17 @@ public class ShaderProgramBuilderEditor {
 
         ShaderCompilePipeline.Options options = new ShaderCompilePipeline.Options();
         options.defines.add("EDITOR");
+        options.maxPageCount = maxPageCount;
         options.glslEmitUboAsPlainUniforms = true;
         options.glslEsDefaultFloatPrecision = floatPrecision;
         options.glslEsDefaultIntPrecision = intPrecision;
 
         ShaderCompilePipeline pipeline = ShaderProgramBuilder.newShaderPipeline(resourcePath, shaderDescs, options);
         try {
-            Shaderc.ShaderCompileResult result = pipeline.crossCompile(shaderType, shaderLanguage, null, false);
-
-            String compiledSource = new String(result.data);
             // SM330 supports array textures, but editor previews still upload atlas pages as
             // separate 2D textures. Keep the fallback until texture allocation, layer uploads,
             // and sampler binding are migrated together to real array textures.
-            ShaderUtil.Common.GLSLCompileResult variantCompileResult = ShaderUtil.VariantTextureArrayFallback.transform(compiledSource, maxPageCount, shaderLanguage);
-            SPIRVReflector reflector = pipeline.getReflectionData(shaderType);
-
-            // If the variant transformation didn't do anything, we pass the original source but without array samplers
-            if (variantCompileResult != null) {
-                variantCompileResult.reflector = reflector;
-                return variantCompileResult;
-            } else {
-                return new ShaderUtil.Common.GLSLCompileResult(compiledSource, reflector);
-            }
+            return pipeline.crossCompileTextureArrayVariant(shaderType, shaderLanguage);
         } finally {
             ShaderCompilePipeline.destroyShaderPipeline(pipeline);
         }
@@ -107,6 +96,7 @@ public class ShaderProgramBuilderEditor {
         }
 
         ShaderCompilePipeline.Options options = new ShaderCompilePipeline.Options();
+        options.maxPageCount = maxPageCount;
         options.glslEsDefaultFloatPrecision = floatPrecision;
         options.glslEsDefaultIntPrecision = intPrecision;
 
@@ -135,36 +125,20 @@ public class ShaderProgramBuilderEditor {
 
                     shaderTypes.add(shaderModule.type);
 
-                    Shaderc.ShaderCompileResult result = new Shaderc.ShaderCompileResult();
-                    byte[] source;
                     try {
-                        result = pipeline.crossCompile(shaderModule.type, shaderLanguage, null, false);
-                        source = result.data;
+                        if (ShaderUtil.VariantTextureArrayFallback.isRequired(shaderLanguage)) {
+                            shaderBuildResults.add(ShaderProgramBuilder.buildTextureArrayVariant(
+                                    pipeline, shaderModule.type, shaderLanguage));
+                        } else {
+                            Shaderc.ShaderCompileResult result = pipeline.crossCompile(
+                                    shaderModule.type, shaderLanguage, null, false);
+                            Graphics.ShaderDesc.Shader.Builder builder =
+                                    ShaderProgramBuilder.makeShaderBuilder(result, shaderLanguage, shaderModule.type);
+                            shaderBuildResults.add(new ShaderProgramBuilder.ShaderBuildResult(builder));
+                        }
                     } catch (CompileExceptionError e) {
                         shaderBuildResults.add(new ShaderProgramBuilder.ShaderBuildResult(new String[] {e.getMessage()}));
-                        continue;
                     }
-
-                    boolean variantTextureArray = false;
-
-                    if (ShaderUtil.VariantTextureArrayFallback.isRequired(shaderLanguage)) {
-                        ShaderUtil.Common.GLSLCompileResult variantCompileResult = ShaderUtil.VariantTextureArrayFallback.transform(new String(source), maxPageCount, shaderLanguage);
-                        if (variantCompileResult != null && variantCompileResult.arraySamplers.length > 0) {
-                            source = variantCompileResult.source.getBytes();
-                            variantTextureArray = true;
-                        }
-                    }
-
-                    result.data = source;
-
-                    Graphics.ShaderDesc.Shader.Builder builder = ShaderProgramBuilder.makeShaderBuilder(result, shaderLanguage, shaderModule.type);
-
-                    // Note: We are not doing builder.setVariantTextureArray(variantTextureArray); because calling that function
-                    //       will mark the field as being set, regardless of the value. We only want to mark the field if we need to.
-                    if (variantTextureArray) {
-                        builder.setVariantTextureArray(true);
-                    }
-                    shaderBuildResults.add(new ShaderProgramBuilder.ShaderBuildResult(builder));
                 }
             }
 
