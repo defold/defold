@@ -258,6 +258,7 @@ namespace dmWebServer
         http_params.m_HttpResponse = HttpResponse;
         http_params.m_MaxConnections = params->m_MaxConnections;
         http_params.m_ConnectionTimeout = params->m_ConnectionTimeout;
+        http_params.m_ExclusivePort = params->m_ExclusivePort;
 
         dmHttpServer::HServer http_server = 0;
         dmHttpServer::Result http_result;

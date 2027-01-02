@@ -100,6 +100,7 @@ namespace dmHttpServer
         ResponseSender*     m_ResponseSender;
 
         uint32_t            m_Reconnect : 1;
+        uint32_t            m_ExclusivePort : 1;
     };
 
     struct InternalRequest
@@ -201,7 +202,18 @@ namespace dmHttpServer
             return RESULT_UNKNOWN;
         }
 
-        dmSocket::SetReuseAddress(socket, true);
+        if (server->m_ExclusivePort)
+        {
+            if (dmSocket::ConfigureExclusiveTcpListener(socket) != dmSocket::RESULT_OK)
+            {
+                dmSocket::Delete(socket);
+                return RESULT_SOCKET_ERROR;
+            }
+        }
+        else
+        {
+            dmSocket::SetReuseAddress(socket, true);
+        }
 
         r = dmSocket::Bind(socket, bind_address, port);
         if (r != dmSocket::RESULT_OK)
@@ -248,6 +260,7 @@ namespace dmHttpServer
             return RESULT_ERROR_INVAL;
 
         Server* ret = new Server();
+        ret->m_ExclusivePort = params->m_ExclusivePort;
         if (Connect(ret, port) != RESULT_OK)
         {
             delete ret;

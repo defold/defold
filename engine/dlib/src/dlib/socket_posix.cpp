@@ -218,6 +218,19 @@ namespace dmSocket
 #endif
     }
 
+    Result ConfigureExclusiveTcpListener(Socket socket)
+    {
+        // A child process inheriting the listener would keep the port bound across reboot.
+        int flags = fcntl(socket, F_GETFD);
+        if (flags < 0 || fcntl(socket, F_SETFD, flags | FD_CLOEXEC) < 0)
+        {
+            return NATIVETORESULT(DM_SOCKET_ERRNO());
+        }
+
+        // Allow a quick restart after close. Leave SO_REUSEPORT off on the new socket.
+        return SetSockoptBool(socket, SOL_SOCKET, SO_REUSEADDR, true);
+    }
+
     Result SetReuseAddress(Socket socket, bool reuse)
     {
         Result r = SetSockoptBool(socket, SOL_SOCKET, SO_REUSEADDR, reuse);

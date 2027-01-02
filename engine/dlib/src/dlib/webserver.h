@@ -41,6 +41,9 @@ namespace dmWebServer
         /// Connection timeout in seconds
         uint16_t    m_ConnectionTimeout;
 
+        /// Reject a port already in use by another listener.
+        bool        m_ExclusivePort;
+
         NewParams()
         {
             SetDefaultParams(this);

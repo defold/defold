@@ -407,6 +407,7 @@ namespace dmEngineService
 
             dmWebServer::NewParams params;
             params.m_Port = configured_port ? configured_port : reboot_port;
+            params.m_ExclusivePort = true;
             dmSocket::Address local_address;
             dmSocket::Result sockr = dmSocket::GetLocalAddress(&local_address);
             if (sockr != dmSocket::RESULT_OK)
@@ -463,6 +464,7 @@ namespace dmEngineService
 
             // The redirect server
             params.m_Port = 8002;
+            params.m_ExclusivePort = false;
             dmWebServer::HServer web_server_redirect = 0;
             r = dmWebServer::New(&params, &web_server_redirect);
             if (r != dmWebServer::RESULT_OK)

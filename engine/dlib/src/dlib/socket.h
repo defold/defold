@@ -68,6 +68,9 @@ namespace dmSocket
      */
     Result Finalize();
 
+    // Configure a new TCP socket before bind so it cannot share a live listener's port.
+    Result ConfigureExclusiveTcpListener(Socket socket);
+
     /**
      * Add multicast membership
      * @param socket socket to add membership on

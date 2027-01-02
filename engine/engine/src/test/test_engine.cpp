@@ -4659,6 +4659,11 @@ static void PreRunHttpPort(dmEngine::HEngine engine, void* ctx)
         http_ctx->m_Port = GetTestHttpPort(engine);
         http_ctx->m_Thread = dmThread::New(HttpPostThread, 0x8000, http_ctx, "post");
     }
+    else
+    {
+        // The HTTP client launched by system() must not keep the listener bound across reboot.
+        EXPECT_EQ(http_ctx->m_Port, GetTestHttpPort(engine));
+    }
     http_ctx->m_PreCount++;
 }
 

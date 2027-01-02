@@ -801,7 +801,7 @@ class EngineServiceRuntimeTest : public EngineServiceOpenAPITest
     }
 };
 
-// A second web server may share the listener's port. Probe it with a socket without address reuse.
+// Probe with a fresh socket so the check is independent of the HTTP server's reuse settings.
 static dmSocket::Result TryBindServicePort(uint16_t port)
 {
     dmSocket::Socket socket;
@@ -963,18 +963,16 @@ TEST_F(FailedRebootTest, EngineServiceListenerAfterFailedReboot)
     ASSERT_EQ(410, m_Status);
 }
 
-// A competing listener can claim the port between engines. Only dynamic ports may fall back.
+// A second HTTP server can take the port during reboot. Only dynamic ports may fall back.
 TEST_F(FailedRebootTest, RebootPortTaken)
 {
-    dmSocket::Socket socket;
-    ASSERT_EQ(dmSocket::RESULT_OK, dmSocket::New(dmSocket::DOMAIN_IPV4, dmSocket::TYPE_STREAM, dmSocket::PROTOCOL_TCP, &socket));
-    dmSocket::Address address;
-    address.m_family = dmSocket::DOMAIN_IPV4;
-    EXPECT_EQ(dmSocket::RESULT_OK, dmSocket::Bind(socket, address, m_Port));
-    EXPECT_EQ(dmSocket::RESULT_OK, dmSocket::Listen(socket, 1));
+    dmWebServer::NewParams params;
+    params.m_Port = m_Port;
+    dmWebServer::HServer other_server;
+    ASSERT_EQ(dmWebServer::RESULT_OK, dmWebServer::New(&params, &other_server));
 
     m_Engine = CreateConnectionApp();
-    dmSocket::Delete(socket);
+    dmWebServer::Delete(other_server);
     ASSERT_NE((dmEngine::HEngine)0, m_Engine);
     if (dmEngineService::GetServicePort(8001))
     {
