@@ -172,6 +172,8 @@ if(TARGET graphics AND TARGET_PLATFORM_OS MATCHES "^(macos|win32|linux)$")
   target_include_directories(test_graphics_opengl_close PRIVATE "${GRAPHICS_SRC_DIR}" "${GRAPHICS_PROTO_ROOT}")
   defold_target_link_libraries(test_graphics_opengl_close "${TARGET_PLATFORM}"
     ${_window_test_libraries} graphics graphics_transcoder_null)
+  target_link_libraries(test_graphics_opengl_close PRIVATE graphics_test)
+  add_dependencies(test_graphics_opengl_close graphics_test_sdk_headers)
   defold_target_link_platform(test_graphics_opengl_close "${TARGET_PLATFORM}" SCOPE PRIVATE)
   defold_target_link_glfw(test_graphics_opengl_close "${TARGET_PLATFORM}" SCOPE PRIVATE)
   defold_target_link_opengl(test_graphics_opengl_close "${TARGET_PLATFORM}" SCOPE PRIVATE)

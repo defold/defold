@@ -21,6 +21,7 @@
 #include "graphics.h"
 #include "opengl/graphics_opengl_defines.h"
 #include "opengl/graphics_opengl_private.h"
+#include "test_graphics_util.h"
 
 using namespace dmGraphics;
 extern "C" void GraphicsAdapterOpenGL();
@@ -183,6 +184,85 @@ static void CloseWithPendingTextures(bool update_jobs)
     EXPECT_TRUE(second.m_Callback == CountSecondUpload);
 
     dmMutex::Delete(request.m_UploadGate);
+    dmPlatform::DeleteWindow(window);
+}
+
+static void AddVec4Block(ShaderDescBuilder& builder, const char* name, int binding, int type_index)
+{
+    ShaderDesc::ResourceMember member = {};
+    member.m_Name = "value";
+    member.m_NameHash = dmHashString64(member.m_Name);
+    member.m_ElementCount = 1;
+    member.m_Type.m_Type.m_ShaderType = ShaderDesc::SHADER_TYPE_VEC4;
+    builder.AddTypeMemberWithMembers(name, &member, 1);
+    builder.AddUniformBuffer(name, binding, type_index, 4 * sizeof(float));
+}
+
+// A buffer larger than the block, such as the light buffer, must be bound with the block's size only (#14076).
+// A block missing from the linked program must not be bound.
+TEST(OpenGLUniformBuffer, BindsOnlyDeclaredBlock)
+{
+    HWindow window = dmPlatform::NewWindow();
+    WindowCreateParams params;
+    WindowCreateParamsInitialize(&params);
+    params.m_GraphicsApi = WINDOW_GRAPHICS_API_OPENGL;
+    params.m_Hidden = 1;
+    params.m_FocusOnShow = 0;
+    ASSERT_EQ(WINDOW_RESULT_OK, dmPlatform::OpenWindow(window, params));
+
+    ContextParams graphics_params = {};
+    graphics_params.m_Window = window;
+    graphics_params.m_Width = params.m_Width;
+    graphics_params.m_Height = params.m_Height;
+    HContext context = NewContext(graphics_params);
+    ASSERT_TRUE(context != 0);
+
+    const char vertex_source[] = "#version 330\nvoid main() { gl_Position = vec4(0.0); }\n";
+    const char fragment_source[] = "#version 330\nlayout(std140) uniform Used { vec4 value; };\nout vec4 color;\nvoid main() { color = value; }\n";
+    ShaderDescBuilder builder;
+    builder.AddShader(ShaderDesc::SHADER_TYPE_VERTEX, ShaderDesc::LANGUAGE_GLSL_SM330, vertex_source, sizeof(vertex_source));
+    builder.AddShader(ShaderDesc::SHADER_TYPE_FRAGMENT, ShaderDesc::LANGUAGE_GLSL_SM330, fragment_source, sizeof(fragment_source));
+    AddVec4Block(builder, "Missing", 0, 0);
+    AddVec4Block(builder, "Used", 1, 1);
+    HProgram program = NewProgram(context, builder.Get(), 0, 0);
+    ASSERT_TRUE(program != 0);
+
+    const uint32_t block_size = 4 * sizeof(float);
+    const dmArray<UniformBufferLayout>& layouts = ((OpenGLProgram*)program)->m_BaseProgram.m_UniformBufferLayouts;
+    HUniformBuffer missing = NewUniformBuffer(context, layouts[0], block_size);
+    HUniformBuffer used = NewUniformBuffer(context, layouts[1], 4 * block_size);
+    EnableUniformBuffer(context, missing, 0, 0);
+    EnableUniformBuffer(context, used, 0, 1);
+    const float vertices[6] = {};
+    HVertexBuffer vertex_buffer = NewVertexBuffer(context, sizeof(vertices), vertices, BUFFER_USAGE_STATIC_DRAW);
+    HVertexStreamDeclaration streams = NewVertexStreamDeclaration(context);
+    AddVertexStream(streams, "position", 2, TYPE_FLOAT, false);
+    HVertexDeclaration vertex_declaration = NewVertexDeclaration(context, streams);
+    DeleteVertexStreamDeclaration(streams);
+
+    EnableProgram(context, program);
+    EnableVertexBuffer(context, vertex_buffer, 0);
+    EnableVertexDeclaration(context, vertex_declaration, 0, 0, program);
+    Draw(context, PRIMITIVE_TRIANGLES, 0, 3, 1);
+    EXPECT_EQ((GLenum)GL_NO_ERROR, glGetError());
+
+    typedef void (*GetIntegerIndexed)(GLenum, GLuint, GLint*);
+    GetIntegerIndexed get_integer = (GetIntegerIndexed)dmPlatform::GetProcAddress(window, "glGetIntegeri_v");
+    ASSERT_TRUE(get_integer != 0);
+    GLint bound_size = 0;
+    get_integer(GL_UNIFORM_BUFFER_SIZE, 0, &bound_size);
+    EXPECT_EQ((GLint)block_size, bound_size);
+
+    DisableVertexDeclaration(context, vertex_declaration);
+    DisableVertexBuffer(context, vertex_buffer);
+    DisableProgram(context);
+    DeleteVertexDeclaration(vertex_declaration);
+    DeleteVertexBuffer(vertex_buffer);
+    DeleteUniformBuffer(context, used);
+    DeleteUniformBuffer(context, missing);
+    DeleteProgram(context, program);
+    CloseWindow(context);
+    DeleteContext(context);
     dmPlatform::DeleteWindow(window);
 }
 
