@@ -911,7 +911,9 @@
     (if-not (and (string? token) (current-stream? token))
       http-server/forbidden
       (future/io
-        ;; dmloader queues up to 64 Ki UTF-16 code units before UTF-8 encoding.
+        ;; dmloader.js sends up to 192 KiB of UTF-8 encoded log messages per
+        ;; request, plus an optional warning about skipped messages.
+        ;; Round up to 256 KiB to leave some headroom.
         (let [max-size (* 256 1024)
 
               ^bytes bytes
