@@ -16,6 +16,7 @@ package com.dynamo.bob.pipeline;
 
 import com.defold.extension.pipeline.texture.TextureCompression;
 import com.defold.extension.pipeline.texture.TextureCompressorBasisU;
+import com.defold.extension.pipeline.texture.TextureCompressorXUASTC;
 import com.dynamo.bob.CompileExceptionError;
 import com.dynamo.bob.Task;
 import com.dynamo.bob.util.TextureUtil;
@@ -100,6 +101,56 @@ public class Ktx2TextureBuilderTest extends AbstractProtoBuilderTest {
         assertEquals(CompressionType.COMPRESSION_TYPE_DEFAULT, uncompressed.getCompressionType());
         assertEquals(4, uncompressed.getWidth());
         assertEquals(1, uncompressed.getMipMapOffsetCount());
+    }
+
+    // A Zstd-wrapped UASTC source must be usable with the XUASTC-only runtime after offline conversion.
+    @Test
+    public void convertZstdUastcToXuastc() throws Exception {
+        TextureCompression.registerCompressor(new TextureCompressorXUASTC());
+        getProject().setOption("basis-transcoder", "XUASTC");
+        getProject().setOption("texture-compression", "true");
+        getProject().getProjectProperties().putStringValue("graphics", "texture_profiles", "test.texture_profiles");
+        addFile("/test.texture_profiles",
+                "path_settings { path: \"**\" profile: \"Convert\" }\n"
+                + "profiles { name: \"Convert\" platforms { os: OS_ID_GENERIC mipmaps: true premultiply_alpha: false "
+                + "formats { format: TEXTURE_FORMAT_RGBA_ASTC_8X8 compressor: \"XUASTC\" compressor_preset: \"XUASTC_EFFORT_0\" } } }");
+        Task profiles = getProject().createTask(getProject().getResource("/test.texture_profiles"));
+        profiles.getBuilder().build(profiles);
+        addFile("/source.ktx2", Ktx2TextureGeneratorTest.fixture("uastc-zstd"));
+        Task task = getProject().createTask(getProject().getResource("/source.ktx2"));
+        task.getBuilder().build(task);
+        TextureImage result = TextureUtil.textureResourceBytesToTextureImage(task.output(0).getContent());
+        assertEquals(1, result.getAlternativesCount());
+        TextureImage.Image image = result.getAlternatives(0);
+        assertEquals(CompressionType.COMPRESSION_TYPE_BASIS_XUASTC, image.getCompressionType());
+        assertEquals(TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_8X8, image.getFormat());
+        assertEquals(4, image.getMipMapOffsetCount());
+    }
+
+    // Keep KTX2 Format must respect the manifest even when the profile lists no compressors.
+    @Test
+    public void preservedTextureNeedsCompatibleTranscoder() throws Exception {
+        getProject().setOption("texture-compression", "true");
+        getProject().getProjectProperties().putStringValue("graphics", "texture_profiles", "test.texture_profiles");
+        addFile("/test.texture_profiles", "path_settings { path: \"**\" profile: \"Keep\" }\n" +
+                "profiles { name: \"Keep\" platforms { os: OS_ID_GENERIC mipmaps: true keep_ktx2_format: true premultiply_alpha: false } }");
+        Task profiles = getProject().createTask(getProject().getResource("/test.texture_profiles"));
+        profiles.getBuilder().build(profiles);
+        for (String source : new String[] {"uastc", "uastc-zstd", "etc1s", "bc7"}) {
+            for (String decoder : new String[] {"UASTC", "XUASTC", "None"}) {
+                getProject().setOption("basis-transcoder", decoder);
+                String path = "/" + source + "-" + decoder + ".ktx2";
+                addFile(path, Ktx2TextureGeneratorTest.fixture(source));
+                Task task = getProject().createTask(getProject().getResource(path));
+                boolean supported = source.equals("bc7") || decoder.equals("UASTC") || (source.equals("etc1s") && decoder.equals("XUASTC"));
+                try {
+                    task.getBuilder().build(task);
+                    assertTrue(path, supported);
+                } catch (CompileExceptionError e) {
+                    assertTrue(path + " " + e.getMessage(), !supported && e.getMessage().contains("Keep KTX2 Format"));
+                }
+            }
+        }
     }
 
     @Test

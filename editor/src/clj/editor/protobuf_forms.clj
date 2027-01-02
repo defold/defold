@@ -18,8 +18,9 @@
             [editor.localization :as localization]
             [editor.protobuf :as protobuf]
             [editor.util :as util]
+            [util.coll :as coll]
             [util.fn :as fn])
-  (:import [com.defold.extension.pipeline.texture ITextureCompressor TextureCompression TextureCompressorUncompressed]
+  (:import [com.defold.extension.pipeline.texture ITextureCompressor TextureCompression TextureCompressorBasisU TextureCompressorPreset TextureCompressorUncompressed TextureCompressorXUASTC]
            [com.dynamo.graphics.proto Graphics$PlatformProfile Graphics$PlatformProfile$OS Graphics$TextureImage$TextureFormat Graphics$TextureProfiles]
            [com.dynamo.input.proto Input$Gamepad Input$GamepadMaps Input$GamepadType Input$InputBinding Input$Key Input$Mouse Input$Text Input$Touch]))
 
@@ -253,18 +254,44 @@
     :texture-format-rgba-bc7
     :texture-format-rgba-etc2})
 
+(defn- required-basis-transcoder [compressor]
+  (condp = compressor
+    TextureCompressorBasisU/TextureCompressorName :uastc
+    TextureCompressorXUASTC/TextureCompressorName :xuastc
+    nil))
+
+(defn- compressor-enabled? [basis-transcoder compressor]
+  (if-some [required (required-basis-transcoder compressor)]
+    (= required basis-transcoder)
+    true))
+
 (defn texture-profile-format-errors
   "Returns error messages by field for a texture profile format."
-  [{:keys [format compressor compressor-preset]}]
-  (let [texture-compressor (when-not (str/blank? compressor)
-                             (TextureCompression/getCompressor compressor))
-        texture-compression-preset (when-not (str/blank? compressor-preset)
-                                     (TextureCompression/getPreset compressor-preset))
-        texture-format (when format
-                         (protobuf/val->pb-enum Graphics$TextureImage$TextureFormat format))]
-    {:compressor (when-not texture-compressor
+  [basis-transcoder {:keys [format compressor compressor-preset]}]
+  (let [compressor-preset
+        (if (= TextureCompressorXUASTC/TextureCompressorName compressor)
+          (TextureCompressorXUASTC/resolvePresetName compressor-preset)
+          compressor-preset)
+
+        texture-compressor
+        (when-not (str/blank? compressor)
+          (TextureCompression/getCompressor compressor))
+
+        texture-compression-preset
+        (when-not (str/blank? compressor-preset)
+          (TextureCompression/getPreset compressor-preset))
+
+        texture-format
+        (when format
+          (protobuf/val->pb-enum Graphics$TextureImage$TextureFormat format))]
+    {:compressor (cond
+                   (nil? texture-compressor)
                    (localization/message "error.texture-profiles.compressor-not-found"
-                                         {"compressor" (or compressor "")}))
+                                         {"compressor" (or compressor "")})
+
+                   (not (compressor-enabled? basis-transcoder compressor))
+                   (localization/message "error.texture-profiles.transcoder-required"
+                                         {"transcoder" (str/upper-case (name (required-basis-transcoder compressor)))}))
      :format (when (and texture-compressor
                         (not (.supportsTextureFormat texture-compressor texture-format)))
                (localization/message "error.texture-profiles.format-not-supported-by-texture-compressor"))
@@ -277,7 +304,21 @@
                                (not (.supportsTextureCompressorPreset texture-compressor texture-compression-preset)))
                           (localization/message "error.texture-profiles.preset-not-supported-by-texture-compressor"))}))
 
-(defmethod protobuf-form-data Graphics$TextureProfiles [_node-id pb _def]
+(defn- texture-profile-preset-options [compressor-name]
+  (let [preset-names
+        (TextureCompression/getPresetNamesForCompressor compressor-name)
+
+        presets (mapv #(TextureCompression/getPreset %) preset-names)
+
+        ordered-presets
+        (if (= TextureCompressorXUASTC/TextureCompressorName compressor-name)
+          (sort-by #(TextureCompressorXUASTC/getEffort %) presets)
+          presets)]
+    (mapv (fn [^TextureCompressorPreset preset]
+            [(.getName preset) (.getDisplayName preset)])
+          ordered-presets)))
+
+(defmethod protobuf-form-data Graphics$TextureProfiles [_node-id pb {:keys [basis-transcoder]}]
   (let [os-values (protobuf/enum-values Graphics$PlatformProfile$OS)
         format-values (distinct (protobuf/enum-values Graphics$TextureImage$TextureFormat))
         format-values-filtered (filterv
@@ -285,8 +326,11 @@
                                    (not (contains? texture-profiles-unsupported-formats (first fmt))))
                                  format-values)
         profile-options (mapv #(do [% %]) (map :name (:profiles pb)))
-        ;; name + compressor instance
-        available-compressors (mapv #(vector % (TextureCompression/getCompressor %)) (TextureCompression/getInstalledCompressorNames))]
+
+        available-compressors
+        (coll/into-> (TextureCompression/getInstalledCompressorNames) []
+          (filter #(compressor-enabled? basis-transcoder %))
+          (map #(vector % (TextureCompression/getCompressor %))))]
     {:navigation false
      :sections
      [{:localization-key "texture-profiles"
@@ -336,17 +380,24 @@
                                            :default (ffirst format-values-filtered)}
                                :panel-form-fn
                                (fn panel-form-fn [selected-format]
-                                 (let [errors (texture-profile-format-errors selected-format)
-                                       texture-format (when (:format selected-format)
-                                                        (protobuf/val->pb-enum Graphics$TextureImage$TextureFormat (:format selected-format)))
-                                       available-compressors-for-format (keep (fn [[compressor-name compressor-instance]]
-                                                                                (when (.supportsTextureFormat ^ITextureCompressor compressor-instance texture-format)
-                                                                                  [compressor-name compressor-name]))
-                                                                              available-compressors)
-                                       available-presets-for-compressor (mapv
-                                                                          (fn [preset-name]
-                                                                            [preset-name (.getDisplayName (TextureCompression/getPreset preset-name))])
-                                                                          (TextureCompression/getPresetNamesForCompressor (:compressor selected-format)))]
+                                 (let [errors
+                                       (texture-profile-format-errors basis-transcoder selected-format)
+
+                                       texture-format
+                                       (when (:format selected-format)
+                                         (protobuf/val->pb-enum Graphics$TextureImage$TextureFormat (:format selected-format)))
+
+                                       available-compressors-for-format
+                                       (keep (fn [[compressor-name compressor-instance]]
+                                               (when (.supportsTextureFormat ^ITextureCompressor compressor-instance texture-format)
+                                                 [compressor-name
+                                                  {:display-name (some-> (required-basis-transcoder compressor-name) name str/upper-case)}]))
+                                             available-compressors)
+
+                                       available-presets-for-compressor
+                                       (if (compressor-enabled? basis-transcoder (:compressor selected-format))
+                                         (texture-profile-preset-options (:compressor selected-format))
+                                         [])]
                                    {:sections
                                     [{:fields
                                       [{:path [:compressor]
@@ -359,8 +410,10 @@
                                         :localization-key "texture-profiles.profiles.platforms.formats.compressor-preset"
                                         :type :choicebox
                                         :error (:compressor-preset errors)
-                                        :options available-presets-for-compressor ; Unsorted.
-                                        :default (ffirst available-presets-for-compressor)}]}]}))}
+                                        :options available-presets-for-compressor
+                                        :default (if (= TextureCompressorXUASTC/TextureCompressorName (:compressor selected-format))
+                                                   TextureCompressorXUASTC/DefaultPresetName
+                                                   (ffirst available-presets-for-compressor))}]}]}))}
                               {:path [:mipmaps]
                                :type :boolean
                                :localization-key "texture-profiles.profiles.platforms.mipmaps"}

@@ -1,0 +1,31 @@
+William Frymire ("Rex") Benchmark Image Notice
+==============================================
+
+This custom license reference (LicenseRef-Frymire-Rex) covers the "Rex"
+benchmark image and its re-encoded format/texture copies in this repository:
+- test_files/tough.png
+- webgl/ktx2_studio/assets/frymire.png
+- webgl/basisu_image/assets/frymire.{bmp,gif,jpg,qoi,tga,webp}
+- webgl/shader_deblocking/assets/frymire.ktx2, frymire2.ktx2
+- webgl/texture_test/assets/frymire_uastc_1024.basis
+- python/shader_deblocking/frymire_12x12.ktx2, frymire_xubc7.ktx2
+- shader_deblocking_d3d11/bin/frymire_12x12.ktx2, frymire_xubc7.ktx2
+- shader_deblocking_glfw/bin/frymire_12x12.ktx2, frymire_xubc7.ktx2
+
+Work & Attribution:
+  "Rex" (1992 CorelDRAW vector illustration, 1118x1105) by William Frymire,
+  historically distributed as a compression test image via the University of
+  Waterloo BragZone ColorSet:
+  https://links.uwaterloo.ca/oldwebsite/colorset.base.html
+
+Notice:
+  Copyright remains with William Frymire. No explicit open-source license grant
+  accompanies this classic benchmark image. It is retained solely for
+  compression benchmark continuity, is NOT required to build or use the Basis
+  Universal codec, is not copyrighted or owned by Binomial LLC, and is
+  distributed independently of the Apache-2.0 software license.
+
+See also: test_files/image_license.txt, webgl/image_license.txt,
+python/shader_deblocking/image_license.txt,
+shader_deblocking_d3d11/bin/image_license.txt, and
+shader_deblocking_glfw/bin/image_license.txt.

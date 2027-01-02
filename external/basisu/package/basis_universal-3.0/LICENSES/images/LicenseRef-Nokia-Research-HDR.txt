@@ -1,0 +1,29 @@
+Nokia Research Center SIGGRAPH 2006 HDR Benchmark Images (Research-Only Terms)
+==============================================================================
+
+This custom license reference (LicenseRef-Nokia-Research-HDR) covers the Nokia
+Research Center HDR benchmark test images and derived encodings:
+- test_files/backyard.exr
+- test_files/yucca.exr
+- webgl/ktx2_studio/assets/backyard.exr
+- webgl/ktx2_studio/assets/yucca.exr
+- webgl/ktx2_studio/assets/yucca.ktx2
+
+Authors:
+  Kimmo Roimela, Tomi Aarnio, Joonas Itäranta — Nokia Research Center
+  (SIGGRAPH 2006, "High Dynamic Range Texture Compression",
+   https://doi.org/10.1145/1141911.1141945)
+
+Source:
+  https://web.archive.org/web/20080418123552/http://research.nokia.com/research/projects/hdr/index.html
+
+Terms:
+  "Our original HDR images are free to download and use for research purposes."
+
+Notice:
+  This is a research-only grant from Nokia Research Center and is NOT an open-
+  source license. These benchmark images are NOT required to build or use the
+  Basis Universal codec, are not copyrighted or owned by Binomial LLC, and are
+  distributed independently of the Apache-2.0 software license.
+
+See also: test_files/image_license.txt and webgl/image_license.txt.

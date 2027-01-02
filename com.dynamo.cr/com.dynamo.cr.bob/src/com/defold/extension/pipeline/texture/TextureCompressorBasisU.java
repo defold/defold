@@ -91,10 +91,7 @@ public class TextureCompressorBasisU implements ITextureCompressor {
         return TextureCompressorName;
     }
 
-    public byte[] compress(TextureCompressorPreset preset, TextureCompressorParams params, byte[] input) {
-        // Debug:
-        // System.out.printf(String.format("Compressing using compressor '%s' and preset '%s'\n", getName(), preset.getName()));
-
+    static Texc.BasisUEncodeSettings createSettings(TextureCompressorParams params, byte[] input) {
         Texc.BasisUEncodeSettings settings = new Texc.BasisUEncodeSettings();
         settings.path = params.getPath();
         settings.width = params.getWidth();
@@ -108,6 +105,11 @@ public class TextureCompressorBasisU implements ITextureCompressor {
         settings.numThreads = 4;
         settings.debug = false;
         settings.data = input;
+        return settings;
+    }
+
+    public byte[] compress(TextureCompressorPreset preset, TextureCompressorParams params, byte[] input) {
+        Texc.BasisUEncodeSettings settings = createSettings(params, input);
 
         settings.rdo_uastc = preset.getOptionInt("rdo_uastc") != 0;
         settings.pack_uastc_flags = preset.getOptionInt("pack_uastc_flags");

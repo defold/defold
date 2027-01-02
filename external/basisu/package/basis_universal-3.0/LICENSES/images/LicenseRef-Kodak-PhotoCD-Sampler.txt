@@ -1,0 +1,65 @@
+Kodak Photo CD Photo Sampler — RIGHTS.USE Terms & Photographer Credits
+======================================================================
+
+This custom license reference (LicenseRef-Kodak-PhotoCD-Sampler) covers test
+and demonstration images, texture encodings, derivatives, and demo screenshots
+derived from the Eastman Kodak Company Photo CD Photo Sampler disc (kodim01
+through kodim24).
+
+These sample assets are NOT required to build or use the Basis Universal codec
+and are distributed independently of the Apache-2.0 software license. They are
+not copyrighted or owned by Binomial LLC.
+
+Original Kodak Photo CD Photo Sampler Terms (RIGHTS.USE)
+--------------------------------------------------------
+Reference: https://www.math.purdue.edu/~lucier/PHOTO_CD/RIGHTS/RIGHTS.USE
+
+  "Authorized holders of the Photo CD sampler disc may use, manipulate, store,
+  transmit, reproduce and display the recorded images for any purpose
+  associated with electronic imaging. Unless otherwise agreed, a picture credit
+  identifying the photographer must accompany each reproduction of an image,
+  but no picture credits may be used for images altered or manipulated other
+  than by cropping, enlarging, 'dodging and burning' or changing overall color
+  balance."
+
+Photographer Credits (Unmodified / Cropped Reproductions Only)
+--------------------------------------------------------------
+  kodim01 (Stone building): Don Cochran
+  kodim02 (Red door): Don Cochran
+  kodim03 (Hats): Don Cochran
+  kodim04 (Portrait of girl in red): Bob Clemens
+  kodim05 (Motocross bikes): Steve Kelly
+  kodim06 (Sailboat at anchor): Don Cochran
+  kodim07 (Shuttered windows): Don Cochran
+  kodim08 (Market place): Alfons Rudolph
+  kodim09 (Sailboats under spinnakers): John Menihan
+  kodim10 (Off-shore sailboat race): John Menihan
+  kodim11 (Sailboat at pier): Don Cochran
+  kodim12 (Couple on beach): Don Cochran
+  kodim13 (Mountain stream): Norm Kerr
+  kodim14 (White water rafters): Norm Kerr
+  kodim15 (Girl with painted face): Steve Kelly
+  kodim16 (Tropical Key): Don Cochran
+  kodim17 (Monument): Stephen Wolf
+  kodim18 (Model in black dress): Alan Fink
+  kodim19 (Lighthouse in Maine): Alan Fink
+  kodim20 (P51 Mustang): Alan Fink
+  kodim21 (Portland Head Light): Alan Fink
+  kodim22 (Barn and pond, KINSA Photo Contest): Cindy Branham
+  kodim23 (Two macaws): Steve Kelly
+  kodim24 (Mountain chalet): Alfons Rudolph
+
+Substantially Altered & Composited Derivatives
+----------------------------------------------
+Per Kodak's RIGHTS.USE terms above, NO photographer picture credits are used
+for substantially altered or composited derivatives (such as HDR conversions,
+synthetic alpha/transparency variants, animations, XYB encodings, extra-channel
+variants, or multi-image composites). The underlying Kodak imagery remains
+subject to Eastman Kodak Company's Photo CD Photo Sampler terms.
+
+See also the per-directory documentation:
+- test_files/image_license.txt
+- webgl/image_license.txt
+- python/shader_deblocking/image_license.txt
+- shader_deblocking_d3d11/bin/image_license.txt
+- shader_deblocking_glfw/bin/image_license.txt

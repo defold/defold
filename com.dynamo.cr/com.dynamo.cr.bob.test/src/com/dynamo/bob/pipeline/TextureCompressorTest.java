@@ -133,6 +133,74 @@ public class TextureCompressorTest extends AbstractProtoBuilderTest {
         }
     }
 
+    // Changing only the app manifest must revalidate cached and legacy profiles.
+    @Test
+    public void testExclusiveBasisTranscodersMacOS() throws Exception {
+        checkBasisTranscoders("arm64-macos", "arm64-osx");
+    }
+
+    @Test
+    public void testExclusiveBasisTranscodersWeb() throws Exception {
+        checkBasisTranscoders("wasm-web", "wasm-web");
+    }
+
+    private void checkBasisTranscoders(String platform, String extenderPair) throws Exception {
+        getProject().setOption("texture-compression", "true");
+        getProject().setOption("platform", platform);
+        getProject().setOption("architectures", platform);
+        String path = "/test.texture_profiles";
+        String profile = "profiles { name: \"Default\" platforms { os: OS_ID_GENERIC mipmaps: false formats { %s } } }";
+        String uastc = profile.formatted("format: TEXTURE_FORMAT_RGBA compressor: \"BasisU\" compressor_preset: \"BASISU_LOW\"");
+        String xuastc = profile.formatted("format: TEXTURE_FORMAT_RGBA_ASTC_8X8 compressor: \"XUASTC\" compressor_preset: \"XUASTC_EFFORT_0\"");
+        build(path, uastc);
+        assertIncompatibleProfile(path, xuastc, "XUASTC");
+
+        addFile("/xu.appmanifest", "platforms:\n  " + extenderPair + ":\n    context:\n      excludeLibs: [basis_transcoder]\n      libs: [basis_transcoder_xuastc]\n");
+        getProject().getProjectProperties().putStringValue("native_extension", "app_manifest", "xu.appmanifest");
+        createProfileTask(path, xuastc);
+        assertIncompatibleProfile(path, uastc, "UASTC");
+        assertIncompatibleProfile(path, profile.formatted("format: TEXTURE_FORMAT_RGBA compression_type: COMPRESSION_TYPE_BASIS_UASTC"), "UASTC");
+
+        addFile("/none.appmanifest", "platforms:\n  " + extenderPair + ":\n    context:\n      excludeLibs: [graphics_transcoder_basisu, basis_transcoder]\n      libs: [graphics_transcoder_null]\n");
+        getProject().getProjectProperties().putStringValue("native_extension", "app_manifest", "none.appmanifest");
+        assertIncompatibleProfile(path, xuastc, "XUASTC");
+        assertIncompatibleProfile(path, uastc, "UASTC");
+        createProfileTask(path, profile.formatted("format: TEXTURE_FORMAT_RGBA compressor: \"Uncompressed\" compressor_preset: \"UNCOMPRESSED\""));
+        createProfileTask(path, profile.formatted("format: TEXTURE_FORMAT_RGBA_ASTC_8X8 compressor: \"ASTC\" compressor_preset: \"ASTC_QUALITY_100\""));
+        getProject().setOption("texture-compression", "false");
+        createProfileTask(path, uastc);
+        createProfileTask(path, xuastc);
+    }
+
+    // The same texture files are shared by all architectures of a bundle.
+    @Test
+    public void testBasisTranscoderMustMatchAllArchitectures() throws Exception {
+        getProject().setOption("platform", "arm64-macos");
+        getProject().setOption("architectures", "arm64-macos,x86_64-macos");
+        addFile("/mixed.appmanifest", "platforms:\n  arm64-osx:\n    context:\n      excludeLibs: [basis_transcoder]\n      libs: [basis_transcoder_xuastc]\n");
+        getProject().getProjectProperties().putStringValue("native_extension", "app_manifest", "mixed.appmanifest");
+        getProject().configurePreBuildProjectOptions();
+        assertEquals("None", getProject().option("basis-transcoder", null));
+    }
+
+    // Validate the real manifest and profile without starting a remote engine build.
+    private void createProfileTask(String path, String profile) throws Exception {
+        addFile(path, profile);
+        getProject().configurePreBuildProjectOptions();
+        TextureProfilesBuilder builder = new TextureProfilesBuilder();
+        builder.setProject(getProject());
+        builder.create(getProject().getResource(path));
+    }
+
+    private void assertIncompatibleProfile(String path, String profile, String decoder) throws Exception {
+        try {
+            createProfileTask(path, profile);
+            fail("Expected an incompatible " + decoder + " profile");
+        } catch (CompileExceptionError e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("profile 'Default' requires " + decoder));
+        }
+    }
+
     // A profile with a missing preset must fail even when no image references it.
     @Test
     public void testMissingPresetIsProfileBuildError() throws Exception {

@@ -19,6 +19,7 @@ import com.defold.extension.pipeline.texture.TextureCompression;
 import com.defold.extension.pipeline.texture.TextureCompressorASTC;
 import com.defold.extension.pipeline.texture.TextureCompressorBasisU;
 import com.defold.extension.pipeline.texture.TextureCompressorPreset;
+import com.defold.extension.pipeline.texture.TextureCompressorXUASTC;
 import com.dynamo.bob.pipeline.Texc.FlipAxis;
 import com.dynamo.bob.util.TextureUtil;
 import com.dynamo.graphics.proto.Graphics;
@@ -36,10 +37,14 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 import java.util.EnumSet;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class TextureGeneratorTest extends AbstractProtoBuilderTest {
@@ -55,6 +60,7 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
         addTestFiles();
         TextureCompression.registerCompressor(new TextureCompressorBasisU());
         TextureCompression.registerCompressor(new TextureCompressorASTC());
+        TextureCompression.registerCompressor(new TextureCompressorXUASTC());
     }
 
     // Create a 2x2 image that will be easy to verify after different flip operations.
@@ -725,6 +731,85 @@ public class TextureGeneratorTest extends AbstractProtoBuilderTest {
         assertEquals(TextureCompressorASTC.getCompressedDataSize(textureFormat, 16, 16), image.getDataSize());
     }
 
+
+    // Choosing XUASTC alone preserves the footprint and a single texture, including when switching compressors.
+    @Test
+    public void testXUASTCTextureProfile() throws TextureGeneratorException, IOException {
+        TextureFormat format = TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_10X8;
+        BufferedImage source = new BufferedImage(128, 64, BufferedImage.TYPE_4BYTE_ABGR);
+        for (String preset : new String[] {"", "XUASTC", "BASISU_LOW"}) {
+            TextureProfile.Builder profile = createASTCTextureProfile(format, true, 128).toBuilder();
+            profile.getPlatformsBuilder(0).getFormatsBuilder(0).setCompressor("XUASTC").setCompressorPreset(preset);
+            TextureGenerator.GenerateResult result = TextureGenerator.generate(source, profile.build(), true);
+            assertEquals(1, result.textureImage.getCount());
+            assertEquals(1, result.textureImage.getAlternativesCount());
+            Image image = result.textureImage.getAlternatives(0);
+            assertEquals(Graphics.TextureImage.CompressionType.COMPRESSION_TYPE_BASIS_XUASTC, image.getCompressionType());
+            assertEquals(format, image.getFormat());
+            assertEquals(8, image.getMipMapSizeCount());
+            assertEquals(1, image.getMipMapDimensions(14));
+            assertEquals(1, image.getMipMapDimensions(15));
+            for (byte[] mip : result.imageDatas) {
+                assertEquals('s', mip[0]);
+                assertEquals('B', mip[1]);
+                assertEquals(15, mip[20]); // Basis Universal cXUASTC_LDR_10x8.
+            }
+        }
+    }
+
+    // The effort is read from the selected preset and reaches the native encoder.
+    @Test
+    public void testXUASTCPresetEffort() throws TextureGeneratorException, IOException {
+        for (int effort = 0; effort <= 10; ++effort) {
+            TextureCompressorPreset preset = TextureCompression.getPreset("XUASTC_EFFORT_" + effort);
+            assertEquals(Integer.valueOf(effort), preset.getOptionInt("xuastc_effort"));
+        }
+
+        TextureProfile.Builder profile = createASTCTextureProfile(TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_8X8, false, 64).toBuilder();
+        TextureFormatAlternative.Builder format = profile.getPlatformsBuilder(0).getFormatsBuilder(0).setCompressor("XUASTC");
+        byte[] defaultMip = TextureGenerator.generate(getClass().getResourceAsStream("btn_next_level.png"), profile.build(), true).imageDatas.get(0);
+        format.setCompressorPreset("XUASTC_EFFORT_3");
+        assertArrayEquals(defaultMip, TextureGenerator.generate(getClass().getResourceAsStream("btn_next_level.png"), profile.build(), true).imageDatas.get(0));
+        format.setCompressorPreset("XUASTC_EFFORT_0");
+        byte[] fastMip = TextureGenerator.generate(getClass().getResourceAsStream("btn_next_level.png"), profile.build(), true).imageDatas.get(0);
+        assertFalse(Arrays.equals(defaultMip, fastMip));
+
+        TextureCompressorPreset custom = new TextureCompressorPreset("TEST_XUASTC_FAST", "Test Fast", "XUASTC");
+        custom.setOptionInt("xuastc_effort", 0);
+        TextureCompression.registerPreset(custom);
+        format.setCompressorPreset(custom.getName());
+        assertArrayEquals(fastMip, TextureGenerator.generate(getClass().getResourceAsStream("btn_next_level.png"), profile.build(), true).imageDatas.get(0));
+    }
+
+    // A custom quality must reach the encoder independently of effort, without another texture format.
+    @Test
+    public void testXUASTCPresetQuality() throws TextureGeneratorException, IOException {
+        TextureProfile.Builder profile = createASTCTextureProfile(TextureFormat.TEXTURE_FORMAT_RGBA_ASTC_4X4, false, 128).toBuilder();
+        TextureFormatAlternative.Builder format = profile.getPlatformsBuilder(0).getFormatsBuilder(0).setCompressor("XUASTC");
+        format.setCompressorPreset("XUASTC_EFFORT_0");
+        byte[] defaultMip = TextureGenerator.generate(getClass().getResourceAsStream("btn_next_level.png"), profile.build(), true).imageDatas.get(0);
+
+        TextureCompressorPreset custom = new TextureCompressorPreset("TEST_XUASTC_QUALITY", "Test Quality", "XUASTC");
+        custom.setOptionInt("xuastc_effort", 0);
+        custom.setOptionInt("xuastc_quality", 100);
+        TextureCompression.registerPreset(custom);
+        format.setCompressorPreset(custom.getName());
+        byte[] customMip = TextureGenerator.generate(getClass().getResourceAsStream("btn_next_level.png"), profile.build(), true).imageDatas.get(0);
+        assertFalse(Arrays.equals(defaultMip, customMip));
+    }
+
+    // Reject invalid quality values before JNI instead of silently using the default.
+    @Test
+    public void testInvalidXUASTCQuality() {
+        TextureCompressorPreset preset = new TextureCompressorPreset("TEST_XUASTC_INVALID", "Invalid", "XUASTC");
+        preset.setOptionInt("xuastc_effort", 0);
+        for (int quality : new int[] { -1, 101 }) {
+            preset.setOptionInt("xuastc_quality", quality);
+            assertFalse(TextureCompression.getCompressor("XUASTC").supportsTextureCompressorPreset(preset));
+        }
+        preset.setOptionString("xuastc_quality", "75");
+        assertFalse(TextureCompression.getCompressor("XUASTC").supportsTextureCompressorPreset(preset));
+    }
 
     @Test
     public void testTextureProfilesMultiplePlatforms() throws TextureGeneratorException, IOException {

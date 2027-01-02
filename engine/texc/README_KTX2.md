@@ -88,12 +88,18 @@ for shading remains the shader's responsibility.
 
 The native implementation lives in `src/texc_ktx2.cpp` and is exposed through
 `TexcLibraryJni.Ktx2Texture`, an owned, closeable source with lazy mip decoding.
-Basis Universal 2.50's `ktx2_transcoder` reads ETC1S and UASTC, including Zstd,
+Basis Universal 3.0's `ktx2_transcoder` reads ETC1S and UASTC, including Zstd,
 and its `basisu_file` writer repacks retained ETC1S/UASTC data. A bounded container
 adapter handles native BC7/raw pixels and unwraps Zlib before passing UASTC to
 BasisU. The BC7 and Zstd decoders come from the same external `basis_encoder`
 library, which also supplies the offline ETC1S/UASTC and scalar BC7 encoders.
-The runtime links only `basis_transcoder` and has no KTX2 dependency.
+
+Retained UASTC requires the **UASTC** decoder. Either Basis decoder can
+read retained ETC1S. With **None**, neither format can be retained. Bob
+rejects an incompatible retained format when texture compression is enabled.
+To re-encode UASTC as XUASTC, choose **XUASTC** in the App Manifest, turn
+off **Keep KTX2 Format** and select **XUASTC** and an ASTC footprint in the
+texture profile.
 
 See the [KTX2 specification](https://registry.khronos.org/KTX/specs/2.0/ktxspec.v2.html)
 and [KHR_texture_basisu](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_texture_basisu).

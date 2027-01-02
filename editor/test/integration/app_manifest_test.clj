@@ -1544,7 +1544,7 @@
         (is (= false (g/node-value manifest :exclude-tilemap)))
         (is (= false (g/node-value manifest :exclude-input)))
         (is (= false (g/node-value manifest :exclude-liveupdate)))
-        (is (= false (g/node-value manifest :exclude-basis-transcoder)))
+        (is (= :uastc (g/node-value manifest :basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
         (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
@@ -1561,7 +1561,7 @@
         (is (= false (g/node-value manifest :exclude-sound)))
         (is (= false (g/node-value manifest :exclude-input)))
         (is (= false (g/node-value manifest :exclude-liveupdate)))
-        (is (= false (g/node-value manifest :exclude-basis-transcoder)))
+        (is (= :uastc (g/node-value manifest :basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
         (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
@@ -1576,7 +1576,7 @@
         (is (= false (g/node-value manifest :exclude-sound)))
         (is (= false (g/node-value manifest :exclude-input)))
         (is (= false (g/node-value manifest :exclude-liveupdate)))
-        (is (= false (g/node-value manifest :exclude-basis-transcoder)))
+        (is (= :uastc (g/node-value manifest :basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
         (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
@@ -1591,7 +1591,7 @@
         (is (= false (g/node-value manifest :exclude-sound)))
         (is (= false (g/node-value manifest :exclude-input)))
         (is (= false (g/node-value manifest :exclude-liveupdate)))
-        (is (= false (g/node-value manifest :exclude-basis-transcoder)))
+        (is (= :uastc (g/node-value manifest :basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
         (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
@@ -1606,7 +1606,7 @@
         (is (= false (g/node-value manifest :exclude-sound)))
         (is (= false (g/node-value manifest :exclude-input)))
         (is (= false (g/node-value manifest :exclude-liveupdate)))
-        (is (= false (g/node-value manifest :exclude-basis-transcoder)))
+        (is (= :uastc (g/node-value manifest :basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
         (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
@@ -1621,7 +1621,7 @@
         (is (= false (g/node-value manifest :exclude-sound)))
         (is (= false (g/node-value manifest :exclude-input)))
         (is (= false (g/node-value manifest :exclude-liveupdate)))
-        (is (= false (g/node-value manifest :exclude-basis-transcoder)))
+        (is (= :uastc (g/node-value manifest :basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
         (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
@@ -1636,7 +1636,7 @@
         (is (= true (g/node-value manifest :exclude-sound)))
         (is (= true (g/node-value manifest :exclude-input)))
         (is (= true (g/node-value manifest :exclude-liveupdate)))
-        (is (= true (g/node-value manifest :exclude-basis-transcoder)))
+        (is (= :none (g/node-value manifest :basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
         (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
@@ -1651,7 +1651,7 @@
         (is (= false (g/node-value manifest :exclude-sound)))
         (is (= false (g/node-value manifest :exclude-input)))
         (is (= false (g/node-value manifest :exclude-liveupdate)))
-        (is (= false (g/node-value manifest :exclude-basis-transcoder)))
+        (is (= :uastc (g/node-value manifest :basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
         (is (= :vulkan (g/node-value manifest :graphics)))
         (is (= :vulkan (g/node-value manifest :graphics-osx)))
@@ -1667,7 +1667,7 @@
         (is (= false (g/node-value manifest :exclude-sound)))
         (is (= false (g/node-value manifest :exclude-input)))
         (is (= false (g/node-value manifest :exclude-liveupdate)))
-        (is (= false (g/node-value manifest :exclude-basis-transcoder)))
+        (is (= :uastc (g/node-value manifest :basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
         (is (= :both (g/node-value manifest :graphics)))
         (is (nil? (g/node-value manifest :graphics-osx)))
@@ -1683,7 +1683,7 @@
         (is (= false (g/node-value manifest :exclude-sound)))
         (is (= false (g/node-value manifest :exclude-input)))
         (is (= false (g/node-value manifest :exclude-liveupdate)))
-        (is (= false (g/node-value manifest :exclude-basis-transcoder)))
+        (is (= :uastc (g/node-value manifest :basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
         (is (= :both (g/node-value manifest :graphics)))
         (is (= :open-gl (g/node-value manifest :graphics-osx)))
@@ -1698,7 +1698,7 @@
         (is (= false (g/node-value manifest :exclude-sound)))
         (is (= false (g/node-value manifest :exclude-input)))
         (is (= false (g/node-value manifest :exclude-liveupdate)))
-        (is (= false (g/node-value manifest :exclude-basis-transcoder)))
+        (is (= :uastc (g/node-value manifest :basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
         (is (= :both (g/node-value manifest :graphics)))
         (is (= :open-gl-vulkan (g/node-value manifest :graphics-osx)))
@@ -1719,7 +1719,7 @@
         (is (= false (g/node-value manifest :exclude-sound)))
         (is (= false (g/node-value manifest :exclude-input)))
         (is (= false (g/node-value manifest :exclude-liveupdate)))
-        (is (= false (g/node-value manifest :exclude-basis-transcoder)))
+        (is (= :uastc (g/node-value manifest :basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
         (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
@@ -1734,7 +1734,7 @@
         (is (= false (g/node-value manifest :exclude-sound)))
         (is (= false (g/node-value manifest :exclude-input)))
         (is (= false (g/node-value manifest :exclude-liveupdate)))
-        (is (= false (g/node-value manifest :exclude-basis-transcoder)))
+        (is (= :uastc (g/node-value manifest :basis-transcoder)))
         (is (= false (g/node-value manifest :use-android-support-lib)))
         (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
@@ -1749,7 +1749,7 @@
         (is (= false (g/node-value manifest :exclude-sound)))
         (is (= false (g/node-value manifest :exclude-input)))
         (is (= false (g/node-value manifest :exclude-liveupdate)))
-        (is (= false (g/node-value manifest :exclude-basis-transcoder)))
+        (is (= :uastc (g/node-value manifest :basis-transcoder)))
         (is (= true (g/node-value manifest :use-android-support-lib)))
         (is (= :both (g/node-value manifest :graphics)))
         (is (= :metal (g/node-value manifest :graphics-osx)))
@@ -1823,6 +1823,41 @@
               content (resource-node/save-data-content save-data)
               saved (yaml/load content keyword)]
           (is (= exclusions (get-in saved path))))))))
+
+;; Switching decoders must save one archive and preserve the exclusion setting.
+(deftest basis-transcoder-choice-test
+  (let [content
+        (test-util/with-temp-project-content
+          {"/textures.appmanifest" ["platforms: {}"]}
+          (let [node (test-util/resource-node project "/textures.appmanifest")]
+            (is (= :uastc (g/node-value node :basis-transcoder)))
+            (g/set-property! node :basis-transcoder :none)
+            (g/set-property! node :basis-transcoder :xuastc)
+            (let [content
+                  (resource-node/save-data-content (g/node-value node :save-data))
+
+                  manifest (yaml/load content keyword)]
+              (doseq [platform app-manifest/all-platforms
+                      :let [context
+                            (get-in manifest [:platforms platform :context])]]
+                (is (= ["basis_transcoder"] (:excludeLibs context)))
+                (is (= ["basis_transcoder_xuastc"] (:libs context))))
+              content)))]
+    (test-util/with-temp-project-content
+      {"/textures.appmanifest" (data/string->lines content)}
+      (let [node (test-util/resource-node project "/textures.appmanifest")]
+        (is (= :xuastc (g/node-value node :basis-transcoder)))
+        (doseq [[choice libs excluded-libs]
+                [[:none ["graphics_transcoder_null"] #{"basis_transcoder" "graphics_transcoder_basisu"}]
+                 [:uastc [] #{}]]]
+          (g/set-property! node :basis-transcoder choice)
+          (is (= choice (g/node-value node :basis-transcoder)))
+          (let [manifest (g/node-value node :manifest)]
+            (doseq [platform app-manifest/all-platforms
+                    :let [context
+                          (get-in manifest [:platforms platform :context])]]
+              (is (= libs (:libs context)))
+              (is (= excluded-libs (set (:excludeLibs context)))))))))))
 
 (deftest modification-test
   (test-util/with-loaded-project

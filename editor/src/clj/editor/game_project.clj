@@ -207,7 +207,8 @@
    ["input" "gamepad_database"] [[:resource :gamepad-database-resource]
                                  [:lines :gamepad-database-lines]]
    ["input" "game_binding"] [[:build-targets :dep-build-targets]]
-   ["native_extension" "app_manifest"] [[:use-font-layout :use-font-layout]
+   ["native_extension" "app_manifest"] [[:basis-transcoder :basis-transcoder]
+                                        [:use-font-layout :use-font-layout]
                                         [:use-rich-text :use-rich-text]]})
 
 (g/defnk produce-build-targets [_node-id build-errors resource settings-map meta-info custom-build-targets custom-resources-setting resource-settings dep-build-targets dependencies gamepads-build-targets gamepads-resource gamepads-pb gamepad-database-resource gamepad-database-lines]
@@ -263,6 +264,8 @@
   (input texture-profiles-data g/Any)
   (output texture-profiles-data g/Any (gu/passthrough texture-profiles-data))
 
+  (input basis-transcoder g/Any)
+  (output basis-transcoder g/Keyword (g/fnk [basis-transcoder] (or basis-transcoder :uastc)))
   (input use-font-layout g/Any)
   (output use-font-layout g/Bool (g/fnk [use-font-layout] (true? use-font-layout)))
 
@@ -383,6 +386,7 @@
         (g/connect script-intelligence :build-errors self :build-errors)
         (g/connect self :display-profiles-data project :display-profiles)
         (g/connect self :texture-profiles-data project :texture-profiles)
+        (g/connect self :basis-transcoder project :basis-transcoder)
         (g/connect self :use-font-layout project :use-font-layout)
         (g/connect self :use-rich-text project :use-rich-text)
         (g/connect self :settings-map project :settings)))))

@@ -1661,6 +1661,23 @@ public class Project implements AutoCloseable {
         return (List<String>) value;
     }
 
+    private static boolean hasManifestLibrary(Map<String, Object> settings, String key, String library) {
+        return getManifestContextList(settings, key).stream()
+                .anyMatch(name -> library.equals(AppManifestMigration.WINDOWS_LIBRARY_NAMES.getOrDefault(name, name)));
+    }
+
+    private static String getBasisTranscoder(Map<String, Object> settings) {
+        if (hasManifestLibrary(settings, "libs", "graphics_transcoder_null") ||
+                hasManifestLibrary(settings, "excludeLibs", "graphics_transcoder_basisu")) {
+            return "None";
+        }
+        if (hasManifestLibrary(settings, "libs", "basis_transcoder_xuastc") ||
+                hasManifestLibrary(settings, "engineLibs", "basis_transcoder_xuastc")) {
+            return "XUASTC";
+        }
+        return hasManifestLibrary(settings, "excludeLibs", "basis_transcoder") ? "None" : null;
+    }
+
     private static void addShaderAdaptersFromManifestItems(Platform platform, Set<String> adapters, List<String> items) {
         for (String item : items) {
             String adapter = getShaderAdapterFromManifestItem(platform, item);
@@ -1795,9 +1812,25 @@ public class Project implements AutoCloseable {
         }
         architectureSet.addAll(Arrays.asList(currentPlatform.getExtenderPaths()));
         List<Map<String, Object>> platformsSettings = new ArrayList<>();
+        Map<String, String> basisTranscoders = new HashMap<>();
         for (String arch : architectureSet) {
-            platformsSettings.add(ExtenderUtil.getPlatformSettings(this, arch));
+            Map<String, Object> settings = ExtenderUtil.getPlatformSettings(this, arch);
+            platformsSettings.add(settings);
+            String transcoder = getBasisTranscoder(settings);
+            if (transcoder != null) {
+                basisTranscoders.put(arch, transcoder);
+            }
         }
+        // A single set of texture assets must load on every architecture in the bundle.
+        Set<String> decoders = new HashSet<>();
+        for (Platform platform : architectures) {
+            String decoder = "UASTC";
+            for (String path : platform.getExtenderPaths()) {
+                decoder = basisTranscoders.getOrDefault(path, decoder);
+            }
+            decoders.add(decoder);
+        }
+        this.setOption("basis-transcoder", decoders.size() == 1 ? decoders.iterator().next() : "None");
         this.setOption(ShaderCompilers.SHADER_ADAPTERS_OPTION, getShaderAdaptersOption(currentPlatform, platformsSettings));
 
         for (GameProjectBuildOption option : options) {

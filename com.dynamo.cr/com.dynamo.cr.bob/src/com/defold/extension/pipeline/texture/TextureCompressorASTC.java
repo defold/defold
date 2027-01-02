@@ -93,9 +93,10 @@ public class TextureCompressorASTC implements ITextureCompressor {
     }
 
     public boolean supportsTextureFormat(TextureImage.TextureFormat format) {
-        if (format == null) {
-            return false;
-        }
+        return isASTCFormat(format);
+    }
+
+    static boolean isASTCFormat(TextureImage.TextureFormat format) {
         return pixelFormatToBlockSize.containsKey(format);
     }
 

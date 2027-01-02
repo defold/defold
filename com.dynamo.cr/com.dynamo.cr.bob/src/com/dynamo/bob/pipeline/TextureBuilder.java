@@ -24,6 +24,7 @@ import com.dynamo.bob.Task.TaskBuilder;
 import com.dynamo.bob.fs.IResource;
 import com.dynamo.bob.logging.Logger;
 import com.dynamo.bob.util.TextureUtil;
+import com.dynamo.graphics.proto.Graphics.TextureImage;
 import com.dynamo.graphics.proto.Graphics.TextureProfile;
 
 @BuilderParams(name = "Texture", inExts = {".png", ".jpg", ".jpeg", ".hdr", ".ktx2"}, outExt = ".texturec", isCacheble = true, paramsForSignature = {"texture-compression"})
@@ -40,6 +41,9 @@ public class TextureBuilder extends Builder {
                     .addOutput(input.changeExt(params.outExt()));
 
         TextureUtil.addTextureProfileInput(taskBuilder, project);
+        if (input.getPath().endsWith(".ktx2")) {
+            taskBuilder.addExtraCacheKey(project.option("basis-transcoder", "UASTC"));
+        }
 
         return taskBuilder.build();
     }
@@ -59,6 +63,21 @@ public class TextureBuilder extends Builder {
             throw new CompileExceptionError(task.input(0), -1, e.getMessage(), e);
         }
 
+        // Keep KTX2 Format can bypass the compressor selected in the profile.
+        if (task.firstInput().getPath().endsWith(".ktx2")) {
+            String transcoder = project.option("basis-transcoder", "UASTC");
+            for (TextureImage.Image image : generateResult.textureImage.getAlternativesList()) {
+                boolean unsupported = switch (image.getCompressionType()) {
+                    case COMPRESSION_TYPE_BASIS_UASTC -> !transcoder.equals("UASTC");
+                    case COMPRESSION_TYPE_BASIS_ETC1S -> transcoder.equals("None");
+                    default -> false;
+                };
+                if (unsupported) {
+                    throw new CompileExceptionError(task.firstInput(), -1,
+                            "Basis Transcoder '" + transcoder + "' cannot decode this KTX2 texture. Disable Keep KTX2 Format or change the app manifest.");
+                }
+            }
+        }
         TextureUtil.writeGenerateResultToResource(generateResult, task.output(0));
     }
 }

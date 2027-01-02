@@ -122,6 +122,8 @@ if(_without_physics)
     set(DEFOLD_WITH_BOX3D OFF)
 endif()
 
+defold_feature_enabled(xuastc _use_xuastc_transcoder)
+
 defold_log("BUILD_TESTS: ${BUILD_TESTS}")
 defold_log("WITH_THREADED_RENDERING: ${WITH_THREADED_RENDERING}")
 defold_log("DEFOLD_TEST_COLORS: ${DEFOLD_TEST_COLORS}")

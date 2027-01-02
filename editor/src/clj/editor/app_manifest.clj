@@ -535,10 +535,16 @@
       (generic-contains-toggles all-platforms :excludeSymbols ["ScriptTypesExt"]))))
 
 (def basis-transcoder-setting
-  (make-check-box-setting
+  (make-choice-setting
+    :xuastc
+    (concat
+      (exclude-libs-toggles all-platforms ["basis_transcoder"])
+      (libs-toggles all-platforms ["basis_transcoder_xuastc"]))
+    :none
     (concat
       (exclude-libs-toggles all-platforms ["graphics_transcoder_basisu" "basis_transcoder"])
-      (libs-toggles all-platforms ["graphics_transcoder_null"]))))
+      (libs-toggles all-platforms ["graphics_transcoder_null"]))
+    :uastc))
 
 (def use-android-support-lib-setting
   (make-check-box-setting
@@ -1453,10 +1459,13 @@
             (dynamic edit-type (g/constantly {:type g/Bool}))
             (value (setting-property-getter types-setting))
             (set (setting-property-setter types-setting)))
-  (property exclude-basis-transcoder g/Any
-            (dynamic label (properties/label-dynamic :appmanifest :exclude-basis-transcoder))
-            (dynamic tooltip (properties/tooltip-dynamic :appmanifest :exclude-basis-transcoder))
-            (dynamic edit-type (g/constantly {:type g/Bool}))
+  (property basis-transcoder g/Any
+            (dynamic label (properties/label-dynamic :appmanifest :basis-transcoder))
+            (dynamic tooltip (properties/tooltip-dynamic :appmanifest :basis-transcoder))
+            (dynamic edit-type (g/constantly {:type :choicebox
+                                              :options [[:uastc "UASTC"]
+                                                        [:xuastc "XUASTC"]
+                                                        [:none "None"]]}))
             (value (setting-property-getter basis-transcoder-setting))
             (set (setting-property-setter basis-transcoder-setting)))
   (property use-android-support-lib g/Any

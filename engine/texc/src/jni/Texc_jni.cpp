@@ -72,6 +72,9 @@ void InitializeJNITypes(JNIEnv* env, TypeInfos* infos) {
         GET_FLD_TYPESTR(pack_uastc_flags, "I");
         GET_FLD_TYPESTR(rdo_uastc_dict_size, "I");
         GET_FLD_TYPESTR(rdo_uastc_quality_scalar, "F");
+        GET_FLD_TYPESTR(xuastc, "Z");
+        GET_FLD_TYPESTR(xuastc_quality, "I");
+        GET_FLD_TYPESTR(xuastc_effort, "I");
     }
     {
         SETUP_CLASS(DefaultEncodeSettingsJNI, "DefaultEncodeSettings");
@@ -152,6 +155,9 @@ jobject C2J_CreateBasisUEncodeSettings(JNIEnv* env, TypeInfos* types, const Basi
     dmJNI::SetUInt(env, obj, types->m_BasisUEncodeSettingsJNI.pack_uastc_flags, src->m_pack_uastc_flags);
     dmJNI::SetInt(env, obj, types->m_BasisUEncodeSettingsJNI.rdo_uastc_dict_size, src->m_rdo_uastc_dict_size);
     dmJNI::SetFloat(env, obj, types->m_BasisUEncodeSettingsJNI.rdo_uastc_quality_scalar, src->m_rdo_uastc_quality_scalar);
+    dmJNI::SetBoolean(env, obj, types->m_BasisUEncodeSettingsJNI.xuastc, src->m_xuastc);
+    dmJNI::SetInt(env, obj, types->m_BasisUEncodeSettingsJNI.xuastc_quality, src->m_xuastc_quality);
+    dmJNI::SetInt(env, obj, types->m_BasisUEncodeSettingsJNI.xuastc_effort, src->m_xuastc_effort);
     return obj;
 }
 
@@ -341,6 +347,9 @@ bool J2C_CreateBasisUEncodeSettings(JNIEnv* env, TypeInfos* types, jobject obj, 
     out->m_pack_uastc_flags = dmJNI::GetUInt(env, obj, types->m_BasisUEncodeSettingsJNI.pack_uastc_flags);
     out->m_rdo_uastc_dict_size = dmJNI::GetInt(env, obj, types->m_BasisUEncodeSettingsJNI.rdo_uastc_dict_size);
     out->m_rdo_uastc_quality_scalar = dmJNI::GetFloat(env, obj, types->m_BasisUEncodeSettingsJNI.rdo_uastc_quality_scalar);
+    out->m_xuastc = dmJNI::GetBoolean(env, obj, types->m_BasisUEncodeSettingsJNI.xuastc);
+    out->m_xuastc_quality = dmJNI::GetInt(env, obj, types->m_BasisUEncodeSettingsJNI.xuastc_quality);
+    out->m_xuastc_effort = dmJNI::GetInt(env, obj, types->m_BasisUEncodeSettingsJNI.xuastc_effort);
     return true;
 }
 

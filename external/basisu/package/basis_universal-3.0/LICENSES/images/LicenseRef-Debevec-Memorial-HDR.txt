@@ -1,0 +1,20 @@
+Paul Debevec — Stanford Memorial Church HDR Radiance Map Notice
+===============================================================
+
+This custom license reference (LicenseRef-Debevec-Memorial-HDR) covers the
+Stanford Memorial Church HDR radiance map benchmark image:
+- test_files/memorial.exr
+- webgl/ktx2_studio/assets/memorial.exr
+
+Author / Owner:
+  Paul Debevec (EXR metadata: owner = Paul Debevec)
+  Source: https://www.pauldebevec.com/Research/HDR/
+
+Notice:
+  Copyright remains with Paul Debevec. No explicit SPDX open-source license
+  accompanies this classic academic HDR benchmark image. It is retained for HDR
+  codec evaluation, is NOT required to build or use the Basis Universal codec,
+  is not copyrighted or owned by Binomial LLC, and is distributed independently
+  of the Apache-2.0 software license.
+
+See also: test_files/image_license.txt and webgl/image_license.txt.

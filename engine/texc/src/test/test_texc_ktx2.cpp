@@ -85,6 +85,42 @@ TEST(Ktx2, RawChannelsAndAuthoredMips)
     dmTexc::DestroyKtx2(texture);
 }
 
+TEST(Ktx2, OptionalZstandardReader)
+{
+    dmArray<uint8_t> data;
+    MakeRawKtx2(data);
+    // A single-segment Zstandard frame containing one raw RG texel.
+    const uint8_t frame[] = { 0x28, 0xB5, 0x2F, 0xFD, 0x20, 2, 0x11, 0, 0, 90, 100 };
+    data.SetCapacity(188 + sizeof(frame));
+    data.SetSize(188 + sizeof(frame));
+    uint8_t* p = data.Begin();
+    Write32(p + 20, 1);
+    Write32(p + 24, 1);
+    Write32(p + 40, 1);
+    Write32(p + 44, basist::KTX2_SS_ZSTANDARD);
+    Write32(p + 88, sizeof(frame));
+    Write32(p + 96, 2);
+    memcpy(p + 188, frame, sizeof(frame));
+
+    dmTexc::Ktx2Info info;
+    const char* error = 0;
+    dmTexc::Ktx2Texture* texture = dmTexc::LoadKtx2(p, data.Size(), &info, &error);
+    if (basist::basisu_transcoder_supports_ktx2_zstd())
+    {
+        ASSERT_NE((dmTexc::Ktx2Texture*)0, texture);
+        dmArray<uint8_t> pixels;
+        ASSERT_TRUE(dmTexc::DecodeKtx2Mip(texture, 0, pixels, &error));
+        ASSERT_EQ(90, pixels[0]);
+        ASSERT_EQ(100, pixels[1]);
+        dmTexc::DestroyKtx2(texture);
+    }
+    else
+    {
+        ASSERT_EQ((dmTexc::Ktx2Texture*)0, texture);
+        ASSERT_STREQ("This texture compiler does not support Zstandard-compressed KTX2", error);
+    }
+}
+
 TEST(Ktx2, RejectMalformedAndUnsupportedInput)
 {
     dmTexc::Ktx2Info info;

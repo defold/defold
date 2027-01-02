@@ -52,6 +52,7 @@ context:
                 "engine", "engine.lib", "libengine.lib",
                 "engine_release", "engine_release.lib", "libengine_release.lib",
                 "basis_transcoder", "basis_transcoder.lib", "libbasis_transcoder.lib",
+                "basis_transcoder_xuastc", "basis_transcoder_xuastc.lib", "libbasis_transcoder_xuastc.lib",
                 "crashext", "crashext.lib", "libcrashext.lib",
                 "crashext_null", "crashext_null.lib", "libcrashext_null.lib",
                 "record", "record.lib", "librecord.lib",

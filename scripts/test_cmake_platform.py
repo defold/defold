@@ -504,6 +504,39 @@ add_subdirectory("${DEFOLD_HOME}/share/extender" extender)
                     self.assertEqual(expected, bool(re.search(r'\b(?:lib)?' + library + r'\.(?:a|lib)\b', libraries)),
                                      libraries)
 
+    # Switching the engine codec must switch the archive and BasisU headers together.
+    def test_basis_transcoder_selection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'CMakeLists.txt').write_text("""
+cmake_minimum_required(VERSION 4.0)
+project(basis_consumer LANGUAGES CXX)
+list(APPEND CMAKE_MODULE_PATH "${DEFOLD_HOME}/scripts/cmake")
+set(DEFOLD_SDK_ROOT "${CMAKE_BINARY_DIR}/sdk")
+file(MAKE_DIRECTORY "${DEFOLD_SDK_ROOT}/ext/include")
+add_library(defold_sdk INTERFACE)
+include(functions)
+include(features)
+foreach(lib IN ITEMS basis_transcoder basis_transcoder_xuastc)
+  file(WRITE "${DEFOLD_SDK_ROOT}/ext/lib/wasm-web/${CMAKE_STATIC_LIBRARY_PREFIX}${lib}${CMAKE_STATIC_LIBRARY_SUFFIX}" "")
+endforeach()
+add_executable(consumer main.cpp)
+defold_target_link_libraries(consumer wasm-web basis_transcoder)
+""")
+            (root / 'main.cpp').write_text('int main() { return 0; }')
+            for feature, archive in (('', 'basis_transcoder'), ('xuastc', 'basis_transcoder_xuastc')):
+                with self.subTest(feature=feature):
+                    consumer = self.configure_target(root, 'consumer', DEFOLD_ENABLE_FEATURES=feature)
+                    libraries = ' '.join(f['fragment'] for f in consumer['link']['commandFragments'])
+                    self.assertEqual([archive], re.findall(r'(basis_transcoder(?:_xuastc)?)\.(?:a|lib)\b', libraries))
+                    defines = {entry['define'] for entry in consumer['compileGroups'][0]['defines']}
+                    self.assertIn(f'BASISD_SUPPORT_UASTC={int(not feature)}', defines)
+                    self.assertIn('BASISD_SUPPORT_KTX2=1', defines)
+                    self.assertIn('BASISD_SUPPORT_UASTC_HDR=0', defines)
+                    self.assertIn('BASISD_SUPPORT_KTX2_ZSTD=0', defines)
+                    self.assertIn(f'BASISD_SUPPORT_XUASTC_PACK_NONE={int(bool(feature))}', defines)
+                    self.assertIn(f'BASISD_SUPPORT_XUASTC={int(bool(feature))}', defines)
+
     # Prevent duplicate compilation in ordinary builds and ASan instrumentation in the JNI archives.
     def test_dlib_static_archives_reuse_objects_only_without_asan(self):
         for with_asan in ('OFF', 'ON'):
