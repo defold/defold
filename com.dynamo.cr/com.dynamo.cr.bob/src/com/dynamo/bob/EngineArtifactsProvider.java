@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -81,7 +81,7 @@ public final class EngineArtifactsProvider {
             String variantSuffix = getVariantSuffix(variant);
 
             for (String platformKey : platforms) {
-                Platform p = Platform.get(platformKey);
+                Platform p = project.getPlatform(platformKey);
                 String symbolsFilename = getSymbolsFilenameForPlatform(p, variantSuffix);
 
                 if (symbolsFilename != null) {

@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -93,9 +93,13 @@ public class Platform {
     PlatformArchitectures architectures;
     String extenderPair;
 
-    Platform(OS os, String arch, boolean isPlatform64bit, String osName,
-            String[] exeSuffixes, String exePrefix, String libPrefix, String libSuffix,
-            String[] extenderPaths, PlatformArchitectures architectures, String extenderPair) {
+    /**
+     * Define a target for a platform provider. Use OS_ID_GENERIC for a new OS
+     * without a dedicated texture profile. Set isPlatform64bit for a 64-bit pointer ABI.
+     */
+    protected Platform(OS os, String arch, boolean isPlatform64bit, String osName,
+                       String[] exeSuffixes, String exePrefix, String libPrefix, String libSuffix,
+                       String[] extenderPaths, PlatformArchitectures architectures, String extenderPair) {
         this.osID = os;
         this.arch = arch;
         this.isPlatform64bit = isPlatform64bit;
@@ -157,18 +161,11 @@ public class Platform {
         return architectures;
     }
 
+    /** Built-in bundler helper. Use {@link Project#getArchitectures()} for plugin targets. */
     public static List<Platform> getArchitecturesFromString(String architectures, Platform defaultPlatform) {
-
-        String[] architecturesStrings;
-        if (architectures == null || architectures.length() == 0) {
-            architecturesStrings = defaultPlatform.getArchitectures().getDefaultArchitectures();
-        } else {
-            architecturesStrings = architectures.split(",");
-        }
-
-        List<Platform> out = new ArrayList<Platform>();
-        for (String architecture : architecturesStrings) {
-            out.add(Platform.get(architecture));
+        List<Platform> out = new ArrayList<>();
+        for (String pair : defaultPlatform.getArchitectures().resolve(architectures)) {
+            out.add(defaultPlatform.matchesPair(pair) ? defaultPlatform : Platform.get(pair));
         }
         return out;
     }
@@ -189,6 +186,7 @@ public class Platform {
         return libPrefix + basename + libSuffix;
     }
 
+    /** Resolve a built-in platform. For project plugins use {@link Project#getPlatform(String)}. */
     public static Platform get(String pair) {
         Platform[] platforms = Platform.values();
         for (Platform p : platforms) {
@@ -213,8 +211,7 @@ public class Platform {
     }
 
     public boolean matchesPair(String pair) {
-        Platform platform = Platform.get(pair);
-        return this == platform;
+        return getPair().equals(pair);
     }
 
     public boolean matchesOS(PlatformProfile.OS os) {

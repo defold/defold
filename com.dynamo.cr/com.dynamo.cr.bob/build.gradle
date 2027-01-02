@@ -432,6 +432,9 @@ privateBobPluginModules.each { module ->
         destinationDirectory = file("${bobDir}/dist/plugins")
         duplicatesStrategy = DuplicatesStrategy.EXCLUDE
         from pluginClassesDir
+        from(module.sourceDir) {
+            include 'META-INF/services/com.defold.extension.pipeline.IPlatformProvider'
+        }
         outputs.file("${bobDir}/dist/plugins/${module.jarName}")
     }
 

@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -56,8 +56,8 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -913,6 +913,8 @@ public class Bob {
 
                 projectOptions.forEach(project::setOption);
 
+                project.registerPipelinePlugins();
+
                 // Get and set architectures list.
                 Platform platform = project.getPlatform();
                 String[] architectures = platform.getArchitectures().getDefaultArchitectures();
@@ -929,7 +931,7 @@ public class Bob {
 
                 // Remove duplicates and make sure they are all supported for
                 // selected platform.
-                Set<String> uniqueArchitectures = new HashSet<String>();
+                Set<String> uniqueArchitectures = new LinkedHashSet<>();
                 for (String architecture : architectures) {
                     if (!availableArchitectures.contains(architecture)) {
                         System.out.printf("ERROR! %s is not a supported architecture for %s platform. Available architectures: %s%n", architecture, platform.getPair(), String.join(", ", availableArchitectures));

@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -14,35 +14,54 @@
 
 package com.dynamo.bob;
 
-public enum PlatformArchitectures {
-    //
-    MacOS(new String[] {"x86_64-macos", "arm64-macos"}, new String[] {"x86_64-macos", "arm64-macos"}),
-    Windows64(new String[] {"x86_64-win32"}, new String[] {"x86_64-win32"}),
-    Linux(new String[] {"x86_64-linux"}, new String[] {"x86_64-linux"}),
-    LinuxArm64(new String[] {"arm64-linux"}, new String[] {"arm64-linux"}),
-    iOS(new String[] {"arm64-ios"}, new String[] {"arm64-ios"}),
-    iOSSimulator(new String[] {"arm64_sim-ios"}, new String[] {"arm64_sim-ios"}),
+import java.util.Arrays;
+import java.util.List;
+
+/** Supported and default architecture-platform pairs for a target. */
+public final class PlatformArchitectures {
+    public static final PlatformArchitectures MacOS = new PlatformArchitectures("x86_64-macos", "arm64-macos");
+    public static final PlatformArchitectures Windows64 = new PlatformArchitectures("x86_64-win32");
+    public static final PlatformArchitectures Linux = new PlatformArchitectures("x86_64-linux");
+    public static final PlatformArchitectures LinuxArm64 = new PlatformArchitectures("arm64-linux");
+    public static final PlatformArchitectures iOS = new PlatformArchitectures("arm64-ios");
+    public static final PlatformArchitectures iOSSimulator = new PlatformArchitectures("arm64_sim-ios");
     // x86_64-android is available but opt-in. It is mainly useful for Android emulators,
     // ChromeOS and Windows Subsystem for Android, so it isn't bundled by default.
-    Android(new String[] {"arm64-android", "armv7-android", "x86_64-android"}, new String[] {"armv7-android", "arm64-android"}),
-    Web(new String[] {"wasm-web", "wasm_pthread-web"}, new String[] {"wasm-web", "wasm_pthread-web"}),
-    NX64(new String[] {"arm64-nx64"}, new String[] {"arm64-nx64"}),
-    PS4(new String[] {"x86_64-ps4"}, new String[] {"x86_64-ps4"}),
-    PS5(new String[] {"x86_64-ps5"}, new String[] {"x86_64-ps5"}),
-    XBoxOne(new String[] {"x86_64-xbone"}, new String[] {"x86_64-xbone"});
+    public static final PlatformArchitectures Android = new PlatformArchitectures(
+            new String[] {"arm64-android", "armv7-android", "x86_64-android"},
+            new String[] {"armv7-android", "arm64-android"});
+    public static final PlatformArchitectures Web = new PlatformArchitectures("wasm-web", "wasm_pthread-web");
+    public static final PlatformArchitectures NX64 = new PlatformArchitectures("arm64-nx64");
+    public static final PlatformArchitectures PS4 = new PlatformArchitectures("x86_64-ps4");
+    public static final PlatformArchitectures PS5 = new PlatformArchitectures("x86_64-ps5");
+    public static final PlatformArchitectures XBoxOne = new PlatformArchitectures("x86_64-xbone");
 
-    String[] architectures;
-    String[] defaultArchitectures;
-    PlatformArchitectures(String[] architectures, String[] defaultArchitectures) {
-        this.architectures = architectures;
-        this.defaultArchitectures = defaultArchitectures;
+    private final String[] architectures;
+    private final String[] defaultArchitectures;
+
+    public PlatformArchitectures(String... architectures) {
+        this(architectures, architectures);
+    }
+
+    public PlatformArchitectures(String[] architectures, String[] defaultArchitectures) {
+        List<String> supported = Arrays.asList(architectures);
+        if (defaultArchitectures.length == 0 || !supported.containsAll(Arrays.asList(defaultArchitectures))) {
+            throw new IllegalArgumentException(
+                    "Expected at least one default architecture, all supported by the platform");
+        }
+        this.architectures = architectures.clone();
+        this.defaultArchitectures = defaultArchitectures.clone();
     }
 
     public String[] getArchitectures() {
-        return architectures;
+        return architectures.clone();
     }
 
     public String[] getDefaultArchitectures() {
-        return defaultArchitectures;
+        return defaultArchitectures.clone();
+    }
+
+    String[] resolve(String option) {
+        return option == null || option.isEmpty() ? getDefaultArchitectures() : option.split(",");
     }
 }
