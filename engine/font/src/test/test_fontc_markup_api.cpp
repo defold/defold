@@ -13,6 +13,8 @@
 // specific language governing permissions and limitations under the License.
 
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define JC_TEST_IMPLEMENTATION
@@ -26,6 +28,90 @@ static void AssertSourceString(const FontcMarkupData& data, FontcMarkupString st
 {
     ASSERT_EQ(strlen(expected), string.m_Length);
     ASSERT_EQ(0, memcmp(data.m_Source + string.m_Offset, expected, string.m_Length));
+}
+
+static uint8_t* ReadTestFont(uint32_t* size)
+{
+    const char* paths[] = {
+        "src/test/data/color-test.ttf",
+    };
+    for (uint32_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i)
+    {
+        FILE* file = fopen(paths[i], "rb");
+        if (!file)
+        {
+            continue;
+        }
+
+        fseek(file, 0, SEEK_END);
+        const long length = ftell(file);
+        fseek(file, 0, SEEK_SET);
+        uint8_t* data = (uint8_t*)malloc((size_t)length);
+        const size_t read = fread(data, 1, (size_t)length, file);
+        fclose(file);
+        if (read == (size_t)length)
+        {
+            *size = (uint32_t)length;
+            return data;
+        }
+
+        free(data);
+    }
+
+    return 0;
+}
+
+// Verifies substituted U+200B, tab and U+3000 glyphs emit no quads beside an inked U+0020 in SDF and vector previews, guarding against #13794.
+TEST(FontcRenderer, SubstitutedWhitespaceStaysInvisibleInPreviews)
+{
+    uint32_t font_size = 0;
+    uint8_t* font_data = ReadTestFont(&font_size);
+    ASSERT_NE((uint8_t*)0, font_data);
+
+    const uint32_t codepoints[] = { 'A', ' ', 0x200b, '\t', 0x3000, 'A' };
+    const uint32_t modes[] = { 0, 2 }; // SDF and vector previews.
+    const float identity[] = {
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1,
+    };
+    for (uint32_t mode = 0; mode < sizeof(modes) / sizeof(modes[0]); ++mode)
+    {
+        FontcParams params = {};
+        params.m_Size = 16.0f;
+        params.m_AtlasWidth = 128;
+        params.m_AtlasHeight = 128;
+        params.m_SdfBasePadding = 3.0f;
+        params.m_SdfEdgeValue = 190;
+        params.m_SdfSpread = 3.0f;
+        params.m_LayerMask = FONT_RENDERER_LAYER_FACE;
+        params.m_OutputBitmap = modes[mode];
+        params.m_Antialias = 1;
+
+        HFontRenderer renderer = 0;
+        ASSERT_EQ(FONT_RENDERER_RESULT_OK, FontcCreate("color-test.ttf", font_data, font_size, &params, &renderer));
+        FontcProperties properties = {};
+        properties.m_Width = 256.0f;
+        properties.m_Leading = 1.0f;
+        ASSERT_EQ(FONT_RENDERER_RESULT_OK, FontcSetProperties(renderer, &properties));
+        ASSERT_EQ(FONT_RENDERER_RESULT_OK, FontcSetText(renderer, codepoints, sizeof(codepoints) / sizeof(codepoints[0])));
+
+        FontcTexture texture = {};
+        ASSERT_EQ(FONT_RENDERER_RESULT_OK, FontcGenerateTexture(renderer, 0, &texture));
+        FontcFreeTexture(&texture);
+
+        uint32_t vertex_count = 0;
+        uint32_t vertex_buffer_size = 0;
+        ASSERT_EQ(FONT_RENDERER_RESULT_OK, FontcGetVertexBufferSize(renderer, &vertex_count, &vertex_buffer_size));
+        EXPECT_EQ(18u, vertex_count);
+        uint8_t* vertices = (uint8_t*)malloc(vertex_buffer_size);
+        ASSERT_EQ(FONT_RENDERER_RESULT_OK, FontcGetVertices(renderer, identity, vertices, vertex_buffer_size));
+        free(vertices);
+        FontcDestroy(renderer);
+    }
+
+    free(font_data);
 }
 
 TEST(FontcMarkupApi, ParseAndGetData)

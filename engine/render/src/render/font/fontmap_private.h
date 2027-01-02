@@ -25,8 +25,9 @@
 namespace dmRender
 {
     // max_glyph_count includes ordinary vector glyphs as well as color glyphs.
-    void PrepareVectorPaintGlyphs(HFontMap font_map, HTextLayout layout, uint32_t frame, uint32_t max_glyph_count);
+    void                        PrepareVectorPaintGlyphs(HFontMap font_map, HTextLayout layout, uint32_t frame, uint32_t max_glyph_count);
     const FontVectorPaintGlyph* GetVectorPaintGlyph(HFontMap font_map, HFont font, uint32_t glyph);
+    bool                        ResolveVectorGlyphOutput(HFontMap font_map, HFont font, uint32_t glyph_index, bool allow_color_paint, uint32_t* resolved_glyph_index, FontGlyph** glyph);
 
     struct FontMap
     {

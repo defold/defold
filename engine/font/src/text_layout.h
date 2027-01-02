@@ -279,6 +279,12 @@ struct TextLayout
     void*                    m_ObjectContext;
 };
 
+// Reports whether the glyph has a representation that can be rasterized.
+bool TextLayoutIsDrawable(const TextGlyph& glyph);
+
+// Marks whitespace outside the finalized line ranges as non-drawable.
+void TextLayoutMarkUncoveredWhitespaceNotDrawable(TextLayout* layout);
+
 TextResult TextLayoutLegacyCreate(HFontCollection     collection,
                                   uint32_t*           codepoints,
                                   uint32_t            num_codepoints,
