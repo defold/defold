@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -56,6 +56,66 @@ namespace dmEndian
     static inline uint64_t ByteSwap(uint64_t x)
     {
         return EndianSwap64(x);
+    }
+
+    /*# convert a 16-bit value between little-endian and host byte order
+     * @name dmEndian::ByteSwapLE
+     * @param x [type:uint16_t] Value to convert
+     * @return value [type:uint16_t] Unchanged on little-endian hosts, byte-swapped otherwise
+     */
+    static inline uint16_t ByteSwapLE(uint16_t x)
+    {
+        return EndianSwap16LE(x);
+    }
+
+    /*# convert a 32-bit value between little-endian and host byte order
+     * @name dmEndian::ByteSwapLE
+     * @param x [type:uint32_t] Value to convert
+     * @return value [type:uint32_t] Unchanged on little-endian hosts, byte-swapped otherwise
+     */
+    static inline uint32_t ByteSwapLE(uint32_t x)
+    {
+        return EndianSwap32LE(x);
+    }
+
+    /*# convert a 64-bit value between little-endian and host byte order
+     * @name dmEndian::ByteSwapLE
+     * @param x [type:uint64_t] Value to convert
+     * @return value [type:uint64_t] Unchanged on little-endian hosts, byte-swapped otherwise
+     */
+    static inline uint64_t ByteSwapLE(uint64_t x)
+    {
+        return EndianSwap64LE(x);
+    }
+
+    /*# convert a 16-bit value between big-endian and host byte order
+     * @name dmEndian::ByteSwapBE
+     * @param x [type:uint16_t] Value to convert
+     * @return value [type:uint16_t] Unchanged on big-endian hosts, byte-swapped otherwise
+     */
+    static inline uint16_t ByteSwapBE(uint16_t x)
+    {
+        return EndianSwap16BE(x);
+    }
+
+    /*# convert a 32-bit value between big-endian and host byte order
+     * @name dmEndian::ByteSwapBE
+     * @param x [type:uint32_t] Value to convert
+     * @return value [type:uint32_t] Unchanged on big-endian hosts, byte-swapped otherwise
+     */
+    static inline uint32_t ByteSwapBE(uint32_t x)
+    {
+        return EndianSwap32BE(x);
+    }
+
+    /*# convert a 64-bit value between big-endian and host byte order
+     * @name dmEndian::ByteSwapBE
+     * @param x [type:uint64_t] Value to convert
+     * @return value [type:uint64_t] Unchanged on big-endian hosts, byte-swapped otherwise
+     */
+    static inline uint64_t ByteSwapBE(uint64_t x)
+    {
+        return EndianSwap64BE(x);
     }
 
     /*# convert a 16-bit host value to network byte order

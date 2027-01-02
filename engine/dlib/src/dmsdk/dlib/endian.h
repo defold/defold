@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -115,6 +115,90 @@ static inline uint64_t EndianSwap64(uint64_t x)
 #endif
 }
 
+/*# convert a 16-bit value between little-endian and host byte order
+ * @name EndianSwap16LE
+ * @param x [type:uint16_t] Value to convert
+ * @return value [type:uint16_t] Unchanged on little-endian hosts, byte-swapped otherwise
+ */
+static inline uint16_t EndianSwap16LE(uint16_t x)
+{
+#if DM_ENDIAN == DM_ENDIAN_LITTLE
+    return x;
+#else
+    return EndianSwap16(x);
+#endif
+}
+
+/*# convert a 32-bit value between little-endian and host byte order
+ * @name EndianSwap32LE
+ * @param x [type:uint32_t] Value to convert
+ * @return value [type:uint32_t] Unchanged on little-endian hosts, byte-swapped otherwise
+ */
+static inline uint32_t EndianSwap32LE(uint32_t x)
+{
+#if DM_ENDIAN == DM_ENDIAN_LITTLE
+    return x;
+#else
+    return EndianSwap32(x);
+#endif
+}
+
+/*# convert a 64-bit value between little-endian and host byte order
+ * @name EndianSwap64LE
+ * @param x [type:uint64_t] Value to convert
+ * @return value [type:uint64_t] Unchanged on little-endian hosts, byte-swapped otherwise
+ */
+static inline uint64_t EndianSwap64LE(uint64_t x)
+{
+#if DM_ENDIAN == DM_ENDIAN_LITTLE
+    return x;
+#else
+    return EndianSwap64(x);
+#endif
+}
+
+/*# convert a 16-bit value between big-endian and host byte order
+ * @name EndianSwap16BE
+ * @param x [type:uint16_t] Value to convert
+ * @return value [type:uint16_t] Unchanged on big-endian hosts, byte-swapped otherwise
+ */
+static inline uint16_t EndianSwap16BE(uint16_t x)
+{
+#if DM_ENDIAN == DM_ENDIAN_BIG
+    return x;
+#else
+    return EndianSwap16(x);
+#endif
+}
+
+/*# convert a 32-bit value between big-endian and host byte order
+ * @name EndianSwap32BE
+ * @param x [type:uint32_t] Value to convert
+ * @return value [type:uint32_t] Unchanged on big-endian hosts, byte-swapped otherwise
+ */
+static inline uint32_t EndianSwap32BE(uint32_t x)
+{
+#if DM_ENDIAN == DM_ENDIAN_BIG
+    return x;
+#else
+    return EndianSwap32(x);
+#endif
+}
+
+/*# convert a 64-bit value between big-endian and host byte order
+ * @name EndianSwap64BE
+ * @param x [type:uint64_t] Value to convert
+ * @return value [type:uint64_t] Unchanged on big-endian hosts, byte-swapped otherwise
+ */
+static inline uint64_t EndianSwap64BE(uint64_t x)
+{
+#if DM_ENDIAN == DM_ENDIAN_BIG
+    return x;
+#else
+    return EndianSwap64(x);
+#endif
+}
+
 /*# convert a 16-bit host value to network byte order
  * Network byte order is big-endian.
  *
@@ -124,11 +208,7 @@ static inline uint64_t EndianSwap64(uint64_t x)
  */
 static inline uint16_t EndianToNetwork16(uint16_t x)
 {
-#if DM_ENDIAN == DM_ENDIAN_LITTLE
-    return EndianSwap16(x);
-#else
-    return x;
-#endif
+    return EndianSwap16BE(x);
 }
 
 /*# convert a 16-bit network value to host byte order
@@ -140,7 +220,7 @@ static inline uint16_t EndianToNetwork16(uint16_t x)
  */
 static inline uint16_t EndianToHost16(uint16_t x)
 {
-    return EndianToNetwork16(x);
+    return EndianSwap16BE(x);
 }
 
 /*# convert a 32-bit host value to network byte order
@@ -152,11 +232,7 @@ static inline uint16_t EndianToHost16(uint16_t x)
  */
 static inline uint32_t EndianToNetwork32(uint32_t x)
 {
-#if DM_ENDIAN == DM_ENDIAN_LITTLE
-    return EndianSwap32(x);
-#else
-    return x;
-#endif
+    return EndianSwap32BE(x);
 }
 
 /*# convert a 32-bit network value to host byte order
@@ -168,7 +244,7 @@ static inline uint32_t EndianToNetwork32(uint32_t x)
  */
 static inline uint32_t EndianToHost32(uint32_t x)
 {
-    return EndianToNetwork32(x);
+    return EndianSwap32BE(x);
 }
 
 /*# convert a 64-bit host value to network byte order
@@ -180,11 +256,7 @@ static inline uint32_t EndianToHost32(uint32_t x)
  */
 static inline uint64_t EndianToNetwork64(uint64_t x)
 {
-#if DM_ENDIAN == DM_ENDIAN_LITTLE
-    return EndianSwap64(x);
-#else
-    return x;
-#endif
+    return EndianSwap64BE(x);
 }
 
 /*# convert a 64-bit network value to host byte order
@@ -196,7 +268,7 @@ static inline uint64_t EndianToNetwork64(uint64_t x)
  */
 static inline uint64_t EndianToHost64(uint64_t x)
 {
-    return EndianToNetwork64(x);
+    return EndianSwap64BE(x);
 }
 
 #endif // DMSDK_ENDIAN_H
