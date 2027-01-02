@@ -2821,8 +2821,11 @@ TEST_F(ModelTest, AnimationChannelReload)
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/model/fox.modelc", 0));
 
     dmhash_t group = dmHashString64("crowd");
-    dmhash_t walk = dmHashString64("Walk");
-    ASSERT_EQ(dmRig::RESULT_OK, dmGameSystem::CompModelPlayChannelAnimation(models, group, model, walk, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1, 0, 0, 0, 0, 0));
+    dmGameSystem::ModelAnimationParams play = {};
+    play.m_AnimationId = dmHashString64("Walk");
+    play.m_Playback = dmRig::PLAYBACK_LOOP_FORWARD;
+    play.m_PlaybackRate = 1;
+    ASSERT_EQ(dmRig::RESULT_OK, dmGameSystem::CompModelPlayChannelAnimation(models, group, model, play, 0));
     ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
     ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
     dmGameSystem::ModelAnimationChannel* channel = dmGameSystem::CompModelFindChannel(models, group);
@@ -2833,7 +2836,7 @@ TEST_F(ModelTest, AnimationChannelReload)
     ReplaceFoxSkeleton(m_Factory, scene);
     ASSERT_EQ((dmGameSystem::ModelAnimationChannel*)0, dmGameSystem::CompModelFindChannel(models, group));
     ASSERT_EQ(7.0f, scene->m_BindPose[0].m_ModelToLocal.getTranslation().getX());
-    ASSERT_EQ(dmRig::RESULT_OK, dmGameSystem::CompModelPlayChannelAnimation(models, group, model, walk, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1, 0, 0, 0, 0, 0));
+    ASSERT_EQ(dmRig::RESULT_OK, dmGameSystem::CompModelPlayChannelAnimation(models, group, model, play, 0));
     channel = dmGameSystem::CompModelFindChannel(models, group);
     ASSERT_NE((dmGameSystem::ModelAnimationChannel*)0, channel);
     dmRig::HRigInstance rig = dmGameSystem::CompModelGetChannelRig(channel);
@@ -2885,9 +2888,15 @@ static void PlayModelAnimationOnce(dmGameObject::HInstance instance, ModelAnimat
     ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(instance, dmHashString64("model"), &type, &component, &world));
 
     // Start at the end so the next rig update delivers the completion event.
-    ASSERT_EQ(dmRig::RESULT_OK, dmGameSystem::CompModelPlayAnimation((dmGameSystem::HModelWorld)world, (dmGameSystem::HModelComponent)component,
-                                                                     dmHashString64("Run"), dmRig::PLAYBACK_ONCE_FORWARD, 0.0f, 1.0f, 1.0f,
-                                                                     CountModelAnimationCompletion, counts, 0, CountModelAnimationCallbackDestruction, 0));
+    dmGameSystem::ModelAnimationParams play = {};
+    play.m_AnimationId = dmHashString64("Run");
+    play.m_Playback = dmRig::PLAYBACK_ONCE_FORWARD;
+    play.m_Offset = 1.0f;
+    play.m_PlaybackRate = 1.0f;
+    play.m_Callback = CountModelAnimationCompletion;
+    play.m_CallbackContext = counts;
+    play.m_DestroyCallback = CountModelAnimationCallbackDestruction;
+    ASSERT_EQ(dmRig::RESULT_OK, dmGameSystem::CompModelPlayAnimation((dmGameSystem::HModelWorld)world, (dmGameSystem::HModelComponent)component, play, 0));
 }
 
 // Deleting a model must release only its own pending callback and overrides.

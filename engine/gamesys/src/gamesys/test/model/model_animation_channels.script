@@ -50,7 +50,9 @@ function init(self)
     assert(model.set_channel(a, group) == false)
     assert(not pcall(model.play_channel_anim, group, "Walk", loop))
     assert(not pcall(model.play_channel_anim, group, "Walk", 0, { source = a }))
+    assert(not pcall(model.play_channel_anim, group, "Walk", once, { source = a, layer = self.upper }, never))
     assert(not pcall(model.play_channel_anim, group, "missing", loop, { source = a }))
+    assert(model.get_channel(a) == nil)
     assert(model.set_channel(b, group) == false)
     go.animate(a, "cursor", go.PLAYBACK_ONCE_FORWARD, 1, go.EASING_LINEAR, 0.01, 0.01, never)
     model.play_channel_anim(group, "Walk", loop, { source = a, offset = 0.25 })
@@ -113,7 +115,15 @@ function update(self, dt)
     if self.transitions then
         assert(model.get_channel(a) == group and model.get_channel(b) == group)
         assert(model.get_channel_anim(group, { layer = "upper" }) == hash("Survey"))
-        self.done = true
+        self.transitions = false
+
+        -- Cancelling independent playback must leave the next play in the same frame intact.
+        assert(model.set_channel(b, nil))
+        model.play_anim(b, "Walk", once, nil, never)
+        model.cancel(b)
+        model.play_anim(b, "Run", once, { playback_rate = 100 }, function()
+            self.done = true
+        end)
     end
     if self.follower and not go.exists("/source") then
         assert(model.get_channel(a) == group and model.get_channel_anim(group) == hash("Walk"))

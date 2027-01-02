@@ -61,8 +61,21 @@ namespace dmGameSystem
     // Cleanup only: receives the same callback_ctx as FModelAnimationCallback.
     // Event identity is supplied separately through the animation callback's event_data.
     typedef void (*FModelAnimationCallbackDestroy)(void* user_ctx);
-    // Script-owned callback contexts are released on completion, replacement, cancellation and destruction.
-    dmRig::Result CompModelPlayAnimation(HModelWorld world, HModelComponent component, dmhash_t anim_id, dmRig::RigPlayback playback, float blend_duration, float offset, float playback_rate, FModelAnimationCallback callback, void* callback_ctx, dmRig::HAnimationLayer layer, FModelAnimationCallbackDestroy destroy_callback, dmRig::AnimationLayerError* error);
+    // On success the player retains the layer and takes responsibility for destroying the callback context.
+    struct ModelAnimationParams
+    {
+        dmhash_t                       m_AnimationId;
+        dmRig::RigPlayback             m_Playback;
+        float                          m_BlendDuration;
+        float                          m_Offset;
+        float                          m_PlaybackRate;
+        dmRig::HAnimationLayer         m_Layer;
+        FModelAnimationCallback        m_Callback;
+        void*                          m_CallbackContext;
+        FModelAnimationCallbackDestroy m_DestroyCallback;
+    };
+
+    dmRig::Result CompModelPlayAnimation(HModelWorld world, HModelComponent component, const ModelAnimationParams& params, dmRig::AnimationLayerError* error);
 
     void CompModelCancelAnimation(HModelWorld world, HModelComponent component, dmRig::HAnimationLayer layer);
 
@@ -72,7 +85,7 @@ namespace dmGameSystem
     dmRig::HRigInstance    CompModelGetChannelRig(ModelAnimationChannel* channel);
     bool                   CompModelGetChannel(HModelComponent component, dmhash_t* name);
     bool                   CompModelSetChannel(HModelWorld world, HModelComponent component, ModelAnimationChannel* channel);
-    dmRig::Result          CompModelPlayChannelAnimation(HModelWorld world, dmhash_t name, HModelComponent source, dmhash_t anim_id, dmRig::RigPlayback playback, float blend_duration, float offset, float playback_rate, FModelAnimationCallback callback, void* callback_ctx, dmRig::HAnimationLayer layer, FModelAnimationCallbackDestroy destroy_callback, dmRig::AnimationLayerError* error);
+    dmRig::Result          CompModelPlayChannelAnimation(HModelWorld world, dmhash_t name, HModelComponent source, const ModelAnimationParams& params, dmRig::AnimationLayerError* error);
     void                   CompModelCancelChannelAnimation(ModelAnimationChannel* channel, dmRig::HAnimationLayer layer);
 
     ModelResource*          CompModelGetModelResource(ModelComponent* component);

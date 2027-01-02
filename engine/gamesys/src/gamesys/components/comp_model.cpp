@@ -1498,11 +1498,41 @@ namespace dmGameSystem
         return (void*)world->m_Components.Get(params.m_UserData);
     }
 
+    static void DestroyChannel(HModelWorld world, ModelAnimationChannel* channel)
+    {
+        ClearAnimationCallbacks(channel->m_AnimationCallbacks);
+        dmRig::DeletePoseSource(world->m_RigContext, channel->m_RigInstance);
+        dmResource::Release(world->m_Factory, channel->m_Skeleton);
+        dmResource::Release(world->m_Factory, channel->m_AnimationSet);
+        delete channel;
+    }
+
+    static void ReleaseChannel(ModelWorld* world, ModelAnimationChannel* channel)
+    {
+        if (channel && --channel->m_Followers == 0)
+        {
+            world->m_Channels.Erase(channel->m_Name);
+            DestroyChannel(world, channel);
+        }
+    }
+
+    static void DestroyModelRig(ModelWorld* world, ModelComponent* component)
+    {
+        ClearAnimationCallbacks(component->m_AnimationCallbacks);
+        if (component->m_RigInstance)
+        {
+            // Destroy the follower directly. Only a surviving model needs a copy of the shared pose.
+            dmRig::InstanceDestroy(world->m_RigContext, component->m_RigInstance);
+            component->m_RigInstance = 0;
+            ReleaseChannel(world, component->m_Channel);
+            component->m_Channel = 0;
+        }
+    }
+
     static void DestroyComponent(ModelWorld* world, uint32_t index)
     {
         ModelComponent* component = world->m_Components.Get(index);
-        CompModelSetChannel(world, component, 0);
-        ClearAnimationCallbacks(component->m_AnimationCallbacks);
+        DestroyModelRig(world, component);
 
         TrimGOBones(component, 0);
 
@@ -1510,11 +1540,6 @@ namespace dmGameSystem
         {
             MeshAttributeRenderData& rd = component->m_MeshAttributeRenderDatas[i];
             ReleaseMeshAttributeRenderData(&rd);
-        }
-
-        if (component->m_RigInstance)
-        {
-            dmRig::InstanceDestroy(world->m_RigContext, component->m_RigInstance);
         }
 
         if (component->m_RenderConstants){
@@ -2985,15 +3010,6 @@ namespace dmGameSystem
         return true;
     }
 
-    static void DestroyChannel(HModelWorld world, ModelAnimationChannel* channel)
-    {
-        ClearAnimationCallbacks(channel->m_AnimationCallbacks);
-        dmRig::DeletePoseSource(world->m_RigContext, channel->m_RigInstance);
-        dmResource::Release(world->m_Factory, channel->m_Skeleton);
-        dmResource::Release(world->m_Factory, channel->m_AnimationSet);
-        delete channel;
-    }
-
     static bool IsCompatible(ModelAnimationChannel* channel, RigSceneResource* scene)
     {
         if (channel->m_Skeleton == scene->m_SkeletonRes)
@@ -3051,76 +3067,78 @@ namespace dmGameSystem
 
         dmRig::SetPoseSource(component->m_RigInstance, channel ? channel->m_RigInstance : 0);
         component->m_Channel = channel;
-        if (previous && --previous->m_Followers == 0)
-        {
-            world->m_Channels.Erase(previous->m_Name);
-            DestroyChannel(world, previous);
-        }
+        ReleaseChannel(world, previous);
 
         return true;
     }
 
-    dmRig::Result CompModelPlayChannelAnimation(HModelWorld world, dmhash_t name, HModelComponent source, dmhash_t anim_id, dmRig::RigPlayback playback, float blend_duration, float offset, float playback_rate, FModelAnimationCallback callback, void* callback_ctx, dmRig::HAnimationLayer layer, FModelAnimationCallbackDestroy destroy_callback, dmRig::AnimationLayerError* error)
+    static dmRig::Result PlayAnimation(dmRig::HRigInstance instance, dmArray<ModelAnimationCallbacks>& callbacks, const ModelAnimationParams& params, dmRig::AnimationLayerError* error)
+    {
+        dmRig::Result result = dmRig::PlayAnimation(instance, params.m_Layer, params.m_AnimationId, params.m_Playback, params.m_BlendDuration, params.m_Offset, params.m_PlaybackRate, error);
+        if (result == dmRig::RESULT_OK)
+        {
+            SetAnimationCallback(callbacks, params.m_Layer, params.m_Callback, params.m_CallbackContext, params.m_DestroyCallback);
+        }
+
+        return result;
+    }
+
+    dmRig::Result CompModelPlayChannelAnimation(HModelWorld world, dmhash_t name, HModelComponent source, const ModelAnimationParams& params, dmRig::AnimationLayerError* error)
     {
         ModelAnimationChannel* channel = CompModelFindChannel(world, name);
-        if (!channel)
+        if (channel)
         {
-            if (!source || layer)
+            if (source)
             {
                 return dmRig::RESULT_ERROR;
             }
 
-            RigSceneResource* scene = source->m_Resource->m_RigScene;
-            if (!scene->m_SkeletonRes || !scene->m_AnimationSetRes || scene->m_BindPose.Empty())
-            {
-                return dmRig::RESULT_NO_SKELETON;
-            }
-
-            channel = new ModelAnimationChannel();
-            channel->m_Name = name;
-            channel->m_Skeleton = scene->m_SkeletonRes;
-            channel->m_AnimationSet = scene->m_AnimationSetRes;
-            dmRig::CopyBindPose(*channel->m_Skeleton->m_Skeleton, channel->m_BindPose);
-            channel->m_RigInstance = dmRig::NewPoseSource(world->m_RigContext, source->m_RigInstance, &channel->m_BindPose);
-            if (!channel->m_RigInstance)
-            {
-                delete channel;
-                return dmRig::RESULT_ERROR;
-            }
-
-            dmResource::IncRef(world->m_Factory, channel->m_Skeleton);
-            dmResource::IncRef(world->m_Factory, channel->m_AnimationSet);
-            dmRig::SetEventCallback(channel->m_RigInstance, CompModelEventCallback, &channel->m_AnimationCallbacks, 0);
+            return PlayAnimation(channel->m_RigInstance, channel->m_AnimationCallbacks, params, error);
         }
-        else if (source)
+
+        if (!source || params.m_Layer)
         {
             return dmRig::RESULT_ERROR;
         }
 
-        dmRig::Result result = dmRig::PlayAnimation(channel->m_RigInstance, layer, anim_id, playback, blend_duration, offset, playback_rate, error);
+        RigSceneResource* scene = source->m_Resource->m_RigScene;
+        if (!scene->m_SkeletonRes || !scene->m_AnimationSetRes || scene->m_BindPose.Empty())
+        {
+            return dmRig::RESULT_NO_SKELETON;
+        }
+
+        channel = new ModelAnimationChannel();
+        channel->m_Name = name;
+        channel->m_Skeleton = scene->m_SkeletonRes;
+        channel->m_AnimationSet = scene->m_AnimationSetRes;
+        dmRig::CopyBindPose(*channel->m_Skeleton->m_Skeleton, channel->m_BindPose);
+        channel->m_RigInstance = dmRig::NewPoseSource(world->m_RigContext, source->m_RigInstance, &channel->m_BindPose);
+        if (!channel->m_RigInstance)
+        {
+            delete channel;
+            return dmRig::RESULT_NO_SKELETON;
+        }
+
+        dmResource::IncRef(world->m_Factory, channel->m_Skeleton);
+        dmResource::IncRef(world->m_Factory, channel->m_AnimationSet);
+        dmRig::SetEventCallback(channel->m_RigInstance, CompModelEventCallback, &channel->m_AnimationCallbacks, 0);
+
+        dmRig::Result result = PlayAnimation(channel->m_RigInstance, channel->m_AnimationCallbacks, params, error);
         if (result != dmRig::RESULT_OK)
         {
-            if (source)
-            {
-                DestroyChannel(world, channel);
-            }
-
+            DestroyChannel(world, channel);
             return result;
         }
 
-        SetAnimationCallback(channel->m_AnimationCallbacks, layer, callback, callback_ctx, destroy_callback);
-        if (source)
+        // Publish only after a successful play. Failure leaves the previous membership intact.
+        if (world->m_Channels.Full())
         {
-            // Publish only after a successful play. Failure leaves the previous membership intact.
-            if (world->m_Channels.Full())
-            {
-                uint32_t capacity = dmMath::Max(8u, world->m_Channels.Capacity() * 2);
-                world->m_Channels.SetCapacity(capacity * 2, capacity);
-            }
-
-            world->m_Channels.Put(name, channel);
-            CompModelSetChannel(world, source, channel);
+            uint32_t capacity = dmMath::Max(8u, world->m_Channels.Capacity() * 2);
+            world->m_Channels.SetCapacity(capacity * 2, capacity);
         }
+
+        world->m_Channels.Put(name, channel);
+        CompModelSetChannel(world, source, channel);
 
         return dmRig::RESULT_OK;
     }
@@ -3144,17 +3162,12 @@ namespace dmGameSystem
         CancelPlayback(channel->m_RigInstance, channel->m_AnimationCallbacks, layer);
     }
 
-    dmRig::Result CompModelPlayAnimation(HModelWorld world, HModelComponent component, dmhash_t anim_id, dmRig::RigPlayback playback, float blend_duration, float offset, float playback_rate, FModelAnimationCallback callback, void* callback_ctx, dmRig::HAnimationLayer layer, FModelAnimationCallbackDestroy destroy_callback, dmRig::AnimationLayerError* error)
+    dmRig::Result CompModelPlayAnimation(HModelWorld world, HModelComponent component, const ModelAnimationParams& params, dmRig::AnimationLayerError* error)
     {
-        dmRig::Result result = dmRig::PlayAnimation(component->m_RigInstance, layer, anim_id, playback, blend_duration, offset, playback_rate, error);
-        if (result == dmRig::RESULT_OK)
+        dmRig::Result result = PlayAnimation(component->m_RigInstance, component->m_AnimationCallbacks, params, error);
+        if (result == dmRig::RESULT_OK && !params.m_Layer && component->m_Channel)
         {
-            if (!layer && component->m_Channel)
-            {
-                CompModelSetChannel(world, component, 0);
-            }
-
-            SetAnimationCallback(component->m_AnimationCallbacks, layer, callback, callback_ctx, destroy_callback);
+            CompModelSetChannel(world, component, 0);
         }
         return result;
     }
@@ -3171,7 +3184,8 @@ namespace dmGameSystem
     // Preserve the public SDK signature and binary symbol for existing native extensions.
     dmRig::Result CompModelPlayAnimation(HModelWorld world, HModelComponent component, dmhash_t anim_id, dmRig::RigPlayback playback, float blend_duration, float offset, float playback_rate, FModelAnimationCallback callback, void* callback_ctx)
     {
-        return CompModelPlayAnimation(world, component, anim_id, playback, blend_duration, offset, playback_rate, callback, callback_ctx, 0, 0, 0);
+        ModelAnimationParams params = { anim_id, playback, blend_duration, offset, playback_rate, 0, callback, callback_ctx, 0 };
+        return CompModelPlayAnimation(world, component, params, 0);
     }
 
     dmGameObject::UpdateResult CompModelOnMessage(const dmGameObject::ComponentOnMessageParams& params)
@@ -3208,14 +3222,7 @@ namespace dmGameSystem
 
     static bool OnResourceReloaded(ModelWorld* world, ModelComponent* component, int index)
     {
-        CompModelSetChannel(world, component, 0);
-        ClearAnimationCallbacks(component->m_AnimationCallbacks);
-        // Destroy old rig
-        if (component->m_RigInstance != 0)
-        {
-            dmRig::InstanceDestroy(world->m_RigContext, component->m_RigInstance);
-            component->m_RigInstance = 0;
-        }
+        DestroyModelRig(world, component);
 
         // CreateGOBones reuses live instances. A deferred deletion would invalidate them next frame.
         if (!CreateGOBones(component))
@@ -3507,12 +3514,6 @@ namespace dmGameSystem
         for (uint32_t i = 0; i < n; ++i)
         {
             ModelComponent* component = components[i];
-            // A source may already be gone, leaving only followers with different animation sets.
-            if (component->m_Channel && (component->m_Channel->m_AnimationSet == resource || component->m_Channel->m_Skeleton == resource))
-            {
-                CompModelSetChannel(world, component, 0);
-            }
-
             if (component->m_Resource)
             {
                 bool material_changed = component->m_Material == resource;
@@ -3551,6 +3552,11 @@ namespace dmGameSystem
                 {
                     // Model resource reload because animset used in rig was reloaded
                     OnResourceReloaded(world, component, i);
+                }
+                else if (component->m_Channel && (component->m_Channel->m_AnimationSet == resource || component->m_Channel->m_Skeleton == resource))
+                {
+                    // Only the channel's resource changed. The follower's own rig survives the reload.
+                    CompModelSetChannel(world, component, 0);
                 }
             }
         }
