@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -2227,6 +2227,89 @@ struct SoundStreamingTest : jc_test_base_class
     }
 
 };
+
+// PCM16 must resume at a split sample and return both signed samples in host byte order.
+TEST_F(SoundStreamingTest, WavPCM16ByteOrder)
+{
+    const uint8_t wav[] = {
+        'R', 'I', 'F', 'F', 40, 0, 0, 0, 'W', 'A', 'V', 'E',
+        'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 1, 0,
+        0x22, 0x56, 0, 0, 0x44, 0xac, 0, 0, 2, 0, 16, 0,
+        'd', 'a', 't', 'a', 4, 0, 0, 0, 0x34, 0x12, 0xcc, 0xed
+    };
+    CreateSoundData(wav, sizeof(wav), sizeof(wav) - 1, dmSound::SOUND_DATA_TYPE_WAV);
+    m_Decoder = dmSoundCodec::FindDecoderByName("WavDecoder");
+    ASSERT_NE((const dmSoundCodec::DecoderInfo*)0, m_Decoder);
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, m_Decoder->m_OpenStream(m_Data[1], &m_Stream[1]));
+    dmSoundCodec::Info info;
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, m_Decoder->m_GetStreamInfo(m_Stream[1], &info));
+    ASSERT_EQ(22050U, info.m_Rate);
+    ASSERT_EQ(4U, info.m_Size);
+
+    int16_t samples[2];
+    char* out[] = { (char*)samples };
+    uint32_t decoded;
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, m_Decoder->m_DecodeStream(m_Stream[1], out, sizeof(samples), &decoded));
+    ASSERT_EQ(sizeof(int16_t), decoded);
+    ASSERT_EQ(0x1234, samples[0]);
+
+    m_Source.m_Available = m_Source.m_Size;
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, m_Decoder->m_DecodeStream(m_Stream[1], out, sizeof(samples), &decoded));
+    ASSERT_EQ(sizeof(int16_t), decoded);
+    ASSERT_EQ(-0x1234, samples[0]);
+}
+
+// An IMA block with zero deltas must preserve its signed little-endian predictor.
+TEST_F(SoundStreamingTest, WavIMAPredictorByteOrder)
+{
+    const uint8_t wav[] = {
+        'R', 'I', 'F', 'F', 48, 0, 0, 0, 'W', 'A', 'V', 'E',
+        'f', 'm', 't', ' ', 20, 0, 0, 0, 0x11, 0, 1, 0,
+        0x22, 0x56, 0, 0, 0x90, 0x4c, 0, 0, 8, 0, 4, 0, 2, 0, 9, 0,
+        'd', 'a', 't', 'a', 8, 0, 0, 0, 0xcc, 0xed, 0, 0, 0, 0, 0, 0
+    };
+    CreateSoundData(wav, sizeof(wav), sizeof(wav), dmSound::SOUND_DATA_TYPE_WAV);
+    m_Decoder = dmSoundCodec::FindDecoderByName("WavDecoder");
+    ASSERT_NE((const dmSoundCodec::DecoderInfo*)0, m_Decoder);
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, m_Decoder->m_OpenStream(m_Data[0], &m_Stream[0]));
+    int16_t samples[8];
+    char* out[] = { (char*)samples };
+    uint32_t decoded;
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, m_Decoder->m_DecodeStream(m_Stream[0], out, sizeof(samples), &decoded));
+    ASSERT_EQ(sizeof(samples), decoded);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(samples); ++i)
+    {
+        ASSERT_EQ(-0x1234, samples[i]);
+    }
+}
+
+// Each stereo IMA channel stores eight deltas in a little-endian word. Reversing its bytes changes the sample order.
+TEST_F(SoundStreamingTest, WavIMAStereoByteOrder)
+{
+    const uint8_t wav[] = {
+        'R', 'I', 'F', 'F', 56, 0, 0, 0, 'W', 'A', 'V', 'E',
+        'f', 'm', 't', ' ', 20, 0, 0, 0, 0x11, 0, 2, 0,
+        0x22, 0x56, 0, 0, 0x20, 0x99, 0, 0, 16, 0, 4, 0, 2, 0, 9, 0,
+        'd', 'a', 't', 'a', 16, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0x11, 0x22, 0x33, 0x00, 0x99, 0xaa, 0xbb, 0x88
+    };
+    CreateSoundData(wav, sizeof(wav), sizeof(wav), dmSound::SOUND_DATA_TYPE_WAV);
+    m_Decoder = dmSoundCodec::FindDecoderByName("WavDecoder");
+    ASSERT_NE((const dmSoundCodec::DecoderInfo*)0, m_Decoder);
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, m_Decoder->m_OpenStream(m_Data[0], &m_Stream[0]));
+
+    const int16_t expected[] = { 1, -1, 2, -2, 5, -5, 8, -8, 12, -12, 16, -16, 16, -16, 16, -16 };
+    int16_t samples[DM_ARRAY_SIZE(expected)];
+    char* out[] = { (char*)samples };
+    uint32_t decoded;
+    ASSERT_EQ(dmSoundCodec::RESULT_OK, m_Decoder->m_DecodeStream(m_Stream[0], out, sizeof(samples), &decoded));
+    ASSERT_EQ(sizeof(samples), decoded);
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(samples); ++i)
+    {
+        ASSERT_EQ(expected[i], samples[i]);
+    }
+}
 
 // Verifies PCM streaming resumes without losing or repeating samples after an empty read.
 TEST_F(SoundStreamingTest, WavDecodeRetry)
