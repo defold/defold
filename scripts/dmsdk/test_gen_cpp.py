@@ -137,7 +137,8 @@ class CppDocumentationTests(unittest.TestCase):
             info, None, state, [], docs)
         cpp_docs, c_docs = header.split('} // namespace dmEngine', 1)
         aliases = info['constant_aliases']
-        self.assertEqual(3, len(aliases))
+        self.assertEqual({'ENGINE_STATE_EVENT', 'ENGINE_WINDOW_EVENT',
+                          'ENGINE_EVENT_INPUT_ACTIONS', 'ENGINE_EVENT_UPDATE_SKIPPED'}, set(aliases))
         for name in aliases:
             renamed = gen_cpp.rename_symbols(info['rename'], name)
             self.assertIn('static const dmhash_t %s = %s;' % (renamed, name), cpp_docs)
@@ -158,6 +159,8 @@ class CppDocumentationTests(unittest.TestCase):
         self.assertIn('static const State STATE_DELETE_BEGIN = ::ENGINE_STATE_DELETE_BEGIN;', header)
         self.assertIn('typedef EngineStateEvent StateEvent;', header)
         self.assertIn('static const dmhash_t EVENT_STATE = ENGINE_STATE_EVENT;', header)
+        self.assertIn('m_Data.m_Initialized.m_ProjectReady', header)
+        self.assertIn('m_Data.m_Initialized.m_ConnectionAppMode', header)
 
     # A generated window alias must retain the canonical C union and enum identity.
     def test_window_event_aliases(self):

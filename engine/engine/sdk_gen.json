@@ -14,6 +14,7 @@
                     "constant_aliases": {
                         "ENGINE_STATE_EVENT": "dmhash_t",
                         "ENGINE_WINDOW_EVENT": "dmhash_t",
+                        "ENGINE_EVENT_UPDATE_SKIPPED": "dmhash_t",
                         "ENGINE_EVENT_INPUT_ACTIONS": "dmhash_t"
                     },
                     "rename": {

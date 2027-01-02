@@ -215,7 +215,7 @@ static void EngineDelete()
 
 static bool InitializeService()
 {
-    // Retain test-owned storage when AppInitialize registers the same server.
+    // Retain test-owned storage when Initialize registers the same server.
     return dmRecorder::RegisterService(g_Server, TestNativeWindow, g_Directory) &&
         dmExtension::AppInitialize(&g_AppParams) == dmExtension::RESULT_OK &&
         dmExtension::Initialize(&g_Params) == dmExtension::RESULT_OK;

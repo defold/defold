@@ -364,6 +364,18 @@ namespace dmSocket
         return ret >= 0 ? RESULT_OK : NATIVETORESULT(DM_SOCKET_ERRNO());
     }
 
+    Result ConfigureExclusiveTcpListener(Socket socket)
+    {
+        // A child process inheriting the listener would keep the port bound across reboot.
+        if (!SetHandleInformation((HANDLE)(uintptr_t)socket, HANDLE_FLAG_INHERIT, 0))
+        {
+            return RESULT_UNKNOWN;
+        }
+
+        // Winsock's SO_REUSEADDR allows binding a port already in use by another listener.
+        return SetSockoptBool(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, true);
+    }
+
     Result SetReuseAddress(Socket socket, bool reuse)
     {
         return SetSockoptBool(socket, SOL_SOCKET, SO_REUSEADDR, reuse);

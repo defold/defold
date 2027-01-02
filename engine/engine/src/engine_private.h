@@ -42,8 +42,6 @@
 #include <gamesys/gamesys.h>
 
 #include "engine.h"
-#include "engine_service.h"
-#include "engine.h"
 #include <engine/engine_ddf.h>
 
 namespace dmGameSystem
@@ -99,8 +97,7 @@ namespace dmEngine
 
 struct Engine
 {
-    Engine(dmEngineService::HEngineService engine_service);
-    dmEngineService::HEngineService             m_EngineService;
+    Engine();
     dmConfigFile::HConfig                       m_Config;
     HWindow                                     m_Window;
 
@@ -144,7 +141,6 @@ struct Engine
     bool                                        m_WasIconified;
     bool                                        m_QuitOnEsc;
     bool                                        m_ConnectionAppMode;        //!< If the app was started on a device, listening for connections
-    bool                                        m_Ready;                    //!< Engine and bootstrap initialization succeeded for a real project
     bool                                        m_RunWhileIconified;
     bool                                        m_UseHighRefreshRate;       // iOS: allow display link rates above 60 Hz
     uint32_t                                    m_SwapInterval;             // Swap interval requested by the application
@@ -179,7 +175,7 @@ namespace dmEngine
 {
 
 
-    HEngine New(dmEngineService::HEngineService engine_service);
+    HEngine New();
     void Delete(HEngine engine);
     bool GetProjectFile(int argc, char *argv[], char* resources_path, char* project_file, uint32_t project_file_size);
     bool Init(HEngine engine, int argc, char *argv[], bool allow_graphics_fallback);
@@ -279,7 +275,7 @@ namespace dmEngine
     // a full step has accumulated. Exposed for deterministic unit testing.
     float CalcCallbackTimeStep(float frame_dt, float fixed_dt, float max_time_step, uint32_t max_frame_intervals, float& accum_frame_time, uint32_t& num_steps);
 
-    // Executes the scheduled steps and polls the service even when none run.
+    // Executes the scheduled steps and notifies extensions if every update was skipped.
     // Kept separate from clock-based pacing for deterministic unit testing.
     void StepFrames(HEngine engine, float step_dt, uint32_t num_steps);
 

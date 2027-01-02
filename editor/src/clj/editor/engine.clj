@@ -197,11 +197,19 @@
 (def ^:private loopback-address "127.0.0.1")
 
 (defn parse-launched-target-info [output]
-  (let [log-port (second (re-find #"DLIB: Log server started on port (\d*)" output))
-        service-port (second (re-find #"ENGINE: Engine service started on port (\d*)" output))]
-    (merge (when service-port
-             {:url (str "http://" loopback-address ":" service-port)
-              :address loopback-address})
+  (let [log-port
+        (second (re-find #"DLIB: Log server started on port (\d*)" output))
+
+        [service-message action service-port]
+        (re-find #"ENGINE: (?:Engine service (started|stopping) on port (\d+)|Failed to start the engine web server on port \d+)" output)]
+    (merge (when service-message
+             (case action
+               "started"
+               {:url (str "http://" loopback-address ":" service-port)
+                :address loopback-address}
+
+               "stopping" {:url nil :debugger-port nil}
+               {:url nil}))
            (when log-port
              {:log-port log-port
               :address loopback-address})
@@ -209,11 +217,6 @@
              (let [port (parse-long port)]
                (when (and port (<= 1 (long port) 65535))
                  {:debugger-port port}))))))
-
-;; Parse a line from engine output to extract engine version info.
-(defn parse-engine-version-line [line]
-  (when (re-find #"INFO:ENGINE: Defold Engine ([^\s]+) \(([^)]+)\)" line)
-    line))
 
 (defn- dmengine-filename
   ^String [^String platform]

@@ -20,7 +20,6 @@
 #include <dmsdk/engine/engine_event.hpp>
 #include <dmsdk/dlib/jobsystem.h>
 #include <dmsdk/dlib/vmath.h>
-#include <dmsdk/dlib/webserver.h>
 #include <dmsdk/gameobject/gameobject.h>
 #include <dmsdk/gameobject/res_collection.h>
 #include <dmsdk/graphics/graphics.h>
@@ -76,7 +75,6 @@
     #include <timeapi.h>
 #endif
 
-#include "engine_service.h"
 #include "engine_version.h"
 #include "physics_debug_render.h"
 #include "script/script_engine.h"
@@ -167,8 +165,6 @@ namespace dmEngine
     static const uint32_t MIN_THROTTLED_POLL_FREQUENCY = 30;
     static const uint32_t FRAME_PACING_TIME_BASE = 1000000; // Microseconds per second
 
-    dmEngineService::HEngineService g_EngineService = 0;
-
     bool g_EngineUpdateEnabled = true;
     bool g_EngineRenderEnabled = true;
 
@@ -194,8 +190,6 @@ namespace dmEngine
         DM_MEMORY_SCOPE("Engine/ContextRegistry");
         ContextRegistrySet(engine->m_ContextRegistry, CONFIGFILE_CONTEXT_NAME, engine->m_Config);
         ContextRegistrySet(engine->m_ContextRegistry, DATASTORE_CONTEXT_NAME, engine->m_DataStore);
-        dmWebServer::HServer webserver = dmEngineService::GetWebServer(engine->m_EngineService);
-        ContextRegistrySet(engine->m_ContextRegistry, WEBSERVER_CONTEXT_NAME, webserver);
         ContextRegistrySet(engine->m_ContextRegistry, GAMEOBJECT_CONTEXT_NAME, engine->m_Register);
         ContextRegistrySet(engine->m_ContextRegistry, HID_CONTEXT_NAME, engine->m_HidContext);
         ContextRegistrySet(engine->m_ContextRegistry, RESOURCE_FACTORY_CONTEXT_NAME, engine->m_Factory);
@@ -465,7 +459,7 @@ namespace dmEngine
 
 }
 
-Engine::Engine(dmEngineService::HEngineService engine_service)
+Engine::Engine()
 : m_Config(0)
 , m_Window(0)
 , m_Alive(true)
@@ -491,7 +485,6 @@ Engine::Engine(dmEngineService::HEngineService engine_service)
 , m_WasIconified(true)
 , m_QuitOnEsc(false)
 , m_ConnectionAppMode(false)
-, m_Ready(false)
 , m_RunWhileIconified(false)
 , m_UseHighRefreshRate(false)
 , m_SwapInterval(0)
@@ -514,7 +507,6 @@ Engine::Engine(dmEngineService::HEngineService engine_service)
 , m_ThrottleCooldown(0.0f)
 , m_ThrottleEnabled(false)
 {
-    m_EngineService = engine_service;
     m_Register = dmGameObject::NewRegister();
     m_ResourceTypeContexts.SetCapacity(31, 64);
     m_PhysicsContextBox2D.m_Context = 0x0;
@@ -535,9 +527,9 @@ Engine::Engine(dmEngineService::HEngineService engine_service)
 namespace dmEngine
 {
 
-    HEngine New(dmEngineService::HEngineService engine_service)
+    HEngine New()
     {
-        return new Engine(engine_service);
+        return new Engine();
     }
 
     static dmGameObject::HCollection GetMainCollection(HEngine engine)
@@ -557,17 +549,15 @@ namespace dmEngine
         DataStoreSchedulerSync(engine->m_DataStore);
     }
 
+    static void BroadcastStateEvent(HEngine engine, State state)
+    {
+        StateEvent event = { state };
+        dmExtension::BroadcastEvent(engine->m_ContextRegistry, EVENT_STATE, &event, sizeof(event));
+    }
+
     void Delete(HEngine engine)
     {
-        if (engine->m_EngineService)
-        {
-            dmEngineService::OnEngineDelete(engine->m_EngineService);
-        }
-
-        {
-            dmEngine::StateEvent event = { dmEngine::STATE_DELETE_BEGIN };
-            dmExtension::BroadcastEvent(engine->m_ContextRegistry, dmEngine::EVENT_STATE, &event, sizeof(event));
-        }
+        BroadcastStateEvent(engine, STATE_DELETE_BEGIN);
 
         // Let producers stop first, then finish callbacks before deleting their data.
         dmRender::DrainGraphicsService(engine->m_RenderContext);
@@ -1071,18 +1061,6 @@ namespace dmEngine
         physics->m_Debug = (bool) dmConfigFile::GetInt(config, "physics.debug", 0);
     }
 
-    static void PublishEngineState(HEngine engine)
-    {
-        if (engine->m_EngineService)
-        {
-            dmEngineService::EngineState state;
-            state.m_ConnectionAppMode = engine->m_ConnectionAppMode;
-            state.m_Ready = engine->m_Ready;
-            state.m_FrameCount = engine->m_Stats.m_FrameCount;
-            dmEngineService::SetState(engine->m_EngineService, &state);
-        }
-    }
-
     /*
      The game.projectc is located using the following scheme:
 
@@ -1101,11 +1079,6 @@ namespace dmEngine
     */
     bool Init(HEngine engine, int argc, char* argv[], bool allow_graphics_fallback)
     {
-        engine->m_Ready = false;
-        if (engine->m_EngineService)
-        {
-            dmEngineService::OnEngineInit(engine->m_EngineService);
-        }
         bool bootstrap_initialized = false;
 #if defined(DM_PLATFORM_VENDOR)
         dmLogInfo("Defold Engine %s (%.7s, %.7s)", dmEngineVersion::VERSION, dmEngineVersion::VERSION_SHA1, dmEngineVersion::PRIVATE_VERSION_SHA1);
@@ -1186,7 +1159,6 @@ namespace dmEngine
         }
 
         dmProfiler::InitializeMemoryProfiler(dmConfigFile::GetInt(engine->m_Config, "profiler.track_detailed_memory", 0) == 1);
-        PublishEngineState(engine);
 
         // Set minimum log level
         int32_t minimum_log_level = dmConfigFile::GetInt(engine->m_Config, "project.minimum_log_level", LOG_SEVERITY_INFO);
@@ -1964,13 +1936,10 @@ namespace dmEngine
         }
 #endif
 
-        if (engine->m_EngineService)
-        {
-            dmEngineService::InitProfiler(engine->m_EngineService, engine->m_Factory, engine->m_Register);
-        }
-
         {
             dmEngine::StateEvent event = { dmEngine::STATE_INITIALIZED };
+            event.m_Data.m_Initialized.m_ProjectReady = bootstrap_initialized && !engine->m_ConnectionAppMode;
+            event.m_Data.m_Initialized.m_ConnectionAppMode = engine->m_ConnectionAppMode;
             dmExtension::BroadcastEvent(engine->m_ContextRegistry, dmEngine::EVENT_STATE, &event, sizeof(event));
         }
 
@@ -1980,8 +1949,6 @@ namespace dmEngine
         engine->m_PreviousFrameTime = dmTime::GetMonotonicTime();
         SetUpdateFrequency(engine, dmConfigFile::GetInt(engine->m_Config, "display.update_frequency", 0));
 
-        engine->m_Ready = bootstrap_initialized && !engine->m_ConnectionAppMode;
-        PublishEngineState(engine);
         return true;
 
 bail:
@@ -2011,15 +1978,6 @@ bail:
     HWindow GetWindow(HEngine engine)
     {
         return engine->m_Window;
-    }
-
-    uint16_t GetHttpPort(HEngine engine)
-    {
-        if (engine->m_EngineService)
-        {
-            return dmEngineService::GetPort(engine->m_EngineService);
-        }
-        return 0;
     }
 
     static void Exit(HEngine engine, int32_t code)
@@ -2061,7 +2019,7 @@ bail:
         return skip;
     }
 
-    static void StepFrame(HEngine engine, float dt, bool& service_updated)
+    static void StepFrame(HEngine engine, float dt, bool& extensions_updated)
     {
         dmProfiler::SetUpdateFrequency((uint32_t)(1.0f / dt));
 
@@ -2165,6 +2123,7 @@ bail:
                     dmScript::Update(engine->m_ScriptContext);
                     extension_params.SetLuaContext(engine->m_ScriptContext);
                     dmExtension::Update(extension_params, engine->m_Stats.m_TotalTime + dt, dt);
+                    extensions_updated = true;
                 }
 
                 bool esc_pressed = false;
@@ -2240,8 +2199,7 @@ bail:
                 if (!dmGraphics::GetWindowStateParam(engine->m_GraphicsContext, WINDOW_STATE_ICONIFIED) && do_render)
                 {
                     frame_rendered = true;
-                    if (engine->m_EngineService)
-                        dmEngineService::BeginFrame(engine->m_EngineService);
+                    BroadcastStateEvent(engine, STATE_RENDER_BEGIN);
 
                     dmGameSystem::BeginRender(engine->m_GameSystem, engine->m_Stats.m_TotalTime + dt, dt, true);
 
@@ -2308,13 +2266,6 @@ bail:
                 fflush(stderr);
             }
 
-            if (engine->m_EngineService)
-            {
-                PublishEngineState(engine);
-                dmEngineService::Update(engine->m_EngineService, profile);
-                service_updated = true;
-            }
-
             do_render = do_render && frame_begun && IsDrawable(engine);
             if (do_render)
             {
@@ -2336,11 +2287,7 @@ bail:
             {
                 // A resize can invalidate the surface before or after BeginFrame.
                 dmGameSystem::PresentFrame(engine->m_GameSystem, frame_begun);
-            }
-
-            if (engine->m_EngineService && frame_rendered)
-            {
-                dmEngineService::EndFrame(engine->m_EngineService);
+                BroadcastStateEvent(engine, STATE_RENDER_END);
             }
         }
         dmProfiler::EndFrame(profile);
@@ -2600,13 +2547,13 @@ bail:
 
     void StepFrames(HEngine engine, float step_dt, uint32_t num_steps)
     {
-        bool service_updated = false;
+        bool extensions_updated = false;
         for (uint32_t i = 0; i < num_steps; ++i)
         {
             DM_PROFILE("Step");
             // We currently cannot separate the update from the render,
             // since some of the update is done in the render updates (e.g. sprite transforms)
-            StepFrame(engine, step_dt, service_updated);
+            StepFrame(engine, step_dt, extensions_updated);
 
             if (!engine->m_Alive)
             {
@@ -2617,13 +2564,10 @@ bail:
         // Progress graphics requests and game callbacks even when no frame was rendered.
         dmRender::UpdateGraphicsService(engine->m_RenderContext);
 
-        // Throttling, iconification and callback pacing can skip every simulation
-        // step. Keep the owning-thread service responsive without rendering or a profile.
-        if (!service_updated && engine->m_EngineService && engine->m_Alive &&
-            engine->m_RunResult.m_Action == dmEngine::RunResult::NONE)
+        // Throttling, iconification and callback pacing can skip every step in this iteration.
+        if (!extensions_updated && engine->m_Alive && engine->m_RunResult.m_Action == dmEngine::RunResult::NONE)
         {
-            PublishEngineState(engine);
-            dmEngineService::Update(engine->m_EngineService, 0);
+            dmExtension::BroadcastEvent(engine->m_ContextRegistry, dmEngine::EVENT_UPDATE_SKIPPED, 0, 0);
         }
     }
 
@@ -2868,20 +2812,10 @@ void dmEngineInitialize()
     dmSSLSocket::Initialize();
     dmLog::LogParams params;
     dmLog::LogInitialize(&params);
-
-    if (dLib::FeaturesSupported(DM_FEATURE_BIT_SOCKET_SERVER_TCP | DM_FEATURE_BIT_SOCKET_SERVER_UDP))
-    {
-        uint16_t engine_port = dmEngineService::GetServicePort(8001);
-        dmEngine::g_EngineService = dmEngineService::New(engine_port);
-    }
 }
 
 void dmEngineFinalize()
 {
-    if (dmEngine::g_EngineService)
-    {
-        dmEngineService::Delete(dmEngine::g_EngineService);
-    }
     dmGraphics::Finalize();
     dmLog::LogFinalize();
     dmSSLSocket::Finalize();
@@ -2932,12 +2866,11 @@ dmEngine::HEngine dmEngineCreate(int argc, char *argv[])
         return 0;
     }
 
-    dmEngine::HEngine engine = dmEngine::New(dmEngine::g_EngineService);
+    dmEngine::HEngine engine = dmEngine::New();
     bool initialized = dmEngine::Init(engine, argc, argv, arg_adapter_name == 0);
 
     if (!initialized)
     {
-        // Leave cleaning up of engine service to the finalize call
         dmEngine::Delete(engine);
         return 0;
     }

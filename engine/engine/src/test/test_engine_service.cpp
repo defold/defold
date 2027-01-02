@@ -13,10 +13,12 @@
 // specific language governing permissions and limitations under the License.
 
 #include "test_engine.h"
+#include "../engine_service.h"
 #include "../engine_service_private.h"
 #include <resource/resource_test.hpp>
 #include <dlib/atomic.h>
 #include <dlib/http/http_client.h>
+#include <dlib/log.h>
 #include <dlib/mutex.h>
 #include <dlib/socket.h>
 #include <dlib/thread.h>
@@ -29,6 +31,8 @@
 #include <resource/resource_ddf.h>
 #include <graphics/graphics.h>
 #include <dlib/json.hpp>
+#include <dmsdk/engine/engine_event.hpp>
+#include <dmsdk/extension/extension.hpp>
 
 TEST_F(EngineTest, ServiceInstanceNameSanitizesAddress)
 {
@@ -114,24 +118,39 @@ TEST_F(EngineTest, DiscoveryRetryDelayBackoffCapsAtThirtySeconds)
 
 #if !defined(__EMSCRIPTEN__)
 
-class EngineServiceOpenAPITest : public HttpServiceTest
+class EngineServiceHttpTest : public HttpServiceTest
+{
+    public:
+    void ReadInstance(char* instance, uint32_t size)
+    {
+        m_RequestInstance = 0;
+        Fetch("GET", "/state");
+        ASSERT_EQ(200, m_Status);
+        dmJson::Document json(32);
+        ASSERT_TRUE(json.Parse(m_Body.Begin(), m_Body.Size() - 1, 0, dmJson::PARSE_DECODE_VALUES));
+        const char* value = json.String(json.Field(0, "engine_instance_id"), 0);
+        ASSERT_NE((const char*)0, value);
+        dmStrlCpy(instance, value, size);
+    }
+
+};
+
+class EngineServiceOpenAPITest : public EngineServiceHttpTest
 {
     public:
     dmEngineService::HEngineService m_Service;
-    dmEngine::HEngine               m_PollEngine;
-    uint32_t                        m_PollStepCount;
+
+    void SetUpServer()
+    {
+        HttpServiceTest::SetUp();
+        m_Service = dmEngineService::New(0);
+        ASSERT_NE((dmEngineService::HEngineService)0, m_Service);
+    }
 
     void SetUp()
     {
-        HttpServiceTest::SetUp();
-        m_PollEngine = 0;
-        m_PollStepCount = UINT32_MAX;
-        m_Service = dmEngineService::New(0);
-        ASSERT_NE((dmEngineService::HEngineService)0, m_Service);
+        SetUpServer();
         dmEngineService::OnEngineInit(m_Service);
-        dmEngineService::EngineState state = {};
-        state.m_ConnectionAppMode = true;
-        dmEngineService::SetState(m_Service, &state);
     }
 
     void TearDown()
@@ -148,21 +167,7 @@ class EngineServiceOpenAPITest : public HttpServiceTest
     void Poll()
     {
         uint64_t start = dmTime::GetMonotonicTime();
-        if (m_PollEngine)
-        {
-            if (m_PollStepCount == UINT32_MAX)
-            {
-                dmEngine::Step(m_PollEngine);
-            }
-            else
-            {
-                dmEngine::StepFrames(m_PollEngine, 1.0f / 60.0f, m_PollStepCount);
-            }
-        }
-        else
-        {
-            dmEngineService::Update(m_Service, 0);
-        }
+        dmEngineService::Update(m_Service);
         uint64_t elapsed = dmTime::GetMonotonicTime() - start;
         m_PollTime += elapsed;
         if (elapsed > m_MaxPollTime)
@@ -172,16 +177,16 @@ class EngineServiceOpenAPITest : public HttpServiceTest
         ++m_PollCount;
     }
 
-    void ReadInstance(char* instance, uint32_t size)
+    void CheckDetachedResponse()
     {
-        m_RequestInstance = 0;
-        Fetch("GET", "/state");
         ASSERT_EQ(200, m_Status);
-        dmJson::Document json(32);
-        ASSERT_TRUE(json.Parse(m_Body.Begin(), m_Body.Size() - 1, 0, dmJson::PARSE_DECODE_VALUES));
-        const char* value = json.String(json.Field(0, "engine_instance_id"), 0);
-        ASSERT_NE((const char*)0, value);
-        dmStrlCpy(instance, value, size);
+        ASSERT_STREQ("{\"connection_mode\": false, \"engine_instance_id\": null, \"ready\": false, \"frame\": null}", m_Body.Begin());
+    }
+
+    void ExpectDetachedState()
+    {
+        Fetch("GET", "/state");
+        CheckDetachedResponse();
     }
 
     static void ExtensionHandler(void* context, dmWebServer::Request* request)
@@ -252,7 +257,7 @@ TEST_F(EngineServiceOpenAPITest, ObservationContract)
     Fetch("GET", "/state");
     ASSERT_EQ(200, m_Status);
     ASSERT_STREQ("no-store", m_CacheControl);
-    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": true"));
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": false"));
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"ready\": false"));
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"frame\": 0"));
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"engine_instance_id\": \""));
@@ -508,24 +513,14 @@ TEST_F(EngineServiceOpenAPITest, MalformedObservationFraming)
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "accepted"));
 }
 
-// Wrap retains the instance, while replacement and teardown clear readiness and consume new identities.
+// Replacement and teardown clear readiness and consume new identities even without a running project.
 TEST_F(EngineServiceOpenAPITest, ObservationLifetime)
 {
-    dmEngineService::EngineState state = {};
-    state.m_Ready = true;
-    state.m_FrameCount = UINT32_MAX;
-    dmEngineService::SetState(m_Service, &state);
     Fetch("GET", "/state");
     char previous[256];
     dmStrlCpy(previous, m_Body.Begin(), sizeof(previous));
-    ASSERT_NE((const char*)0, strstr(previous, "\"frame\": 4294967295"));
-    state.m_FrameCount = 0;
-    dmEngineService::SetState(m_Service, &state);
-    Fetch("GET", "/state");
-    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"frame\": 0"));
     dmEngineService::OnEngineDelete(m_Service);
-    Fetch("GET", "/state");
-    ASSERT_STREQ("{\"connection_mode\": false, \"engine_instance_id\": null, \"ready\": false, \"frame\": null}", m_Body.Begin());
+    ExpectDetachedState();
     for (uint32_t i = 0; i < 4; ++i)
     {
         dmEngineService::OnEngineInit(m_Service);
@@ -647,7 +642,7 @@ TEST_F(EngineServiceOpenAPITest, InstanceHeaderStorageOverflow)
     }
 }
 
-// A request admitted before reboot must be revalidated when its buffered upload resumes.
+// A borrowed server must revalidate a buffered upload when a different engine attaches.
 TEST_F(EngineServiceOpenAPITest, InstanceValidationDuringUpload)
 {
     uint32_t calls[2] = {};
@@ -709,14 +704,24 @@ class EngineServiceRuntimeTest : public EngineServiceOpenAPITest
 {
     public:
     dmEngine::HEngine m_Engine;
+    dmEngine::HEngine m_PollEngine;
+    uint32_t          m_PollStepCount;
     char              m_Snapshot[256];
     uint32_t          m_SlowRequests;
+
+    void CreateEngineWithService()
+    {
+        m_Engine = dmEngine::New();
+        ContextRegistrySet(m_Engine->m_ContextRegistry, dmEngineService::CONTEXT_NAME, m_Service);
+    }
 
     void SetUp()
     {
         InitializeTestEngine();
-        EngineServiceOpenAPITest::SetUp();
-        m_Engine = dmEngine::New(m_Service);
+        SetUpServer();
+        CreateEngineWithService();
+        m_PollEngine = 0;
+        m_PollStepCount = UINT32_MAX;
         m_SlowRequests = 0;
     }
 
@@ -725,9 +730,30 @@ class EngineServiceRuntimeTest : public EngineServiceOpenAPITest
         m_PollEngine = 0;
         dmEngine::SetRenderEnabled(true);
         dmEngine::SetUpdateEnabled(true);
-        dmEngine::Delete(m_Engine);
+        if (m_Engine)
+        {
+            dmEngine::Delete(m_Engine);
+        }
+
         EngineServiceOpenAPITest::TearDown();
         dmEngineFinalize();
+    }
+
+    void Poll()
+    {
+        if (!m_PollEngine)
+        {
+            // Observe the last engine poll without taking a new sample after frame completion.
+            dmWebServer::Update(dmEngineService::GetWebServer(m_Service));
+        }
+        else if (m_PollStepCount == UINT32_MAX)
+        {
+            dmEngine::Step(m_PollEngine);
+        }
+        else
+        {
+            dmEngine::StepFrames(m_PollEngine, 1.0f / 60.0f, m_PollStepCount);
+        }
     }
 
     bool InitProject(bool fail_bootstrap = false)
@@ -775,9 +801,241 @@ class EngineServiceRuntimeTest : public EngineServiceOpenAPITest
     }
 };
 
+// Probe with a fresh socket so the check is independent of the HTTP server's reuse settings.
+static dmSocket::Result TryBindServicePort(uint16_t port)
+{
+    dmSocket::Socket socket;
+    dmSocket::Result result = dmSocket::New(dmSocket::DOMAIN_IPV4, dmSocket::TYPE_STREAM, dmSocket::PROTOCOL_TCP, &socket);
+    if (result == dmSocket::RESULT_OK)
+    {
+        dmSocket::Address address;
+        address.m_family = dmSocket::DOMAIN_IPV4;
+        result = dmSocket::Bind(socket, address, port);
+        dmSocket::Delete(socket);
+    }
+
+    return result;
+}
+
+struct ListenerProbe
+{
+    uint16_t         m_Port;
+    dmSocket::Result m_BindResult;
+};
+
+// This observer runs after EngineStateService, while extensions can still remove HTTP handlers.
+static dmExtension::Result ProbeListenerOnAppFinalize(dmExtension::AppParams* params)
+{
+    HContextRegistry registry = dmExtension::AppParamsGetContextRegistry(params);
+    ListenerProbe* probe = (ListenerProbe*)ContextRegistryGet(registry, "test_listener_probe");
+    if (probe)
+    {
+        probe->m_BindResult = TryBindServicePort(probe->m_Port);
+    }
+
+    return dmExtension::RESULT_OK;
+}
+
+// Each listener must outlive all AppFinalize callbacks, then release its port for the next engine.
+TEST_F(EngineTest, EngineServiceListenerAcrossReboot)
+{
+    char project[512];
+    dmTestUtil::MakeHostPathf(project, sizeof(project), "%s/game.projectc", CONTENT_ROOT);
+    const char* argv[] = { "test_engine", "--config=dmengine.unload_builtins=0", "--config=bootstrap.main_collection=/service/runtime.collectionc", project };
+    uint16_t port = 0;
+
+    InitializeTestEngine();
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        dmEngine::HEngine engine = dmEngineCreate(DM_ARRAY_SIZE(argv), (char**)argv);
+        EXPECT_NE((dmEngine::HEngine)0, engine);
+        if (!engine)
+        {
+            break;
+        }
+
+        ListenerProbe listener = { GetTestHttpPort(engine), dmSocket::RESULT_OK };
+        ContextRegistrySet(engine->m_ContextRegistry, "test_listener_probe", &listener);
+        if (i == 0)
+        {
+            port = listener.m_Port;
+            EXPECT_NE(0, port);
+        }
+
+        EXPECT_EQ(port, listener.m_Port);
+        EXPECT_NE((void*)0, ContextRegistryGet(engine->m_ContextRegistry, dmPlatformService::CONTEXT_NAME));
+        engine->m_RunResult.m_Action = i < 2 ? dmEngine::RunResult::REBOOT : dmEngine::RunResult::EXIT;
+        dmEngineDestroy(engine);
+        EXPECT_EQ(dmSocket::RESULT_ADDRINUSE, listener.m_BindResult);
+        EXPECT_EQ(dmSocket::RESULT_OK, TryBindServicePort(port));
+    }
+
+    dmEngineFinalize();
+}
+
+// Closing the window ends the run loop without an explicit exit action. The listener must still close.
+TEST_F(EngineTest, EngineServiceListenerAfterWindowClose)
+{
+    InitializeTestEngine();
+    const char* argv[] = { "test_engine", "--config=dmengine.unload_builtins=0" };
+    dmEngine::HEngine engine = dmEngineCreate(DM_ARRAY_SIZE(argv), (char**)argv);
+    ASSERT_NE((dmEngine::HEngine)0, engine);
+    uint16_t port = GetTestHttpPort(engine);
+    ASSERT_NE(0, port);
+
+    dmPlatform::TriggerCloseCallback(engine->m_Window);
+    EXPECT_EQ(dmEngine::RESULT_EXIT, dmEngineUpdate(engine));
+    dmEngineDestroy(engine);
+    EXPECT_EQ(dmSocket::RESULT_OK, TryBindServicePort(port));
+    dmEngineFinalize();
+}
+
+class FailedRebootTest : public EngineServiceHttpTest
+{
+    public:
+    dmEngine::HEngine m_Engine;
+    uint16_t          m_Port;
+
+    dmEngine::HEngine CreateConnectionApp()
+    {
+        const char* connect[] = { "test_engine", "--config=dmengine.unload_builtins=0" };
+        return dmEngineCreate(DM_ARRAY_SIZE(connect), (char**)connect);
+    }
+
+    void SetUp()
+    {
+        HttpServiceTest::SetUp();
+        InitializeTestEngine();
+        m_Engine = CreateConnectionApp();
+        ASSERT_NE((dmEngine::HEngine)0, m_Engine);
+        m_Port = GetTestHttpPort(m_Engine);
+        ASSERT_NE(0, m_Port);
+        m_Engine->m_RunResult.m_Action = dmEngine::RunResult::REBOOT;
+        dmEngineDestroy(m_Engine);
+        const char* invalid[] = { "test_engine", "missing-m0-project.projectc" };
+        m_Engine = dmEngineCreate(DM_ARRAY_SIZE(invalid), (char**)invalid);
+        ASSERT_EQ((dmEngine::HEngine)0, m_Engine);
+        EXPECT_EQ(dmSocket::RESULT_OK, TryBindServicePort(m_Port));
+    }
+
+    void TearDown()
+    {
+        if (m_Engine)
+        {
+            dmEngineDestroy(m_Engine);
+        }
+
+        dmEngineFinalize();
+        HttpServiceTest::TearDown();
+    }
+
+    uint16_t GetPort()
+    {
+        return m_Port;
+    }
+
+    void Poll()
+    {
+        dmEngine::StepFrames(m_Engine, 0.0f, 0);
+    }
+
+};
+
+// A retry after a load failure before AppInitialize can recreate the service on the saved port.
+TEST_F(FailedRebootTest, EngineServiceListenerAfterFailedReboot)
+{
+    m_Engine = CreateConnectionApp();
+    ASSERT_NE((dmEngine::HEngine)0, m_Engine);
+    ASSERT_EQ(m_Port, GetTestHttpPort(m_Engine));
+    char previous[96];
+    ReadInstance(previous, sizeof(previous));
+
+    m_Engine->m_RunResult.m_Action = dmEngine::RunResult::REBOOT;
+    dmEngineDestroy(m_Engine);
+    m_Engine = CreateConnectionApp();
+    ASSERT_NE((dmEngine::HEngine)0, m_Engine);
+    ASSERT_EQ(m_Port, GetTestHttpPort(m_Engine));
+    char current[96];
+    ReadInstance(current, sizeof(current));
+    EXPECT_NE(0, strcmp(previous, current));
+    m_RequestInstance = previous;
+    Fetch("GET", "/state");
+    ASSERT_EQ(410, m_Status);
+}
+
+// A second HTTP server can take the port during reboot. Only dynamic ports may fall back.
+TEST_F(FailedRebootTest, RebootPortTaken)
+{
+    dmWebServer::NewParams params;
+    params.m_Port = m_Port;
+    dmWebServer::HServer other_server;
+    ASSERT_EQ(dmWebServer::RESULT_OK, dmWebServer::New(&params, &other_server));
+
+    m_Engine = CreateConnectionApp();
+    dmWebServer::Delete(other_server);
+    ASSERT_NE((dmEngine::HEngine)0, m_Engine);
+    if (dmEngineService::GetServicePort(8001))
+    {
+        ASSERT_EQ(0, GetTestHttpPort(m_Engine));
+        return;
+    }
+
+    ASSERT_NE(m_Port, GetTestHttpPort(m_Engine));
+    m_Port = GetTestHttpPort(m_Engine);
+    ASSERT_NE(0, m_Port);
+    Fetch("GET", "/ping");
+    ASSERT_EQ(200, m_Status);
+    ASSERT_STREQ("PONG\n", m_Body.Begin());
+}
+
+// An abandoned reboot must release the listener. The next service must advertise the current log port.
+TEST_F(FailedRebootTest, FinalizeWithoutRetry)
+{
+    dmEngineFinalize();
+    EXPECT_EQ(dmSocket::RESULT_OK, TryBindServicePort(m_Port));
+
+    InitializeTestEngine();
+    m_Engine = CreateConnectionApp();
+    ASSERT_NE((dmEngine::HEngine)0, m_Engine);
+    m_Port = GetTestHttpPort(m_Engine);
+    ASSERT_NE(0, m_Port);
+    Fetch("GET", "/info");
+    ASSERT_EQ(200, m_Status);
+    char log_port[32];
+    dmSnPrintf(log_port, sizeof(log_port), "\"log_port\": \"%u\"", (unsigned int)dmLog::GetPort());
+    EXPECT_NE((const char*)0, strstr(m_Body.Begin(), log_port));
+}
+
+// A bootstrap failure after AppInitialize must release the listener without a STATE_INITIALIZED event.
+TEST_F(EngineTest, EngineServiceListenerAfterFailedStartup)
+{
+    InitializeTestEngine();
+    dmEngine::HEngine engine = dmEngine::New();
+    const char* broken[] = { "test_engine", "--config=bootstrap.render=/missing-render.renderc" };
+    ASSERT_FALSE(dmEngine::Init(engine, DM_ARRAY_SIZE(broken), (char**)broken, true));
+    uint16_t port = GetTestHttpPort(engine);
+    ASSERT_NE(0, port);
+    dmEngine::Delete(engine);
+    EXPECT_EQ(dmSocket::RESULT_OK, TryBindServicePort(port));
+    dmEngineFinalize();
+}
+
+// The extension publishes a borrowed server during initialization and leaves it with its owner on exit.
+TEST_F(EngineServiceRuntimeTest, BorrowedListenerSurvivesExit)
+{
+    ASSERT_EQ(0, GetTestHttpPort(m_Engine));
+    ASSERT_TRUE(InitProject());
+    ASSERT_EQ(GetPort(), GetTestHttpPort(m_Engine));
+    m_Engine->m_RunResult.m_Action = dmEngine::RunResult::EXIT;
+    dmEngine::Delete(m_Engine);
+    m_Engine = 0;
+    ExpectDetachedState();
+}
+
 // Headless observations report unavailable native metrics and resizing without advancing a frame.
 TEST_F(EngineServiceRuntimeTest, HeadlessWindow)
 {
+    ExpectDetachedState();
     Fetch("GET", "/openapi.json");
     ASSERT_EQ((const char*)0, strstr(m_Body.Begin(), "\"/window\""));
     ASSERT_TRUE(InitProject());
@@ -791,6 +1049,36 @@ TEST_F(EngineServiceRuntimeTest, HeadlessWindow)
     ASSERT_EQ(0U, m_Engine->m_Stats.m_FrameCount);
 }
 
+// A /window conflict must leave the engine ready and the original handler intact through teardown.
+TEST_F(EngineServiceRuntimeTest, WindowRouteConflict)
+{
+    dmWebServer::HServer server = dmEngineService::GetWebServer(m_Service);
+    dmWebServer::HandlerParams params;
+    params.m_Handler = ExtensionHandler;
+    params.m_Userdata = (void*)"original";
+    ASSERT_EQ(dmWebServer::RESULT_OK, dmWebServer::AddHandler(server, "/window", &params));
+
+    ASSERT_TRUE(InitProject());
+    ASSERT_EQ((dmPlatformService::HService)0, PlatformService());
+    ExpectState(true, 0);
+    Fetch("GET", "/window");
+    ASSERT_EQ(200, m_Status);
+    ASSERT_STREQ("original", m_Body.Begin());
+
+    dmEngine::Delete(m_Engine);
+    m_Engine = 0;
+    ExpectDetachedState();
+    Fetch("GET", "/window");
+    ASSERT_EQ(200, m_Status);
+    ASSERT_STREQ("original", m_Body.Begin());
+
+    ASSERT_EQ(dmWebServer::RESULT_OK, dmWebServer::RemoveHandler(server, "/window"));
+    CreateEngineWithService();
+    ASSERT_TRUE(InitProject());
+    ASSERT_NE((dmPlatformService::HService)0, PlatformService());
+    ExpectState(true, 0);
+}
+
 // Failed initialization still runs extension cleanup, unregistering routes from the borrowed server.
 TEST_F(EngineServiceRuntimeTest, WindowExtensionInitializationFailure)
 {
@@ -802,7 +1090,7 @@ TEST_F(EngineServiceRuntimeTest, WindowExtensionInitializationFailure)
     Fetch("GET", "/window");
     ASSERT_EQ(200, m_Status);
     dmEngine::Delete(m_Engine);
-    m_Engine = dmEngine::New(m_Service);
+    CreateEngineWithService();
     Fetch("GET", "/openapi.json");
     ASSERT_EQ((const char*)0, strstr(m_Body.Begin(), "\"/window\""));
 }
@@ -863,7 +1151,7 @@ TEST_F(EngineServiceRuntimeTest, WindowServiceAcrossReboot)
     ASSERT_STREQ("text/html", m_ContentType);
     Fetch("GET", "/openapi.json");
     ASSERT_EQ((const char*)0, strstr(m_Body.Begin(), "\"/window\""));
-    m_Engine = dmEngine::New(m_Service);
+    CreateEngineWithService();
     ASSERT_TRUE(InitProject());
     AttachTestWindow();
     char current[96];
@@ -931,19 +1219,21 @@ TEST_F(EngineServiceRuntimeTest, WindowResizeWaitsForSimulation)
         ASSERT_EQ(height, WindowGetHeight(m_Engine->m_Window));
         ASSERT_EQ(frame, m_Engine->m_Stats.m_FrameCount);
 
-        m_PollStepCount = 1;
         dmEngine::SetEngineThrottle(m_Engine, false, 0);
         dmEngine::SetUpdateEnabled(true);
+        // Let Platform apply the resize before checking the receipt, regardless of extension order.
+        dmEngine::StepFrames(m_Engine, 1.0f / 60.0f, 1);
+        m_PollStepCount = 0;
         Fetch("GET", receipt);
         ASSERT_EQ(200, m_Status);
         ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"state\":\"complete\""));
         ASSERT_EQ(sizes[i][0], WindowGetWidth(m_Engine->m_Window));
         ASSERT_EQ(sizes[i][1], WindowGetHeight(m_Engine->m_Window));
-        ASSERT_GT(m_Engine->m_Stats.m_FrameCount, frame);
+        ASSERT_EQ(frame + 1, m_Engine->m_Stats.m_FrameCount);
     }
 }
 
-// An unread large response must allow engine frames, observations and reboot to complete.
+// A borrowed server can finish an unread response while the host replaces the engine.
 TEST_F(EngineServiceRuntimeTest, SlowReaderAcrossReboot)
 {
     ASSERT_TRUE(InitProject());
@@ -968,7 +1258,7 @@ TEST_F(EngineServiceRuntimeTest, SlowReaderAcrossReboot)
     ASSERT_GT(m_Engine->m_Stats.m_FrameCount, frame);
     m_PollEngine = 0;
     dmEngine::Delete(m_Engine);
-    m_Engine = dmEngine::New(m_Service);
+    CreateEngineWithService();
     ASSERT_TRUE(InitProject());
     ReadResponse(slow);
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), m_Snapshot));
@@ -992,7 +1282,7 @@ TEST_F(EngineServiceRuntimeTest, ProjectLifecycle)
     ASSERT_NE(dmSocket::INVALID_SOCKET_HANDLE, pending);
     WaitForResponse(pending); // Serialization completed before replacement; the response remains unread.
     dmEngine::Delete(m_Engine);
-    m_Engine = dmEngine::New(m_Service);
+    CreateEngineWithService();
     ASSERT_TRUE(InitProject());
     ReadResponse(pending);
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), previous));
@@ -1000,17 +1290,104 @@ TEST_F(EngineServiceRuntimeTest, ProjectLifecycle)
     ASSERT_NE(0, strcmp(previous, m_Body.Begin()));
 }
 
-// A bootstrap script error keeps readiness false without changing the engine's existing startup policy.
+// The service must use the initialization payload, accepting appended fields but ignoring a short event.
+TEST_F(EngineServiceRuntimeTest, InitializationPayload)
+{
+    ASSERT_TRUE(InitProject());
+    struct
+    {
+        dmEngine::StateEvent m_Event;
+        uint32_t             m_Extra;
+    } extended = {};
+    extended.m_Event.m_State = dmEngine::STATE_INITIALIZED;
+    extended.m_Event.m_Data.m_Initialized.m_ConnectionAppMode = true;
+    dmExtension::BroadcastEvent(m_Engine->m_ContextRegistry, dmEngine::EVENT_STATE, &extended, sizeof(extended.m_Event) - 1);
+    ExpectState(true, 0);
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": false"));
+
+    dmExtension::BroadcastEvent(m_Engine->m_ContextRegistry, dmEngine::EVENT_STATE, &extended, sizeof(extended));
+    ExpectState(false, 0);
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": true"));
+}
+
+static void FetchStateOnEvent(dmExtension::Params* params, dmhash_t id, const void* data, uint32_t size)
+{
+    if (id == dmEngine::EVENT_INPUT_ACTIONS ||
+        (id == dmEngine::EVENT_STATE && data && size >= sizeof(dmEngine::StateEvent) &&
+         ((const dmEngine::StateEvent*)data)->m_State == dmEngine::STATE_DELETE_BEGIN))
+    {
+        HContextRegistry registry = dmExtension::ParamsGetContextRegistry(params);
+        EngineServiceRuntimeTest* test = (EngineServiceRuntimeTest*)ContextRegistryGet(registry, "test_engine_service_observer");
+        if (test)
+        {
+            test->Fetch("GET", "/state");
+        }
+    }
+}
+
+static dmExtension::Result RegisterEngineServiceObserver(dmExtension::HExtension extension)
+{
+    dmExtension::SetAppFinalizeFn(extension, ProbeListenerOnAppFinalize);
+    dmExtension::SetEventFn(extension, FetchStateOnEvent);
+    return dmExtension::RESULT_OK;
+}
+
+DM_DECLARE_EXTENSION(TestEngineServiceObserver, RegisterEngineServiceObserver, 0)
+
+// Extension Update must sample the completed frame count before input dispatch, even without rendering.
+TEST_F(EngineServiceRuntimeTest, StateAtInputDispatch)
+{
+    ASSERT_TRUE(InitProject());
+    dmEngine::SetRenderEnabled(false);
+    dmEngine::StepFrames(m_Engine, 1.0f / 60.0f, 1);
+    ExpectState(true, 0);
+    ContextRegistrySet(m_Engine->m_ContextRegistry, "test_engine_service_observer", this);
+    dmEngine::StepFrames(m_Engine, 1.0f / 60.0f, 1);
+    ContextRegistrySet(m_Engine->m_ContextRegistry, "test_engine_service_observer", 0);
+    ASSERT_EQ(200, m_Status);
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"frame\": 1}"));
+}
+
+// A later STATE_DELETE_BEGIN listener must see a detached engine before finalization.
+TEST_F(EngineServiceRuntimeTest, DetachedDuringDeleteEvent)
+{
+    ASSERT_TRUE(InitProject());
+    ExpectState(true, 0); // The callback must replace this attached response.
+    ContextRegistrySet(m_Engine->m_ContextRegistry, "test_engine_service_observer", this);
+    dmEngine::Delete(m_Engine);
+    m_Engine = 0;
+    CheckDetachedResponse();
+}
+
+// A server that outlives a ready engine must detach before a failed reboot can reuse its state.
+TEST_F(EngineServiceRuntimeTest, StateAfterFailedReboot)
+{
+    ASSERT_TRUE(InitProject());
+    dmEngine::StepFrames(m_Engine, 1.0f / 60.0f, 2);
+    ExpectState(true, 1);
+    dmEngine::Delete(m_Engine);
+    CreateEngineWithService();
+    dmEngineService::Update(m_Service);
+    ExpectDetachedState();
+
+    const char* invalid[] = { "test_engine", "missing-m0-project.projectc" };
+    ASSERT_FALSE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(invalid), (char**)invalid, true));
+    dmEngineService::Update(m_Service);
+    ExpectDetachedState();
+}
+
+// A bootstrap script error leaves both flags false even though the engine continues running.
 TEST_F(EngineServiceRuntimeTest, BootstrapFailure)
 {
     ASSERT_TRUE(InitProject(true));
     ExpectState(false, 0);
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": false"));
     dmEngine::Step(m_Engine);
     ExpectState(false, 0);
     ASSERT_EQ(1U, m_Engine->m_Stats.m_FrameCount);
 }
 
-// Connection mode and failed initialization attempts never claim project readiness.
+// Only an initialized connection app reports its mode. A failed reboot must not inherit it.
 TEST_F(EngineServiceRuntimeTest, ConnectionAndInitializationFailure)
 {
     const char* connect[] = { "test_engine", "--config=dmengine.unload_builtins=0" };
@@ -1018,11 +1395,21 @@ TEST_F(EngineServiceRuntimeTest, ConnectionAndInitializationFailure)
     ExpectState(false, 0);
     ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": true"));
     dmEngine::Delete(m_Engine);
-    m_Engine = dmEngine::New(m_Service);
+    CreateEngineWithService();
+    ExpectDetachedState();
+
+    const char* broken_connect[] = { "test_engine", "--config=bootstrap.render=/missing-render.renderc" };
+    ASSERT_FALSE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(broken_connect), (char**)broken_connect, true));
+    ExpectState(false, 0);
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"connection_mode\": false"));
+    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"engine_instance_id\": \""));
+    dmEngine::Delete(m_Engine);
+    CreateEngineWithService();
+    ExpectDetachedState();
+
     const char* invalid[] = { "test_engine", "missing-m0-project.projectc" };
     ASSERT_FALSE(dmEngine::Init(m_Engine, DM_ARRAY_SIZE(invalid), (char**)invalid, true));
-    ExpectState(false, 0);
-    ASSERT_NE((const char*)0, strstr(m_Body.Begin(), "\"engine_instance_id\": \""));
+    ExpectDetachedState();
 }
 
 // Samples exclude the in-flight frame, retain 32-bit wrap, and advance for complete render-disabled updates.
@@ -1030,6 +1417,8 @@ TEST_F(EngineServiceRuntimeTest, AuthoritativeFrames)
 {
     ASSERT_TRUE(InitProject());
     dmEngine::SetRenderEnabled(false);
+    char before[128], after[128];
+    ReadInstance(before, sizeof(before));
     m_Engine->m_Stats.m_FrameCount = UINT32_MAX;
     dmEngine::Step(m_Engine);
     ASSERT_EQ(0U, m_Engine->m_Stats.m_FrameCount);
@@ -1038,6 +1427,8 @@ TEST_F(EngineServiceRuntimeTest, AuthoritativeFrames)
     ASSERT_EQ(1U, m_Engine->m_Stats.m_FrameCount);
     ExpectState(true, 0);
     ExpectState(true, 0); // Observation alone does not advance the counter.
+    ReadInstance(after, sizeof(after));
+    ASSERT_STREQ(before, after);
     ASSERT_EQ(1U, m_Engine->m_Stats.m_FrameCount);
 }
 
@@ -1085,6 +1476,9 @@ TEST_F(EngineServiceRuntimeTest, ScheduledStepsPolling)
     dmEngine::StepFrames(m_Engine, 1.0f / 60.0f, 2);
     ASSERT_EQ(2U, m_Engine->m_Stats.m_FrameCount);
     ExpectState(true, 1);
+    m_PollEngine = m_Engine;
+    ExpectState(true, 2);
+    ASSERT_EQ(2U, m_Engine->m_Stats.m_FrameCount);
 }
 
 class EngineServiceReloadTest : public EngineServiceOpenAPITest
@@ -1184,7 +1578,7 @@ TEST_F(EngineServiceReloadTest, ReloadBodyLimit)
 TEST_F(EngineServiceOpenAPITest, BuiltinDocument)
 {
     dmEngineService::InitProfiler(m_Service, 0, 0);
-    dmEngineService::InitProfiler(m_Service, 0, 0); // Reboot reuses the service.
+    dmEngineService::InitProfiler(m_Service, 0, 0); // A host can reuse a borrowed server.
     Fetch("GET", "/openapi.json");
     ASSERT_EQ(dmHttpClient::RESULT_OK, m_Result);
     ASSERT_EQ(200, m_Status);
@@ -1211,7 +1605,7 @@ TEST_F(EngineServiceOpenAPITest, BuiltinDocument)
 TEST_F(EngineServiceOpenAPITest, GPUTraceRegistration)
 {
     dmEngineService::InitProfiler(m_Service, 0, 0);
-    dmEngineService::InitProfiler(m_Service, 0, 0); // Reboot reuses the service.
+    dmEngineService::InitProfiler(m_Service, 0, 0); // A host can reuse a borrowed server.
     Fetch("GET", "/openapi.json");
     ASSERT_EQ(200, m_Status);
     const char* key = "\"/profiler/gputrace\":";
@@ -1383,7 +1777,7 @@ TEST_P(EngineServiceOpenAPITest, ExtensionLifecycle)
         ASSERT_STREQ("text/plain", m_ContentType);
         ASSERT_STREQ("Profiler state is not initialized", m_Body.Begin());
 
-        dmEngineService::InitProfiler(m_Service, 0, 0); // Reboot reuses the service.
+        dmEngineService::InitProfiler(m_Service, 0, 0); // A host can reuse a borrowed server.
     }
 
     Fetch("GET", "/");

@@ -12,56 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-#include "engine_service.h"
-
-dmEngineService::HEngineService dmEngineService::New(uint16_t)
-{
-	return 0;
-}
-
-void dmEngineService::Delete(dmEngineService::HEngineService)
-{
-}
-
-void dmEngineService::Update(dmEngineService::HEngineService, HProfile)
-{
-}
-
-void dmEngineService::BeginFrame(HEngineService)
-{
-}
-
-void dmEngineService::EndFrame(HEngineService)
-{
-}
-
-void dmEngineService::OnEngineDelete(HEngineService)
-{
-}
-
-void dmEngineService::OnEngineInit(HEngineService)
-{
-}
-
-uint16_t dmEngineService::GetPort(dmEngineService::HEngineService)
-{
-	return 0;
-}
-
-uint16_t dmEngineService::GetServicePort(uint16_t default_port)
-{
-	return default_port;
-}
-
-dmWebServer::HServer dmEngineService::GetWebServer(dmEngineService::HEngineService)
-{
-    return 0;
-}
-
-void dmEngineService::InitProfiler(HEngineService engine_service, dmResource::HFactory factory, dmGameObject::HRegister regist)
-{
-}
-
-void dmEngineService::SetState(HEngineService engine_service, const EngineState* state)
+// Custom debug and headless manifests can keep the extension symbol when replacing the service.
+extern "C" void EngineStateService()
 {
 }

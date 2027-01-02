@@ -142,7 +142,7 @@ context:
                 "MoltenVK",
                 "opus", "libopus.lib",
                 "vpx", "vpx.lib"]
-    allowedSymbols: ["EnginePlatform", "LuaDebugger", "EngineRecord", "ScriptRecord", "Screenshot", "ScriptScreenshot", "ScreenshotService", "DefaultSoundDevice", "NullSoundDevice", "AudioDecoderWav", "CrashExt", "AudioDecoderVorbis", "AudioDecoderOpus", "GraphicsAdapterWebGPU",
+    allowedSymbols: ["EnginePlatform", "EngineStateService", "LuaDebugger", "EngineRecord", "ScriptRecord", "Screenshot", "ScriptScreenshot", "ScreenshotService", "DefaultSoundDevice", "NullSoundDevice", "AudioDecoderWav", "CrashExt", "AudioDecoderVorbis", "AudioDecoderOpus", "GraphicsAdapterWebGPU",
                     "ProfilerExt", "ProfilerBasic", "ProfilerJS", "ProfilerRemotery", "GraphicsAdapterOpenGL", "GraphicsAdapterOpenGLES", "GraphicsAdapterVulkan", "GraphicsAdapterMetal", "GraphicsAdapterNull",
                     "LiveUpdateExt", "ScriptBox2DExt", "ScriptBullet3DExt", "ScriptBox3DExt", "ScriptImageExt", "ScriptModelExt", "ScriptTypesExt",
                     "ScriptFont", "ResourceTypeFont", "ResourceTypeTTF",

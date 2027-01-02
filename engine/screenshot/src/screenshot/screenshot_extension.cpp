@@ -49,7 +49,7 @@ namespace dmScreenshot
 
     static void OnEvent(dmExtension::Params*, dmhash_t id, const void* data, uint32_t size)
     {
-        if (id == dmEngine::EVENT_STATE && data && size == sizeof(dmEngine::StateEvent) &&
+        if (id == dmEngine::EVENT_STATE && data && size >= sizeof(dmEngine::StateEvent) &&
             ((const dmEngine::StateEvent*)data)->m_State == dmEngine::STATE_DELETE_BEGIN)
         {
             Finalize();

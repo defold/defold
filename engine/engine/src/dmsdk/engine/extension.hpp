@@ -87,13 +87,13 @@ namespace dmEngine
     dmConfigFile::HConfig GetConfigFile(dmExtension::AppParams* app_params);
 
     /*# get the web server handle
-     * @note Only valid in debug builds
-     * @note Deprecated. Use dmExtension::AppParamsGetContextRegistry and ContextRegistryGet with WEBSERVER_CONTEXT_NAME.
+     * @note Only available in debug builds. The server may not yet exist during AppInitialize.
+     * @note Deprecated. In Initialize, use dmExtension::ParamsGetContextRegistry and ContextRegistryGet with WEBSERVER_CONTEXT_NAME.
      * @name GetWebServer
-     * @param app_params [type:dmExtension::AppParams*] The app params sent to the extension dmExtension::AppInitialize / dmExtension::AppInitialize
-     * @return server [type:dmWebServer::HServer] The web server handle
+     * @param app_params [type:dmExtension::AppParams*] Application extension parameters
+     * @return server [type:dmWebServer::HServer] The web server handle, or null if unavailable
      */
-    DM_DEPRECATED("Use dmExtension::AppParamsGetContextRegistry and ContextRegistryGet with WEBSERVER_CONTEXT_NAME instead")
+    DM_DEPRECATED("In Initialize, use dmExtension::ParamsGetContextRegistry and ContextRegistryGet with WEBSERVER_CONTEXT_NAME")
     dmWebServer::HServer GetWebServer(dmExtension::AppParams* app_params);
 
     /*# get the game object register

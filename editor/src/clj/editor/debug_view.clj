@@ -703,12 +703,15 @@
 
 (defn- change-resolution! [prefs width height]
   (let [target (targets/selected-target prefs)
-        simulate-rotated-device? (simulate-rotated-device? prefs)]
-    (when target
-      (if (targets/all-launched-targets? target)
-        (doseq [launched-target (targets/all-launched-targets)]
-          (engine/change-resolution! launched-target width height simulate-rotated-device?))
-        (engine/change-resolution! target width height simulate-rotated-device?)))))
+        rotate (simulate-rotated-device? prefs)
+
+        players
+        (if (targets/all-launched-targets? target)
+          (targets/all-launched-targets)
+          [target])]
+    (doseq [player players
+            :when (targets/controllable-target? player)]
+      (engine/change-resolution! player width height rotate))))
 
 (defn- project-settings-screen-data [project]
   (let [project-settings (project/settings project)

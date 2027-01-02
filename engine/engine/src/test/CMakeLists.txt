@@ -224,6 +224,17 @@ if(DEFOLD_WITH_BOX3D AND TARGET_PLATFORM STREQUAL HOST_PLATFORM)
 endif()
 
 if(TARGET_PLATFORM STREQUAL HOST_PLATFORM)
+  # Verify the editor can discover the service port after project logging takes effect.
+  set(_service_port_command "${CMAKE_COMMAND}"
+    "-DENGINE=$<TARGET_FILE:dmengine_headless>"
+    "-DCONTENT_ROOT=${ENGINE_TEST_RUNTIME_ROOT}/build/default"
+    -P "${ENGINE_TEST_ROOT}/test_service_port.cmake")
+  add_custom_target(run_test_service_port COMMAND ${_service_port_command}
+    DEPENDS dmengine_headless engine_test_content VERBATIM)
+  add_dependencies(build_tests dmengine_headless engine_test_content)
+  defold_add_to_run_tests(run_test_service_port SEQUENTIAL_NAME service_port
+    COMMAND ${_service_port_command} DEPENDS dmengine_headless engine_test_content)
+
   # Exercise the software mixer without registering a device. The regular headless
   # engine links sound_null, which always accepts new voices.
   block()
@@ -322,8 +333,9 @@ set(ENGINE_TEST_SYMBOLS
   ScriptLibTileMap
   ${ENGINE_RESOURCE_SYMBOLS}
   ${ENGINE_COMPONENT_SYMBOLS})
+# Extensions are prepended. Exercise a consumer registered to run before its HTTP provider.
 set(ENGINE_TEST_EXPORTS_CPP "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_test_engine.cpp")
-defold_create_exported_symbols_file("${ENGINE_TEST_EXPORTS_CPP}" "${ENGINE_TEST_SYMBOLS}")
+defold_create_exported_symbols_file("${ENGINE_TEST_EXPORTS_CPP}" "EngineStateService;${ENGINE_TEST_SYMBOLS}")
 
 defold_add_executable(test_engine
   "${ENGINE_TEST_ROOT}/test_engine.cpp"
@@ -351,6 +363,7 @@ defold_target_link_libraries(test_engine "${TARGET_PLATFORM}" testmain resource_
 engine_configure_executable(test_engine test engine engine_service null "profile_null;profilerext_null" "ProfilerExt")
 defold_test_run_on_pthread(test_engine)
 defold_register_test_target(test_engine ON "${ENGINE_TEST_ENGINE_ROOT}"
+  ENVIRONMENT "DM_SERVICE_PORT=dynamic"
   STAGE_FILES
     "build/src/test" "build/src/test")
 if(DEFOLD_MSVC_IDE_SOLUTION)
@@ -359,10 +372,13 @@ if(DEFOLD_MSVC_IDE_SOLUTION)
 endif()
 
 # Keep the C framework separate from the C++ jc_test runner.
+# Link and initialize the engine without either service library to catch new dependencies.
+set(ENGINE_API_TEST_EXPORTS_CPP "${CMAKE_CURRENT_BINARY_DIR}/__exported_symbols_test_engine_api.cpp")
+defold_create_exported_symbols_file("${ENGINE_API_TEST_EXPORTS_CPP}" "${ENGINE_TEST_SYMBOLS}")
 defold_add_executable(test_engine_api
   "${ENGINE_TEST_ROOT}/test_engine_api.c"
   "${ENGINE_TEST_ROOT}/test_engine_api.cpp"
-  "${ENGINE_TEST_EXPORTS_CPP}")
+  "${ENGINE_API_TEST_EXPORTS_CPP}")
 target_compile_features(test_engine_api PRIVATE c_std_11)
 target_compile_definitions(test_engine_api PRIVATE CONTENT_ROOT="${ENGINE_TEST_CONTENT_ROOT}")
 if(NOT DEFOLD_MSVC_IDE_SOLUTION)
@@ -374,7 +390,7 @@ add_dependencies(test_engine_api
   gameobject_proto_py
   script_proto_py)
 defold_target_link_libraries(test_engine_api "${TARGET_PLATFORM}" testmain)
-engine_configure_executable(test_engine_api test engine engine_service null "profile_null;profilerext_null" "ProfilerExt")
+engine_configure_executable(test_engine_api test engine "" null "profile_null;profilerext_null" "ProfilerExt")
 defold_register_test_target(test_engine_api ON "${ENGINE_TEST_ENGINE_ROOT}"
   STAGE_FILES
     "build/src/test" "build/src/test")

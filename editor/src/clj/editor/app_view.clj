@@ -917,43 +917,15 @@
       (report-build-launch-progress! (localization/message "progress.engine-launch-failed"))
       (throw e))))
 
-(defn- make-launched-log-sink [launched-target on-service-url-found]
-  (let [version-line (atom nil)
-        updated-target (atom nil)]
-    (fn [line]
-      ;; Metadata may arrive after startup, e.g. when attaching a debugger.
-      (when-let [target-info (engine/parse-launched-target-info line)]
-        (reset! updated-target (targets/update-launched-target! launched-target target-info)))
-      (when-not @version-line
-        (when-let [engine-version-line (engine/parse-engine-version-line line)]
-          (reset! version-line engine-version-line)))
-      ;; After the version line, wait briefly for stream readiness, then call the callback.
-      (when (and @updated-target (= @version-line line))
-        (future
-          (let [max-wait-ms 2000
-                step-ms 100
-                deadline (+ (System/currentTimeMillis) max-wait-ms)]
-            (loop []
-              (if (or (console/current-stream? (:log-stream @updated-target))
-                      (>= (System/currentTimeMillis) deadline))
-                (on-service-url-found @updated-target)
-                (do
-                  (Thread/sleep step-ms)
-                  (recur)))))))
-      (when (console/current-stream? (:log-stream launched-target))
-        (console/append-console-line! line)))))
-
 (defn- reboot-engine! [target web-server debug focus]
   (try
     (report-build-launch-progress!
       (localization/message "progress.rebooting-engine" {"engine" (targets/target-message target)}))
-    (let [target (assoc target :debugger-port nil)]
-      (when (targets/launched-target? target)
-        (targets/update-launched-target! target (select-keys target [:debugger-port])))
-      (engine/reboot! target (local-url target web-server) debug focus)
+    (let [url (local-url target web-server)
+          rebooted-target (targets/reboot! target url debug focus)]
       (report-build-launch-progress!
         (localization/message "progress.rebooted-engine" {"engine" (targets/target-message target)}))
-      target)
+      rebooted-target)
     (catch Exception e
       (report-build-launch-progress! (localization/message "progress.engine-reboot-failed"))
       (throw e))))
@@ -971,7 +943,18 @@
        (targets/remote-target? target)))
 
 (defn- on-service-url-found [prefs target]
-  (engine/apply-simulated-resolution! prefs target))
+  ;; Wait briefly for the console stream without blocking the log pump.
+  (future
+    (let [max-wait-ms 2000
+          step-ms 100
+          deadline (+ (System/currentTimeMillis) max-wait-ms)]
+      (loop []
+        (if (or (console/current-stream? (:log-stream target))
+                (>= (System/currentTimeMillis) deadline))
+          (targets/apply-launched-target-resolution! prefs target)
+          (do
+            (Thread/sleep step-ms)
+            (recur)))))))
 
 (defn- launch-built-project! [project engine-descriptor project-directory prefs web-server debug focus]
   (let [selected-target (targets/selected-target prefs)
@@ -985,7 +968,9 @@
                                                      (on-launched-hook! project (:process launched-target) url)))
                                  (console/start-log-pump!
                                    (:log-stream launched-target)
-                                   (make-launched-log-sink launched-target (partial on-service-url-found prefs))))
+                                   (targets/make-launched-log-sink
+                                     launched-target
+                                     (partial on-service-url-found prefs))))
                                last-launched-target))]
     (try
       {:target

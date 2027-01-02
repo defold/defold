@@ -26,7 +26,7 @@ namespace dmEngine
 
     dmWebServer::HServer GetWebServer(dmExtension::AppParams* app_params)
     {
-        dmLogOnceWarning("%s", "dmEngine::GetWebServer is deprecated. Use dmExtension::AppParamsGetContextRegistry and ContextRegistryGet with WEBSERVER_CONTEXT_NAME instead.");
+        dmLogOnceWarning("%s", "dmEngine::GetWebServer is deprecated. In Initialize, use dmExtension::ParamsGetContextRegistry and ContextRegistryGet with WEBSERVER_CONTEXT_NAME.");
         HContextRegistry context_registry = ExtensionAppParamsGetContextRegistry(app_params);
         return (dmWebServer::HServer)ContextRegistryGet(context_registry, WEBSERVER_CONTEXT_NAME);
     }
