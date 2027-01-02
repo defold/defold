@@ -1668,7 +1668,10 @@ var forwardEditorLogs = (function() {
     function enqueue(text) {
         if (!enabled || typeof text !== "string") return;
         const line = text.endsWith("\n") ? text : text + "\n";
-        // Bound the queue if the editor cannot keep up.
+        // Bound the queue if the editor cannot keep up. JavaScript measures
+        // string length in UTF-16 code units, each of which requires at most
+        // three bytes when encoded as UTF-8. This limits the queued messages
+        // to 192 KiB of UTF-8 data.
         if (pending.length + line.length > 64 * 1024) {
             ++dropped;
         } else {
