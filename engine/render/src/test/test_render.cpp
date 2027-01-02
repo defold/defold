@@ -1084,6 +1084,85 @@ TEST_F(dmRenderTest, TestRenderListDrawState)
     dmGraphics::DeleteVertexDeclaration(vx_decl);
 }
 
+static void AssertVertexInputDraws(dmRender::HRenderContext context, uint32_t expected_enables)
+{
+    dmGraphics::HContext graphics = dmRender::GetGraphicsContext(context);
+    uint32_t before = dmGraphics::TestGetVertexDeclarationEnableCount(graphics);
+    dmGraphics::ResetDrawCount();
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::Draw(context, 0, 0));
+    ASSERT_EQ(2U, dmGraphics::GetDrawCount());
+    ASSERT_EQ(expected_enables, dmGraphics::TestGetVertexDeclarationEnableCount(graphics) - before);
+}
+
+// Consecutive draws can share vertex inputs, but changes to any slot or the program must rebind them.
+TEST_F(dmRenderTest, ReuseVertexInputs)
+{
+    dmGraphics::ShaderDescBuilder shader;
+    shader.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_VERTEX, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+    shader.AddShader(dmGraphics::ShaderDesc::SHADER_TYPE_FRAGMENT, dmGraphics::ShaderDesc::LANGUAGE_GLSL_SM330, "foo", 3);
+    dmGraphics::HProgram programs[2];
+    dmRender::HMaterial materials[2];
+    dmGraphics::HVertexBuffer buffers[2];
+    dmGraphics::HVertexDeclaration declarations[2];
+    const float vertices[] = { 0.0f, 1.0f };
+    const dmhash_t tag = dmHashString64("vertex_inputs");
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        programs[i] = dmGraphics::NewProgram(m_GraphicsContext, shader.Get(), 0, 0);
+        materials[i] = dmRender::NewMaterial(m_Context, programs[i]);
+        dmRender::SetMaterialTags(materials[i], 1, &tag);
+        buffers[i] = dmGraphics::NewVertexBuffer(m_GraphicsContext, sizeof(vertices), vertices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+        dmGraphics::VertexStepFunction step = i == 0 ? dmGraphics::VERTEX_STEP_FUNCTION_VERTEX : dmGraphics::VERTEX_STEP_FUNCTION_INSTANCE;
+        dmGraphics::HVertexStreamDeclaration streams = dmGraphics::NewVertexStreamDeclaration(m_GraphicsContext, step);
+        dmGraphics::AddVertexStream(streams, "position", 1, dmGraphics::TYPE_FLOAT, false);
+        declarations[i] = dmGraphics::NewVertexDeclaration(m_GraphicsContext, streams);
+        dmGraphics::DeleteVertexStreamDeclaration(streams);
+    }
+
+    const uint16_t indices[] = { 0, 1 };
+    dmRender::RenderObject first;
+    first.m_Material = materials[0];
+    first.m_VertexBuffer = buffers[0];
+    first.m_VertexDeclaration = declarations[0];
+    first.m_IndexBuffer = dmGraphics::NewIndexBuffer(m_GraphicsContext, sizeof(indices), indices, dmGraphics::BUFFER_USAGE_STATIC_DRAW);
+    first.m_IndexType = dmGraphics::TYPE_UNSIGNED_SHORT;
+    first.m_VertexCount = 1;
+    dmRender::RenderObject second = first;
+    second.m_VertexStart = sizeof(indices[0]);
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &first));
+    ASSERT_EQ(dmRender::RESULT_OK, dmRender::AddToRender(m_Context, &second));
+
+    // Each Draw starts with clean state, even when the previous call ended with the same inputs.
+    AssertVertexInputDraws(m_Context, 1);
+    AssertVertexInputDraws(m_Context, 1);
+    second.m_Material = materials[1];
+    AssertVertexInputDraws(m_Context, 2);
+    second.m_Material = materials[0];
+    second.m_VertexBuffer = buffers[1];
+    AssertVertexInputDraws(m_Context, 2);
+    second.m_VertexBuffer = buffers[0];
+    second.m_VertexDeclaration = declarations[1];
+    AssertVertexInputDraws(m_Context, 2);
+    second.m_VertexDeclaration = declarations[0];
+
+    const uint32_t slot = dmRender::RenderObject::MAX_VERTEX_BUFFER_COUNT - 1;
+    first.m_VertexBuffers[slot] = second.m_VertexBuffers[slot] = buffers[1];
+    first.m_VertexDeclarations[slot] = second.m_VertexDeclarations[slot] = declarations[1];
+    AssertVertexInputDraws(m_Context, 2);
+    second.m_VertexBufferOffsets[slot] = sizeof(float);
+    AssertVertexInputDraws(m_Context, 4);
+
+    dmRender::ClearRenderObjects(m_Context);
+    dmGraphics::DeleteIndexBuffer(first.m_IndexBuffer);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmGraphics::DeleteVertexDeclaration(declarations[i]);
+        dmGraphics::DeleteVertexBuffer(buffers[i]);
+        dmRender::DeleteMaterial(m_Context, materials[i]);
+        dmGraphics::DeleteProgram(m_GraphicsContext, programs[i]);
+    }
+}
+
 struct TestEnableTextureByHashDispatchCtx
 {
     dmRender::HRenderContext        m_Context;

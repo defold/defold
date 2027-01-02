@@ -160,6 +160,7 @@ namespace dmGraphics
         // Only use for testing
         uint32_t                           m_BeginFrameCount;
         uint32_t                           m_FlipCount;
+        uint32_t                           m_VertexDeclarationEnableCount;
         uint32_t                           m_AsyncProcessingSupport : 1;
         uint32_t                           m_UseAsyncTextureLoad    : 1;
         uint32_t                           m_RequestWindowClose     : 1;
