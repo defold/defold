@@ -62,16 +62,19 @@
         rect-list-array (mapcat identity rect-list)]
     (mapv Rect->map rect-list-array)))
 
-(defn- TextureSetResult->result
-  [^TextureSetGenerator$TextureSetResult tex-set-result]
-  (let [layouts (.. tex-set-result layoutResult layouts)
-        ^TextureSetLayout$Layout layout-first (.get layouts 0)
-        all-rects (get-all-rects layouts)]
-    {:texture-set (protobuf/pb->map-with-defaults (.build (.builder tex-set-result)))
-     :uv-transforms (vec (.uvTransforms tex-set-result))
-     :layout (.layoutResult tex-set-result)
+(defn- LayoutResult->layout-data
+  [^TextureSetGenerator$LayoutResult layout-result]
+  (let [layouts (.-layouts layout-result)
+        ^TextureSetLayout$Layout layout-first (.get layouts 0)]
+    {:layout layout-result
      :size [(.getWidth layout-first) (.getHeight layout-first)]
-     :rects all-rects}))
+     :rects (get-all-rects layouts)}))
+
+(defn- TextureSetResult->result
+  [^TextureSetGenerator$TextureSetResult tex-set-result layout-data]
+  (assoc layout-data
+    :texture-set (protobuf/pb->map-with-defaults (.build (.builder tex-set-result)))
+    :uv-transforms (vec (.uvTransforms tex-set-result))))
 
 (defn layout-atlas-pages
   [^TextureSetGenerator$LayoutResult layout-result id->image]
@@ -151,16 +154,28 @@
         (g/precluding-errors buffered-image
           (TextureSetGenerator/buildConvexHull buffered-image pivot-x pivot-y (sprite-trim-mode->enum sprite-trim-mode)))))))
 
+(defn calculate-atlas-layout-data
+  [layout-images margin inner-padding extrude-borders max-page-size]
+  ;; NOTE: Images order matters when generating the layouts, especially if they
+  ;; are of the same size. Since the SHA1 for the packed-page-images-generator
+  ;; is insensitive to order, things could get out of sync
+  (let [sorted-layout-images
+        (coll/sort-by #(-> % :path resource/proj-path) layout-images)
+
+        layout-rects (mapv texture-set-layout-rect sorted-layout-images)
+        [max-page-width max-page-height] max-page-size]
+    (LayoutResult->layout-data
+      (TextureSetGenerator/calculateLayoutResult
+        layout-rects margin inner-padding extrude-borders
+        true false nil max-page-width max-page-height))))
+
 (defn atlas->texture-set-data
-  [animations geometry-images layout-images margin inner-padding extrude-borders max-page-size]
-  ;; NOTE: Images order matters when generating the layouts, especially if they are of the same size.
-  ;; Since the SHA1 for the packed-page-images-generator is insensitive to order, things could get out of sync
+  [animations geometry-images layout-data]
   (let [geometry-images (vec (sort-by (juxt #(-> % :path resource/proj-path)
                                             :pivot-x
                                             :pivot-y
                                             #(protobuf/pb-enum->int (sprite-trim-mode->enum (:sprite-trim-mode %))))
                                       geometry-images))
-        layout-images (vec (sort-by #(-> % :path resource/proj-path) layout-images))
         geometries (mapv make-image-sprite-geometry geometry-images)]
     (g/precluding-errors geometries
       (let [geometry-image->index (into {}
@@ -184,19 +199,25 @@
                             (rewind [_this]
                               (reset! anims-atom animations)
                               (reset! anim-imgs-atom [])))
-            layout-rects (mapv texture-set-layout-rect layout-images)
-            path->layout-rect-index (into {}
-                                          (map-indexed #(pair (-> %2 :path resource/proj-path) (Integer/valueOf ^int %1)))
-                                          layout-images)
+
+            path->layout-rect-index
+            (coll/into-> (:rects layout-data) {}
+              (map (juxt :path :index)))
+
             geometry->layout-rect-index (mapv #(path->layout-rect-index (-> % :path resource/proj-path))
                                               geometry-images)
             use-geometries (if (coll/every? #(= :sprite-trim-mode-off (:sprite-trim-mode %)) geometry-images) 0 1)
-            result (TextureSetGenerator/calculateLayout
-                     layout-rects geometries geometry->layout-rect-index use-geometries anim-iterator margin inner-padding extrude-borders
-                     true false nil (get max-page-size 0) (get max-page-size 1))]
+
+            result
+            (TextureSetGenerator/calculateTextureSetResult
+              (:layout layout-data)
+              geometries
+              geometry->layout-rect-index
+              use-geometries
+              anim-iterator)]
         (doto (.builder result)
           (.setTexture "unknown"))
-        (assoc (TextureSetResult->result result)
+        (assoc (TextureSetResult->result result layout-data)
           :geometry-images geometry-images
           :geometry->layout-rect-index geometry->layout-rect-index)))))
 
@@ -330,7 +351,7 @@
       ;; "This will be supplied later when producing the byte data for the pipeline"
       ;; TODO: check what that means and if it's true
       (.setTexture "unknown"))
-    (TextureSetResult->result result)))
+    (TextureSetResult->result result (LayoutResult->layout-data layout-result))))
 
 (defn layout-tile-source
   ^BufferedImage [^TextureSetGenerator$LayoutResult layout-result ^BufferedImage image tile-source-attributes]

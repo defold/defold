@@ -301,6 +301,11 @@
 
   (input scene-info g/Any)
 
+  (output layout-image g/Any (g/fnk [image-resource maybe-image-size]
+                               {:path image-resource
+                                :width (:width maybe-image-size)
+                                :height (:height maybe-image-size)}))
+
   (output atlas-image Image (g/fnk [_node-id image-resource maybe-image-size pivot-x pivot-y sprite-trim-mode]
                               (with-meta
                                 (Image. image-resource nil
@@ -356,6 +361,7 @@
     (g/connect image-node :ddf-message      atlas-node :img-ddf)
     (g/connect image-node :id               atlas-node :animation-ids)
     (g/connect image-node :image-resource   atlas-node :image-resources)
+    (g/connect image-node :layout-image     atlas-node :layout-images)
     (g/connect image-node :node-outline     atlas-node :child-outlines)
     (g/connect image-node :scene            atlas-node :child-scenes)
     (g/connect atlas-node :child->order     image-node :child->order)
@@ -370,6 +376,7 @@
     (g/connect image-node     :build-errors     animation-node :child-build-errors)
     (g/connect image-node     :ddf-message      animation-node :img-ddf)
     (g/connect image-node     :image-resource   animation-node :image-resources)
+    (g/connect image-node     :layout-image     animation-node :layout-images)
     (g/connect image-node     :node-outline     animation-node :child-outlines)
     (g/connect image-node     :scene            animation-node :child-scenes)
     (g/connect animation-node :child->order     image-node     :child->order)
@@ -385,6 +392,7 @@
     (g/connect animation-node :ddf-message      atlas-node     :anim-ddf)
     (g/connect animation-node :id               atlas-node     :animation-ids)
     (g/connect animation-node :image-resources  atlas-node     :image-resources)
+    (g/connect animation-node :layout-images    atlas-node     :layout-images)
     (g/connect animation-node :node-outline     atlas-node     :child-outlines)
     (g/connect animation-node :scene            atlas-node     :child-scenes)
     (g/connect atlas-node     :anim-data        animation-node :anim-data)
@@ -462,6 +470,9 @@
 
   (input image-resources g/Any :array)
   (output image-resources g/Any (gu/passthrough image-resources))
+
+  (input layout-images g/Any :array)
+  (output layout-images g/Any (gu/passthrough layout-images))
 
   (input gpu-texture g/Any)
 
@@ -580,9 +591,9 @@
     {:info-text (format "%d x %d (%s profile)" width height (:name texture-profile))
      :children (into page-scenes child-scenes)}))
 
-(defn- generate-texture-set-data [{:keys [digest-ignored/error-node-id animations atlas-images-variants unique-atlas-images margin inner-padding extrude-borders max-page-size]}]
+(defn- generate-layout-data [{:keys [digest-ignored/error-node-id unique-layout-images margin inner-padding extrude-borders max-page-size]}]
   (try
-    (texture-set-gen/atlas->texture-set-data animations atlas-images-variants unique-atlas-images margin inner-padding extrude-borders max-page-size)
+    (texture-set-gen/calculate-atlas-layout-data unique-layout-images margin inner-padding extrude-borders max-page-size)
     (catch Exception error
       (g/->error error-node-id :max-page-size :fatal nil (.getMessage error)))))
 
@@ -603,26 +614,24 @@
     texture/non-paged-page-count))
 
 (g/defnk produce-layout-data-generator
-  [_node-id animation-images atlas-images-variants unique-atlas-images extrude-borders inner-padding margin max-page-size :as args]
-  ;; The TextureSetGenerator.calculateLayout() method inherited from Bob also
-  ;; compiles a TextureSetProto$TextureSet including the animation data in
-  ;; addition to generating the layout. This means that modifying a property on
-  ;; an animation will unnecessarily invalidate the layout, which in turn
-  ;; invalidates the packed image texture. For the editor, we're only interested
-  ;; in the layout-related properties of the produced TextureSetResult. To break
-  ;; the dependency on animation properties, we supply a list of fake animations
-  ;; to the TextureSetGenerator.calculateLayout() method that only includes data
-  ;; that can affect the layout.
+  [_node-id unique-layout-images extrude-borders inner-padding margin max-page-size :as args]
   (or (validate-layout-properties _node-id margin inner-padding extrude-borders)
-      (let [fake-animations (mapv make-animation
-                                  (repeat "")
-                                  animation-images)
-            augmented-args (-> args
-                               (dissoc :_node-id :animation-images)
-                               (assoc :animations fake-animations
-                                      :digest-ignored/error-node-id _node-id))]
-        {:f generate-texture-set-data
-         :args augmented-args})))
+      {:f generate-layout-data
+       :args (-> args
+                 (dissoc :_node-id)
+                 (assoc :digest-ignored/error-node-id _node-id))}))
+
+(g/defnk produce-geometry-data
+  ;; The TextureSetGenerator.calculateTextureSetResult() method inherited from
+  ;; Bob compiles a TextureSetProto$TextureSet including both the geometries
+  ;; and the animation data. Generating the geometries can involve reading
+  ;; images and calculating convex hulls. To avoid doing that when modifying a
+  ;; property on an animation, we supply a list of fake animations that only
+  ;; includes the images. The animation properties are filled in by
+  ;; produce-texture-set-data.
+  [animation-images atlas-images-variants layout-data]
+  (let [fake-animations (mapv #(make-animation "" %) animation-images)]
+    (texture-set-gen/atlas->texture-set-data fake-animations atlas-images-variants layout-data)))
 
 (g/defnk produce-packed-page-images-generator
   [_node-id extrude-borders image-resources inner-padding margin layout-data-generator max-page-size texture-page-count]
@@ -664,12 +673,12 @@
     :playback playback))
 
 (g/defnk produce-texture-set-data
-  ;; The TextureSetResult we generated in produce-layout-data-generator does not
+  ;; The TextureSetResult we generated in produce-geometry-data does not
   ;; contain the animation metadata since it was produced from fake animations.
   ;; In order to produce a valid TextureSetResult, we complete the protobuf
   ;; animations inside the embedded TextureSet with our animation properties.
-  [animations layout-data rename-patterns]
-  (let [incomplete-ddf-texture-set (:texture-set layout-data)
+  [animations geometry-data rename-patterns]
+  (let [incomplete-ddf-texture-set (:texture-set geometry-data)
         incomplete-ddf-animations (:animations incomplete-ddf-texture-set)
         animation-present-in-ddf? (comp coll/not-empty :images)
         animations-in-ddf (filter animation-present-in-ddf?
@@ -690,7 +699,7 @@
         fixed-image-name-hashes (-> []
                                     (into
                                       (map #(-> % :path (texture-set-gen/resource-id rename-patterns) murmur/hash64))
-                                      (:geometry-images layout-data))
+                                      (:geometry-images geometry-data))
                                     (into
                                       (mapcat
                                         (fn [{:keys [id images]}]
@@ -700,7 +709,7 @@
         complete-ddf-texture-set (assoc incomplete-ddf-texture-set
                                    :animations complete-ddf-animations
                                    :image-name-hashes fixed-image-name-hashes)]
-    (assoc layout-data
+    (assoc geometry-data
       :texture-set complete-ddf-texture-set)))
 
 (g/defnk produce-anim-data
@@ -791,12 +800,15 @@
   (input child-scenes g/Any :array)
   (input child-build-errors g/Any :array)
   (input image-resources g/Any :array)
+  (input layout-images g/Any :array)
 
   (output texture-profile g/Any (g/fnk [texture-profiles resource]
                                   (tex-gen/match-texture-profile texture-profiles (resource/proj-path resource))))
 
-  (output unique-atlas-images [Image] :cached (g/fnk [animation-images]
-                                                (into [] (util/distinct-by (comp resource/proj-path :path)) (flatten animation-images))))
+  (output unique-layout-images g/Any :cached (g/fnk [layout-images]
+                                               (coll/into-> layout-images []
+                                                 coll/flatten-xf
+                                                 (util/distinct-by (comp resource/proj-path :path)))))
 
   (output atlas-images-variants [Image] :cached (g/fnk [animation-images]
                                                   (into [] (distinct) (flatten animation-images))))
@@ -804,12 +816,13 @@
   (output layout-data-generator g/Any          produce-layout-data-generator)
   (output texture-set-data g/Any               :cached produce-texture-set-data)
   (output layout-data      g/Any               :cached (g/fnk [layout-data-generator] (texture-util/call-generator layout-data-generator)))
+  (output geometry-data    g/Any               :cached produce-geometry-data)
   (output layout-size      g/Any               (g/fnk [layout-data] (:size layout-data)))
   (output texture-set      g/Any               (g/fnk [texture-set-data] (:texture-set texture-set-data)))
-  (output uv-transforms    g/Any               (g/fnk [layout-data] (:uv-transforms layout-data)))
+  (output uv-transforms    g/Any               (g/fnk [geometry-data] (:uv-transforms geometry-data)))
   (output layout-rects     g/Any               (g/fnk [layout-data] (:rects layout-data)))
-  (output geometry-images  g/Any               (g/fnk [layout-data] (:geometry-images layout-data)))
-  (output geometry->layout-rect-index g/Any    (g/fnk [layout-data] (:geometry->layout-rect-index layout-data)))
+  (output geometry-images  g/Any               (g/fnk [geometry-data] (:geometry-images geometry-data)))
+  (output geometry->layout-rect-index g/Any    (g/fnk [geometry-data] (:geometry->layout-rect-index geometry-data)))
 
   (output texture-page-count g/Int (g/fnk [_node-id layout-data max-page-size exclude-gles-sm100]
                                      (let [page-count (calculate-texture-page-count layout-data max-page-size)]

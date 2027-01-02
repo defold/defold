@@ -19,6 +19,7 @@
             [editor.atlas :as atlas]
             [editor.defold-project :as project]
             [editor.fs :as fs]
+            [editor.resource :as resource]
             [editor.texture-util :as texture-util]
             [editor.workspace :as workspace]
             [integration.test-util :as test-util]
@@ -135,6 +136,90 @@
           (is (= 2 (count image-nodes)))
           (is (= #{:sprite-trim-mode-off :sprite-trim-mode-6} scene-trim-modes)))))))
 
+;; Verifies which atlas outputs are invalidated by image, animation and atlas
+;; property edits. Guards against pivot and trim mode edits repacking the atlas,
+;; and against animation property edits regenerating the sprite geometry. Uses
+;; images of different sizes to guard against geometries being assigned the
+;; packed rectangle of another image.
+(deftest property-edits-only-invalidate-dependent-outputs
+  (test-support/with-clean-system
+    (let [workspace
+          (test-util/setup-scratch-workspace! "test/resources/image_project")
+
+          project (test-util/setup-project! workspace)
+          _ (test-util/make-png-resource! workspace "/images/large.png")
+
+          atlas-resource
+          (test-util/make-resource!
+            workspace "/main/invalidation.atlas"
+            {:images [{:image "/images/ball_anim.png"}
+                      {:image "/images/diamond.png"}
+                      {:image "/images/large.png"}]
+             :animations [{:id "variant"
+                           :images [{:image "/images/diamond.png"}]}]})
+
+          _ (workspace/resource-sync! workspace)
+          atlas (project/get-resource-node project atlas-resource)
+          animation-outline (test-util/outline atlas [0])
+          animation (:node-id animation-outline)
+          animation-frame (:node-id (first (:children animation-outline)))
+          standalone-image (:node-id (test-util/outline atlas [1]))
+
+          packing-outputs
+          #{:layout-data :packed-page-images-generator :gpu-texture}
+
+          set-property!
+          (fn set-property! [node-id property value]
+            (let [tx-result (g/transact (g/set-property node-id property value))]
+              (coll/into-> (:outputs-modified tx-result) #{}
+                (filter #(= atlas (g/endpoint-node-id %)))
+                (map g/endpoint-label))))]
+
+      (is (g/node-instance? atlas/AtlasAnimation animation))
+      (is (g/node-instance? atlas/AtlasImage animation-frame))
+      (is (g/node-instance? atlas/AtlasImage standalone-image))
+      (is (= 3 (count (g/node-value atlas :image->rect))))
+
+      (testing "Editing the pivot updates the geometry, but keeps the layout"
+        (let [layout-data (g/node-value atlas :layout-data)
+              modified-outputs (set-property! animation-frame :pivot [0.0 0.5])
+              image->rect (g/node-value atlas :image->rect)
+              geometries (:geometries (g/node-value atlas :texture-set))]
+          (is (coll/not-any? modified-outputs packing-outputs))
+          (is (contains? modified-outputs :geometry-data))
+          (is (identical? layout-data (g/node-value atlas :layout-data)))
+          (is (= 4 (count image->rect)))
+          (doseq [[image rect] image->rect]
+            (is (= (resource/proj-path (:path image)) (:path rect))))
+          (is (= #{-0.5 0.0} (coll/into-> (coll/vals image->rect) #{} (map (comp double :pivot-x :geometry)))))
+          (is (= #{-0.5 0.0} (coll/into-> geometries #{} (map (comp double :pivot-x)))))))
+
+      (testing "Editing the pivot of a standalone image keeps the layout"
+        (let [modified-outputs (set-property! standalone-image :pivot [1.0 0.5])
+              geometries (:geometries (g/node-value atlas :texture-set))]
+          (is (coll/not-any? modified-outputs packing-outputs))
+          (is (contains? modified-outputs :geometry-data))
+          (is (= #{-0.5 0.0 0.5} (coll/into-> geometries #{} (map (comp double :pivot-x)))))))
+
+      (testing "Editing the sprite trim mode updates the geometry, but keeps the layout"
+        (let [modified-outputs
+              (set-property! animation-frame :sprite-trim-mode :sprite-trim-mode-6)
+
+              geometries (:geometries (g/node-value atlas :texture-set))]
+          (is (coll/not-any? modified-outputs packing-outputs))
+          (is (contains? modified-outputs :geometry-data))
+          (is (= #{:sprite-trim-mode-off :sprite-trim-mode-6} (coll/into-> geometries #{} (map :trim-mode))))))
+
+      (testing "Editing an animation property keeps both the layout and the geometry"
+        (let [modified-outputs (set-property! animation :fps 12)]
+          (is (coll/not-any? modified-outputs packing-outputs))
+          (is (not (contains? modified-outputs :geometry-data)))
+          (is (contains? modified-outputs :texture-set))))
+
+      (testing "Editing the margin invalidates the layout"
+        (let [modified-outputs (set-property! atlas :margin 7)]
+          (is (coll/every? modified-outputs packing-outputs)))))))
+
 (deftest sprite-trim-mode-image-io-error
   (test-support/with-clean-system
     (let [workspace (test-util/setup-scratch-workspace! "test/resources/image_project")
@@ -143,15 +228,14 @@
           atlas-image (:node-id (test-util/outline atlas [0]))
           image-file (io/as-file (g/node-value atlas-image :image))
           image-bytes (fs/read-bytes image-file)
-          layout-data-generator (g/node-value atlas :layout-data-generator)
           packed-page-images-generator (g/node-value atlas :packed-page-images-generator)]
 
       (testing "Initial project state"
         (is (not= :sprite-trim-mode-off (g/node-value atlas-image :sprite-trim-mode)))
         (testing "Generators"
-          (is (not (g/error? (texture-util/call-generator layout-data-generator))))
           (is (not (g/error? (texture-util/call-generator packed-page-images-generator)))))
         (testing "Graph"
+          (is (not (g/error? (g/node-value atlas :geometry-data))))
           (is (not (g/error? (g/node-value atlas :scene))))
           (is (not (g/error? (g/node-value atlas :build-targets))))
           (is (not (g/error? (g/node-value atlas :save-data))))))
@@ -160,14 +244,15 @@
         (test-support/spit-until-new-mtime image-file "This is no longer an image file.")
         (g/clear-system-cache!)
         (testing "Stale generators"
-          (is (g/error? (texture-util/call-generator layout-data-generator)))
           (is (g/error? (texture-util/call-generator packed-page-images-generator))))
         (testing "Graph before resource-sync"
+          (is (g/error? (g/node-value atlas :geometry-data)))
           (is (g/error? (g/node-value atlas :scene)))
           (is (g/error? (g/node-value atlas :build-targets)))
           (is (not (g/error? (g/node-value atlas :save-data)))))
         (testing "Graph after resource-sync"
           (workspace/resource-sync! workspace)
+          (is (g/error? (g/node-value atlas :geometry-data)))
           (is (g/error? (g/node-value atlas :scene)))
           (is (g/error? (g/node-value atlas :build-targets)))
           (is (not (g/error? (g/node-value atlas :save-data))))))
@@ -176,14 +261,15 @@
         (test-support/write-until-new-mtime image-file image-bytes)
         (g/clear-system-cache!)
         (testing "Stale generators"
-          (is (not (g/error? (texture-util/call-generator layout-data-generator))))
           (is (not (g/error? (texture-util/call-generator packed-page-images-generator)))))
         (testing "Graph before resource-sync"
+          (is (not (g/error? (g/node-value atlas :geometry-data))))
           (is (not (g/error? (g/node-value atlas :scene))))
           (is (not (g/error? (g/node-value atlas :build-targets))))
           (is (not (g/error? (g/node-value atlas :save-data)))))
         (testing "Graph after resource-sync"
           (workspace/resource-sync! workspace)
+          (is (not (g/error? (g/node-value atlas :geometry-data))))
           (is (not (g/error? (g/node-value atlas :scene))))
           (is (not (g/error? (g/node-value atlas :build-targets))))
           (is (not (g/error? (g/node-value atlas :save-data))))))
@@ -192,14 +278,15 @@
         (fs/delete! image-file)
         (g/clear-system-cache!)
         (testing "Stale generators"
-          (is (g/error? (texture-util/call-generator layout-data-generator)))
           (is (g/error? (texture-util/call-generator packed-page-images-generator))))
         (testing "Graph before resource-sync"
+          (is (g/error? (g/node-value atlas :geometry-data)))
           (is (g/error? (g/node-value atlas :scene)))
           (is (g/error? (g/node-value atlas :build-targets)))
           (is (not (g/error? (g/node-value atlas :save-data)))))
         (testing "Graph after resource-sync"
           (workspace/resource-sync! workspace)
+          (is (g/error? (g/node-value atlas :geometry-data)))
           (is (g/error? (g/node-value atlas :scene)))
           (is (g/error? (g/node-value atlas :build-targets)))
           (is (not (g/error? (g/node-value atlas :save-data)))))))))
