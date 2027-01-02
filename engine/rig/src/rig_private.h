@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -138,6 +138,21 @@ namespace dmRig
         };
     };
 
+    enum RigState
+    {
+        RIG_MODEL,
+        RIG_POSE_SOURCE,
+        RIG_SOURCE_PENDING_DELETE, // A callback released the last follower during event dispatch.
+    };
+
+    // The last evaluated base pose. A callback can change m_PoseSource before the next update.
+    enum PoseState
+    {
+        POSE_LOCAL,  // Also used until a newly assigned source is evaluated.
+        POSE_SHARED, // Read the base from the current source.
+        POSE_FROZEN, // Keep a cancelled channel or a detached model at its last pose.
+    };
+
     /*
     * Runtime state for one rig, referencing its skeleton, meshes and animation data.
     * Owns base and layered playback, evaluated poses, IK and morph weights, and queued events.
@@ -152,6 +167,14 @@ namespace dmRig
         dmArray<PendingRigEvent>       m_PendingEvents;
         uint64_t                      m_PlayGeneration;
         uint32_t                      m_Index;
+
+        // A source owns playback. Followers keep their own mesh and optional overlays.
+        HRigInstance                     m_PoseSource;
+        uint32_t                         m_EnabledFollowers;
+        // Local transforms and mesh-specific weights retained for an outgoing channel crossfade.
+        dmArray<dmTransform::Transform>  m_BlendFromPose;
+        dmArray<float>                   m_BlendFromMorphWeights;
+
         /// Rig input data
         const dmArray<RigBone>*         m_BindPose;
         const dmHashTable64<uint32_t>*  m_BoneIndices;   // Map of bone name hash -> bone index
@@ -192,7 +215,8 @@ namespace dmRig
         uint8_t                       m_RequiresUpdate : 1;
         /// Recompose held poses after removing a layer, even when no animation is playing
         uint8_t                       m_LayerPoseDirty : 1;
-        uint8_t : 3;
+        uint8_t                       m_RigState : 2;  // RigState
+        uint8_t                       m_PoseState : 2; // PoseState
     };
 
     /*

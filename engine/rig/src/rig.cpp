@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -45,6 +45,8 @@ namespace dmRig
     struct RigContext
     {
         dmObjectPool<HRigInstance>      m_Instances;
+        dmArray<HRigInstance>           m_PoseSources;
+        bool                            m_DispatchingSources;
         PoseMatrixCache                 m_PoseMatrixCache;
         uint32_t                        m_NumUpdateInstances; // Instances with skeleton, animation or morph data.
         // Temporary scratch buffers used for store pose as transform and matrices
@@ -75,6 +77,7 @@ namespace dmRig
         }
 
         context->m_Instances.SetCapacity(params.m_MaxRigInstanceCount);
+        context->m_DispatchingSources = false;
         context->m_NumUpdateInstances = 0;
         context->m_ScratchPoseMatrixBuffer.SetCapacity(0);
 
@@ -264,17 +267,63 @@ namespace dmRig
         // Completion callbacks can start playback after the matrices have been published.
     }
 
+    static dmArray<BonePose>& GetLocalBasePose(HRigInstance instance)
+    {
+        return instance->m_BasePose.Empty() ? instance->m_Pose : instance->m_BasePose;
+    }
+
+    // Keep the published base when a follower stops reading the live source.
+    static void StoreSharedPose(HRigInstance instance)
+    {
+        if (instance->m_PoseState == POSE_SHARED)
+        {
+            dmArray<BonePose>& base = GetLocalBasePose(instance);
+            memcpy(base.Begin(), instance->m_PoseSource->m_Pose.Begin(), base.Size() * sizeof(BonePose));
+            instance->m_PoseState = POSE_LOCAL;
+        }
+    }
+
     Result PlayAnimation(HRigInstance instance, dmhash_t animation_id, RigPlayback playback, float blend_duration, float offset, float playback_rate)
     {
         const dmRigDDF::RigAnimation* animation = FindAnimation(instance->m_AnimationSet, animation_id);
         if (!animation)
         {
+            if (instance->m_RigState == RIG_POSE_SOURCE || instance->m_PoseSource)
+            {
+                return RESULT_ANIM_NOT_FOUND;
+            }
+
             GetPlayer(instance)->m_Playing = 0;
             instance->m_BasePlayback.m_Blending = 0;
             instance->m_BasePlayback.m_Generation = ++instance->m_PlayGeneration;
+            instance->m_BlendFromPose.SetSize(0);
+            instance->m_PoseState = POSE_LOCAL;
             instance->m_HasPoseMatrixCacheAnimatedPose = 0;
             return RESULT_ANIM_NOT_FOUND;
         }
+
+        // Detach only after validating the clip. This also stores the outgoing base locally.
+        SetPoseSource(instance, 0);
+
+        // Snapshot the shared base without baking private layers into the crossfade.
+        instance->m_BlendFromPose.SetSize(0);
+        if (blend_duration > 0.0f && instance->m_PoseState == POSE_FROZEN && instance->m_RigState == RIG_MODEL)
+        {
+            const dmArray<BonePose>& base = GetLocalBasePose(instance);
+            instance->m_BlendFromPose.EnsureSize(base.Size());
+            for (uint32_t i = 0; i < base.Size(); ++i)
+            {
+                instance->m_BlendFromPose[i] = base[i].m_Local;
+            }
+
+            if (!instance->m_MorphWeightsBuffer.Empty())
+            {
+                instance->m_BlendFromMorphWeights.EnsureSize(instance->m_MorphWeightsBuffer.Size());
+                memcpy(instance->m_BlendFromMorphWeights.Begin(), instance->m_MorphWeightsBuffer.Begin(), instance->m_MorphWeightsBuffer.Size() * sizeof(float));
+            }
+        }
+
+        instance->m_PoseState = POSE_LOCAL;
         PlayAnimation(instance, &instance->m_BasePlayback, animation, playback, blend_duration, offset, playback_rate);
         return RESULT_OK;
     }
@@ -395,6 +444,7 @@ namespace dmRig
             // Preserve the base pose separately before adding the first overlay.
             if (instance->m_BasePose.Empty())
             {
+                StoreSharedPose(instance);
                 instance->m_BasePose.SetCapacity(bone_count);
                 instance->m_BasePose.SetSize(bone_count);
                 memcpy(instance->m_BasePose.Begin(), instance->m_Pose.Begin(), bone_count * sizeof(BonePose));
@@ -407,7 +457,7 @@ namespace dmRig
         return RESULT_OK;
     }
 
-    static void ClearLayers(HRigInstance instance)
+    static void ReleaseLayers(HRigInstance instance)
     {
         for (uint32_t i = 0; i < instance->m_Layers.Size(); ++i)
         {
@@ -416,25 +466,51 @@ namespace dmRig
             delete layer;
         }
         instance->m_Layers.SetSize(0);
+    }
+
+    static void ClearLayers(HRigInstance instance)
+    {
+        ReleaseLayers(instance);
         instance->m_BasePose.SetSize(0);
         instance->m_LayerPoseDirty = 0;
     }
 
     Result CancelAnimation(HRigInstance instance)
     {
+        instance->m_BlendFromPose.SetSize(0);
+        if (instance->m_PoseSource)
+        {
+            // Keep the composite, including any private overrides, when freezing a follower.
+            SetPoseSource(instance, 0);
+            ClearLayers(instance);
+            return RESULT_OK;
+        }
+
         instance->m_BasePlayback.m_Players[0].m_Playing = 0;
         instance->m_BasePlayback.m_Players[1].m_Playing = 0;
-        instance->m_BasePlayback.m_Blending = 0;
         instance->m_BasePlayback.m_PoseDirty = 0;
         instance->m_BasePlayback.m_Generation = ++instance->m_PlayGeneration;
+        if (instance->m_RigState == RIG_POSE_SOURCE)
+        {
+            // Hold both players and the blend factor so followers can sample the frozen morph mix.
+            instance->m_PoseState = POSE_FROZEN;
+            ReleaseLayers(instance);
+            instance->m_LayerPoseDirty = !instance->m_BasePose.Empty();
+            return RESULT_OK;
+        }
+
         // Freeze the base pose and release overlays. The next update publishes it.
+        instance->m_BasePlayback.m_Blending = 0;
         if (!instance->m_BasePose.Empty())
         {
             memcpy(instance->m_Pose.Begin(), instance->m_BasePose.Begin(), instance->m_Pose.Size() * sizeof(BonePose));
             UpdatePoseTransforms(instance->m_Skeleton, instance->m_Pose);
         }
         ClearLayers(instance);
-        instance->m_HasPoseMatrixCacheAnimatedPose = 0;
+        if (instance->m_PoseState != POSE_FROZEN)
+        {
+            instance->m_HasPoseMatrixCacheAnimatedPose = 0;
+        }
         return RESULT_OK;
     }
 
@@ -968,6 +1044,15 @@ namespace dmRig
         cache_pose_matrices.SetCapacity(size);
         cache_pose_matrices.SetSize(size);
 
+        for (uint32_t i = 0; i < context->m_PoseSources.Size(); ++i)
+        {
+            HRigInstance source = context->m_PoseSources[i];
+            if (source->m_EnabledFollowers)
+            {
+                DoAnimate(context, source, dt);
+            }
+        }
+
         // animate each rig instance
         // the final step of DoAnimate will commit the bone poses to the pose
         // matrix cache which is resized above
@@ -1050,10 +1135,10 @@ namespace dmRig
         cache->m_MaxBoneCount = dmMath::Max(cache->m_MaxBoneCount, (uint32_t) instance->m_MaxBoneCount);
     }
 
-    static bool IsPlaying(RigPlaybackState* state, bool finish_blend)
+    static bool IsPlaying(RigPlaybackState* state)
     {
         RigPlayer* player = GetPlayer(state);
-        return (player->m_Playing || state->m_PoseDirty || (finish_blend && state->m_Blending)) && player->m_Animation;
+        return (player->m_Playing || state->m_PoseDirty || state->m_Blending) && player->m_Animation;
     }
 
     bool IsAnimating(HRigInstance instance)
@@ -1062,13 +1147,14 @@ namespace dmRig
         {
             return false;
         }
-        if (IsPlaying(&instance->m_BasePlayback, false))
+
+        if (instance->m_PoseState == POSE_LOCAL && IsPlaying(&instance->m_BasePlayback))
         {
             return true;
         }
         for (uint32_t i = 0; i < instance->m_Layers.Size(); ++i)
         {
-            if (IsPlaying(&instance->m_Layers[i]->m_Playback, true) || instance->m_Layers[i]->m_ActivationTimer < instance->m_Layers[i]->m_ActivationDuration)
+            if (IsPlaying(&instance->m_Layers[i]->m_Playback) || instance->m_Layers[i]->m_ActivationTimer < instance->m_Layers[i]->m_ActivationDuration)
             {
                 return true;
             }
@@ -1090,7 +1176,8 @@ namespace dmRig
 
     static void EvaluatePlayback(HRigContext context, RigInstance* instance, RigPlaybackState* state, HAnimationLayer layer, dmArray<BonePose>& pose, float dt)
     {
-        if (!IsPlaying(state, layer != 0))
+        bool from_pose = !layer && !instance->m_BlendFromPose.Empty();
+        if (!IsPlaying(state))
         {
             return;
         }
@@ -1100,7 +1187,32 @@ namespace dmRig
         RigPlayer* player = GetPlayer(state);
         UpdateBlend(state, dt);
         bool fade_in = layer && !state->m_Players[(state->m_CurrentPlayer + 1) % 2].m_Animation;
-        if (layer && state->m_Blending && !fade_in)
+        if (from_pose)
+        {
+            float weight = state->m_Blending ? state->m_BlendTimer / state->m_BlendDuration : 1.0f;
+            UpdatePlayer(instance, state, layer, player, dt, weight);
+            ApplyAnimation(instance, player, pose, instance->m_IKAnimation, 1.0f);
+            ApplyMorphAnimation(instance, player, 1.0f);
+            if (state->m_Blending)
+            {
+                for (uint32_t bi = 0; bi < pose.Size(); ++bi)
+                {
+                    BlendTransform(pose[bi].m_Local, instance->m_BlendFromPose[bi], 1.0f - weight);
+                }
+
+                for (uint32_t i = 0; i < instance->m_MorphWeightsBuffer.Size(); ++i)
+                {
+                    float from = instance->m_BlendFromMorphWeights[i];
+                    float& value = instance->m_MorphWeightsBuffer[i];
+                    value = from + weight * (value - from);
+                }
+            }
+            else
+            {
+                instance->m_BlendFromPose.SetSize(0);
+            }
+        }
+        else if (layer && state->m_Blending && !fade_in)
         {
             // Sample both clips from rest so missing channels cannot inherit the outgoing clip.
             float fade_rate = state->m_BlendTimer / state->m_BlendDuration;
@@ -1159,18 +1271,57 @@ namespace dmRig
 
     static void DoAnimate(HRigContext context, RigInstance* instance, float dt)
     {
-        if (!instance->m_MorphSlots.Empty())
+        HRigInstance source = instance->m_PoseSource;
+        if (source)
         {
-            ResetMorphWeights(instance);
+            if (!instance->m_Enabled)
+            {
+                return;
+            }
+
+            instance->m_PoseState = POSE_SHARED;
         }
 
-        if (!IsAnimating(instance) && (!instance->m_LayerPoseDirty || !instance->m_Enabled))
+        if (!instance->m_MorphSlots.Empty() && instance->m_PoseState != POSE_FROZEN)
+        {
+            ResetMorphWeights(instance);
+            if (source)
+            {
+                // Morph slots are mesh-specific. Reuse the already advanced base players.
+                RigPlaybackState* state = &source->m_BasePlayback;
+                if (state->m_Blending)
+                {
+                    float fade = state->m_BlendTimer / state->m_BlendDuration;
+                    ApplyMorphAnimation(instance, &state->m_Players[0], 1.0f);
+                    ApplyMorphAnimation(instance, &state->m_Players[1], state->m_CurrentPlayer == 1 ? fade : 1.0f - fade);
+                }
+                else
+                {
+                    ApplyMorphAnimation(instance, GetPlayer(state), 1.0f);
+                }
+            }
+        }
+
+        if (source && instance->m_Layers.Empty())
+        {
+            // The follower acquired the source's cache entry. No skeletal sampling or matrix work.
+            instance->m_HasPoseMatrixCacheAnimatedPose = source->m_HasPoseMatrixCacheAnimatedPose;
+            instance->m_BasePose.SetSize(0);
+            instance->m_LayerPoseDirty = 0;
+            return;
+        }
+
+        if (!instance->m_Enabled || (!source && !IsAnimating(instance) && !instance->m_LayerPoseDirty))
         {
             // Held poses still need publishing to the skinning cache each frame.
             if (instance->m_Skeleton && instance->m_PoseMatrixCacheIndex != INVALID_POSE_MATRIX_CACHE_ENTRY)
             {
                 UpdatePoseTransforms(instance->m_Skeleton, instance->m_Pose);
                 CommitPoseMatrixToCache(context, instance);
+                if (instance->m_PoseState == POSE_FROZEN || instance->m_RigState == RIG_POSE_SOURCE)
+                {
+                    instance->m_HasPoseMatrixCacheAnimatedPose = 1;
+                }
             }
             return;
         }
@@ -1191,8 +1342,12 @@ namespace dmRig
             instance->m_BasePose.SetSize(0);
         }
         instance->m_LayerPoseDirty = 0;
-        dmArray<BonePose>& base_pose = instance->m_Layers.Empty() ? pose : instance->m_BasePose;
-        EvaluatePlayback(context, instance, &instance->m_BasePlayback, 0, base_pose, dt);
+        dmArray<BonePose>& base_pose = source ? source->m_Pose : GetLocalBasePose(instance);
+        if (instance->m_PoseState == POSE_LOCAL)
+        {
+            EvaluatePlayback(context, instance, &instance->m_BasePlayback, 0, base_pose, dt);
+        }
+
         if (!instance->m_Layers.Empty())
         {
             for (uint32_t bi = 0; bi < pose.Size(); ++bi)
@@ -1251,6 +1406,28 @@ namespace dmRig
         instance->m_PendingEvents.SetSize(0);
     }
 
+    static void DispatchSourceEvents(HRigContext context)
+    {
+        // A completion can remove the last follower or create another channel.
+        // Keep the event queues alive until this batch has finished dispatching.
+        context->m_DispatchingSources = true;
+        uint32_t source_count = context->m_PoseSources.Size();
+        for (uint32_t i = 0; i < source_count; ++i)
+        {
+            DispatchEvents(context->m_PoseSources[i]);
+        }
+
+        context->m_DispatchingSources = false;
+        for (uint32_t i = context->m_PoseSources.Size(); i > 0; --i)
+        {
+            HRigInstance source = context->m_PoseSources[i - 1];
+            if (source->m_RigState == RIG_SOURCE_PENDING_DELETE)
+            {
+                DeletePoseSource(context, source);
+            }
+        }
+    }
+
     static Result PostUpdate(HRigContext context)
     {
         const dmArray<RigInstance*>& instances = context->m_Instances.GetRawObjects();
@@ -1266,6 +1443,8 @@ namespace dmRig
             DispatchEvents(instance);
         }
 
+        // Publish this frame's attachments before a channel callback can switch followers.
+        DispatchSourceEvents(context);
         return updated_pose ? dmRig::RESULT_UPDATED_POSE : dmRig::RESULT_OK;
     }
 
@@ -1329,7 +1508,86 @@ namespace dmRig
 
     dmArray<BonePose>* GetPose(HRigInstance instance)
     {
+        if (instance->m_PoseState == POSE_SHARED && instance->m_BasePose.Empty())
+        {
+            return &instance->m_PoseSource->m_Pose;
+        }
+
         return &instance->m_Pose;
+    }
+
+    HRigInstance NewPoseSource(HRigContext context, HRigInstance model, const dmArray<RigBone>* bind_pose)
+    {
+        if (!model || model->m_Pose.Empty() || !model->m_AnimationSet)
+        {
+            return 0;
+        }
+
+        HRigInstance source = new RigInstance();
+        source->m_RigState = RIG_POSE_SOURCE;
+        source->m_Enabled = 1;
+        source->m_Skeleton = model->m_Skeleton;
+        source->m_BoneIndices = model->m_BoneIndices;
+        source->m_BindPose = bind_pose;
+        source->m_AnimationSet = model->m_AnimationSet;
+        source->m_MaxBoneCount = model->m_MaxBoneCount;
+        source->m_PoseMatrixCacheIndex = INVALID_POSE_MATRIX_CACHE_ENTRY;
+        CreatePose(context, source);
+        if (context->m_PoseSources.Full())
+        {
+            context->m_PoseSources.OffsetCapacity(8);
+        }
+
+        source->m_Index = context->m_PoseSources.Size();
+        context->m_PoseSources.Push(source);
+        return source;
+    }
+
+    void DeletePoseSource(HRigContext context, HRigInstance source)
+    {
+        if (context->m_DispatchingSources)
+        {
+            source->m_PendingEvents.SetSize(0);
+            source->m_RigState = RIG_SOURCE_PENDING_DELETE;
+            return;
+        }
+
+        uint32_t index = source->m_Index;
+        context->m_PoseSources.EraseSwap(index);
+        if (index < context->m_PoseSources.Size())
+        {
+            context->m_PoseSources[index]->m_Index = index;
+        }
+
+        ClearLayers(source);
+        delete source;
+    }
+
+    void SetPoseSource(HRigInstance instance, HRigInstance source)
+    {
+        HRigInstance previous = instance->m_PoseSource;
+        if (previous == source)
+        {
+            return;
+        }
+
+        if (previous)
+        {
+            previous->m_EnabledFollowers -= instance->m_Enabled;
+            StoreSharedPose(instance);
+        }
+
+        if (source)
+        {
+            source->m_EnabledFollowers += instance->m_Enabled;
+            // Invalidate queued base events without interrupting private layers.
+            instance->m_BlendFromPose.SetSize(0);
+            instance->m_BasePlayback = RigPlaybackState();
+            instance->m_BasePlayback.m_Generation = ++instance->m_PlayGeneration;
+        }
+
+        instance->m_PoseState = source ? POSE_LOCAL : POSE_FROZEN;
+        instance->m_PoseSource = source;
     }
 
 
@@ -1387,6 +1645,12 @@ namespace dmRig
         Result result = SetPlayerCursor(GetPlayer(state), cursor, normalized);
         if (result == RESULT_OK)
         {
+            if (!layer && instance->m_RigState == RIG_POSE_SOURCE && instance->m_PoseState == POSE_FROZEN)
+            {
+                // Seeking a cancelled channel samples its selected clip without resuming the fade.
+                instance->m_PoseState = POSE_LOCAL;
+                state->m_Blending = 0;
+            }
             state->m_PoseDirty = 1;
         }
         return result;
@@ -1809,6 +2073,12 @@ namespace dmRig
 
         ResetPoseMatrixCache(&context->m_PoseMatrixCache);
 
+        for (uint32_t i = 0; i < context->m_PoseSources.Size(); ++i)
+        {
+            context->m_PoseSources[i]->m_PoseMatrixCacheIndex = INVALID_POSE_MATRIX_CACHE_ENTRY;
+            context->m_PoseSources[i]->m_HasPoseMatrixCacheAnimatedPose = 0;
+        }
+
         const dmArray<RigInstance*>& instances = context->m_Instances.GetRawObjects();
         uint32_t n = context->m_Instances.Size();
         for (uint32_t i = 0; i < n; ++i)
@@ -1833,6 +2103,12 @@ namespace dmRig
         }
         else if (instance->m_PoseMatrixCacheIndex != INVALID_POSE_MATRIX_CACHE_ENTRY)
         {
+            return instance->m_PoseMatrixCacheIndex;
+        }
+
+        if (instance->m_PoseSource && instance->m_Layers.Empty())
+        {
+            instance->m_PoseMatrixCacheIndex = AcquirePoseMatrixCacheEntry(context, instance->m_PoseSource);
             return instance->m_PoseMatrixCacheIndex;
         }
 
@@ -1900,7 +2176,7 @@ namespace dmRig
             if (bone_count)
             {
                 pose_matrices.EnsureSize(bone_count);
-                PoseToMatrix(instance->m_Pose, pose_matrices.Begin());
+                PoseToMatrix(*GetPose(instance), pose_matrices.Begin());
 
                 // Premultiply pose matrices with the bind pose inverse so they
                 // can be directly be used to transform each vertex.
@@ -1960,7 +2236,7 @@ namespace dmRig
         if (bone_count)
         {
             pose_matrices.EnsureSize(bone_count);
-            PoseToMatrix(instance->m_Pose, pose_matrices.Begin());
+            PoseToMatrix(*GetPose(instance), pose_matrices.Begin());
 
             // Premultiply pose matrices with the bind pose inverse so they
             // can be directly be used to transform each vertex.
@@ -2020,6 +2296,16 @@ namespace dmRig
 
     void SetEnabled(HRigInstance instance, bool enabled)
     {
+        if (instance->m_PoseSource && instance->m_Enabled != enabled)
+        {
+            if (!enabled)
+            {
+                StoreSharedPose(instance);
+            }
+
+            instance->m_PoseSource->m_EnabledFollowers += enabled ? 1 : -1;
+        }
+
         instance->m_Enabled = enabled;
     }
 
@@ -2131,6 +2417,10 @@ namespace dmRig
     static void DestroyInstance(HRigContext context, uint32_t index)
     {
         RigInstance* instance = context->m_Instances.Get(index);
+        if (instance->m_PoseSource)
+        {
+            instance->m_PoseSource->m_EnabledFollowers -= instance->m_Enabled;
+        }
         context->m_NumUpdateInstances -= instance->m_RequiresUpdate;
         ClearLayers(instance);
         // If we're going to use memset, then we should explicitly clear pose and instance arrays.

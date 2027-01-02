@@ -1,0 +1,155 @@
+local a, b = "#a", "#b"
+local group = hash("crowd")
+local loop, once = go.PLAYBACK_LOOP_FORWARD, go.PLAYBACK_ONCE_FORWARD
+
+local function never()
+    error("cancelled or replaced channel animation completed")
+end
+
+function init(self)
+    animation_channels_done = false
+    if go.get_id() == hash("/source") then
+        source_callback_ran = false
+        model.play_channel_anim(group, "Walk", once, { source = a, playback_rate = 0 }, function()
+            source_callback_ran = true
+        end)
+        return
+    elseif go.get_id() == hash("/follower") then
+        assert(model.set_channel(a, group))
+        self.follower = true
+        return
+    elseif go.get_id() == hash("/transitions") then
+        model.play_anim(a, "Walk", once, nil, never)
+        model.play_anim(b, "Run", once, nil, never)
+        model.cancel(a)
+        model.cancel(b)
+        model.play_channel_anim(group, "Walk", loop, { source = a })
+        assert(model.set_channel(b, group))
+        local layer = model.animation_layer("upper", { order = 1 })
+        model.play_channel_anim(group, "Run", loop, { layer = layer })
+        model.destroy_animation_layer(layer)
+        assert(not pcall(model.get_channel_anim, group, { layer = layer }))
+        local named = { layer = "upper" }
+        local hashed = { layer = hash("upper") }
+        assert(model.get_channel_anim(group, named) == hash("Run"))
+        model.set_channel_cursor(group, 0.25, hashed)
+        assert(math.abs(model.get_channel_cursor(group, named) - 0.25) < 0.0001)
+        model.set_channel_playback_rate(group, 0.5, named)
+        assert(model.get_channel_playback_rate(group, hashed) == 0.5)
+        self.upper = model.animation_layer("upper", { order = 1 })
+        assert(not pcall(model.cancel_channel_anim, group, { layer = self.upper }))
+        model.cancel_channel_anim(group, hashed)
+        assert(not pcall(model.get_channel_anim, group, named))
+        model.play_channel_anim(group, "Survey", loop, { layer = self.upper })
+        self.transitions = true
+        return
+    end
+    self.upper = model.animation_layer("upper", { order = 1, bones = { "b_Spine01_02" } })
+    local arms = { layer = self.upper }
+    assert(model.get_channel(a) == nil)
+    assert(model.set_channel(a, group) == false)
+    assert(not pcall(model.play_channel_anim, group, "Walk", loop))
+    assert(not pcall(model.play_channel_anim, group, "Walk", 0, { source = a }))
+    assert(not pcall(model.play_channel_anim, group, "Walk", once, { source = a, layer = self.upper }, never))
+    assert(not pcall(model.play_channel_anim, group, "missing", loop, { source = a }))
+    assert(model.get_channel(a) == nil)
+    assert(model.set_channel(b, group) == false)
+    go.animate(a, "cursor", go.PLAYBACK_ONCE_FORWARD, 1, go.EASING_LINEAR, 0.01, 0.01, never)
+    model.play_channel_anim(group, "Walk", loop, { source = a, offset = 0.25 })
+    assert(model.get_channel(a) == group)
+    assert(not pcall(model.play_channel_anim, group, "Run", loop, { source = b }))
+    assert(not pcall(model.set_channel, "#static", group))
+    assert(model.set_channel(b, "crowd") == true)
+    local bone = model.get_go(b, "b_Spine01_02")
+    assert(bone == model.get_go(b, hash("b_Spine01_02")))
+    assert(bone ~= model.get_go(a, "b_Spine01_02"))
+    assert(not pcall(model.get_go, b, "missing"))
+    assert(model.set_channel(b, group))
+    assert(not model.set_channel(b, "missing") and model.get_channel(b) == group)
+    assert(not pcall(go.get, b, "cursor"))
+    assert(not pcall(go.set, b, "playback_rate", 2))
+    assert(not pcall(go.animate, b, "cursor", once, 1, go.EASING_LINEAR, 1))
+    assert(model.get_channel_anim(group) == hash("Walk"))
+    assert(math.abs(model.get_channel_cursor(group) - 0.25) < 0.0001)
+    model.set_channel_cursor(group, 0.5)
+    model.set_channel_playback_rate(group, 0.5)
+    model.play_channel_anim(group, "Run", once, arms, never)
+    assert(model.get_channel_anim(group, arms) == hash("Run"))
+    model.set_channel_cursor(group, 0.75, arms)
+    model.set_channel_playback_rate(group, 3, arms)
+    assert(math.abs(model.get_channel_cursor(group, arms) - 0.75) < 0.0001)
+    assert(model.get_channel_playback_rate(group, arms) == 3)
+    assert(model.get_channel_playback_rate(group) == 0.5)
+    assert(not pcall(go.get, b, "cursor", { key = "upper" }))
+    model.play_anim(b, "Survey", loop, arms)
+    model.play_channel_anim("second", "Walk", loop, { source = b })
+    assert(go.get(b, "animation", { key = "upper" }) == hash("Survey"))
+    assert(model.set_channel(b, group))
+    assert(not model.set_channel(a, "second"))
+    model.cancel(b, arms)
+    assert(model.get_channel(b) == group)
+    model.cancel_channel_anim(group, arms)
+    assert(not pcall(model.get_channel_anim, group, arms))
+    model.play_anim(a, "Survey", loop)
+    assert(model.get_channel(a) == nil and model.get_channel(b) == group)
+    assert(not pcall(model.play_channel_anim, group, "missing", loop))
+    assert(model.get_channel_anim(group) == hash("Walk"))
+    model.play_channel_anim(group, "Run", once, { playback_rate = 100 }, never)
+    model.play_channel_anim(group, "Walk", once, { playback_rate = 100 })
+    model.play_channel_anim(group, "Survey", once, { layer = self.upper, playback_rate = 100 }, function(owner, name, layer)
+        assert(owner == self and name == group and layer == hash("upper"))
+        assert(not self.overlay_done)
+        self.overlay_done = true
+        model.play_channel_anim(name, "Run", once, { playback_rate = 100 }, function(owner, id, key)
+            assert(owner == self and id == group and key == nil)
+            model.cancel(b)
+            assert(model.get_channel(b) == nil and not model.set_channel(a, group))
+            model.play_channel_anim(group, "Walk", loop, { source = a })
+            assert(model.set_channel(a, nil) and not model.set_channel(b, group))
+            self.done = true
+        end)
+        -- Both clips finish together. Removing the last follower in the base callback drops the layer callback.
+        model.play_channel_anim(name, "Run", once, { layer = self.upper, playback_rate = 100 }, never)
+    end)
+end
+
+function update(self, dt)
+    if self.transitions then
+        assert(model.get_channel(a) == group and model.get_channel(b) == group)
+        assert(model.get_channel_anim(group, { layer = "upper" }) == hash("Survey"))
+        self.transitions = false
+
+        -- Cancelling independent playback must leave the next play in the same frame intact.
+        assert(model.set_channel(b, nil))
+        model.play_anim(b, "Walk", once, nil, never)
+        model.cancel(b)
+        model.play_anim(b, "Run", once, { playback_rate = 100 }, function()
+            self.done = true
+        end)
+    end
+    if self.follower and not go.exists("/source") then
+        assert(model.get_channel(a) == group and model.get_channel_anim(group) == hash("Walk"))
+        assert(not source_callback_ran)
+        if model.get_channel_cursor(group) == 1 then
+            model.play_channel_anim(group, "Run", loop)
+            assert(model.get_channel_anim(group) == hash("Run"))
+            model.cancel(a)
+            assert(not model.set_channel(a, group))
+            self.follower = false
+            self.done = true
+        else
+            model.set_channel_playback_rate(group, 100)
+        end
+    end
+    if self.done then
+        animation_channels_done = true
+    end
+end
+
+function on_message(self, message_id)
+    assert(message_id ~= hash("model_animation_done"))
+end
+
+function final(self)
+    if self.upper then model.destroy_animation_layer(self.upper) end
+end

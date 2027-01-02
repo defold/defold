@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -1263,7 +1263,281 @@ class AnimationLayerTest : public RigInstanceTest
         dmRig::AnimationLayerParams params = { dmHashString64(name), order, weight, bones, count };
         return dmRig::NewAnimationLayer(params);
     }
+
+    void CreateSharedPair(dmRig::HRigInstance& source, dmRig::HRigInstance& other)
+    {
+        dmRig::InstanceCreateParams params = {};
+        params.m_BindPose = &m_BindPose;
+        params.m_BoneIndices = &m_BoneIndices;
+        params.m_Skeleton = m_Skeleton;
+        params.m_MeshSet = m_MeshSet;
+        params.m_AnimationSet = m_AnimationSet;
+        ASSERT_EQ(dmRig::RESULT_OK, dmRig::InstanceCreate(m_Context, params, &other));
+        source = dmRig::NewPoseSource(m_Context, m_Instance, &m_BindPose);
+        ASSERT_NE((dmRig::HRigInstance)0, source);
+        dmRig::SetPoseSource(m_Instance, source);
+        dmRig::SetPoseSource(other, source);
+    }
 };
+
+static void CountCompletions(dmRig::RigEventType type, void* data, void* user_data1, void* user_data2)
+{
+    if (type == dmRig::RIG_EVENT_TYPE_COMPLETED)
+    {
+        uint32_t* count = (uint32_t*)user_data1;
+        ++(*count);
+    }
+}
+
+// A short one-shot must complete once and still reach its target pose at the end of the fade.
+TEST_F(AnimationLayerTest, ShortBaseClipFinishesBlend)
+{
+    dmRig::HRigInstance source = dmRig::NewPoseSource(m_Context, m_Instance, &m_BindPose);
+    dmRig::HRigInstance players[] = { m_Instance, source };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(players); ++i)
+    {
+        dmRig::HRigInstance player = players[i];
+        if (player == source)
+        {
+            dmRig::SetPoseSource(m_Instance, source);
+        }
+
+        uint32_t completions = 0;
+        dmRig::SetEventCallback(player, CountCompletions, &completions, 0);
+        ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(player, 1, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1));
+        ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.1f));
+        ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(player, 2, dmRig::PLAYBACK_ONCE_FORWARD, 1, 0, 10));
+        ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.25f));
+        ASSERT_EQ(1u, completions);
+        ASSERT_NEAR(12.5f, (*dmRig::GetPose(m_Instance))[0].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+        ASSERT_TRUE(dmRig::IsAnimating(player));
+        dmRig::ResetPoseMatrixCache(m_Context);
+        dmRig::AcquirePoseMatrixCacheEntry(m_Context, m_Instance);
+        ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.75f));
+        ASSERT_EQ(1u, completions);
+        ASSERT_FALSE(dmRig::IsAnimating(player));
+        ASSERT_NEAR(20, (*dmRig::GetPose(m_Instance))[0].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+        ASSERT_NEAR(20, dmRig::GetPoseMatrixCache(m_Context)->m_PoseMatrices[0].getTranslation().getX(), RIG_EPSILON_FLOAT);
+        dmRig::SetEventCallback(player, 0, 0, 0);
+    }
+
+    dmRig::SetPoseSource(m_Instance, 0);
+    dmRig::DeletePoseSource(m_Context, source);
+}
+
+// Disabled followers must keep the same pose with and without a private overlay while the channel advances.
+TEST_F(AnimationLayerTest, DisabledFollowerHoldsPose)
+{
+    dmRig::HRigInstance source, other;
+    CreateSharedPair(source, other);
+    dmRig::HAnimationLayer overlay = Layer("silent", 1, 0);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        if (i == 1)
+        {
+            ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(other, overlay, 3, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1, 0));
+        }
+
+        ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(source, 1, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1));
+        ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.1f));
+        dmRig::SetEnabled(other, false);
+        ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(source, 2, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1));
+        ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.1f));
+        ASSERT_NEAR(20, (*dmRig::GetPose(m_Instance))[0].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+        ASSERT_NEAR(10, (*dmRig::GetPose(other))[0].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+        dmRig::SetEnabled(other, true);
+        ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.1f));
+        ASSERT_NEAR(20, (*dmRig::GetPose(other))[0].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+    }
+
+    dmRig::ReleaseAnimationLayer(overlay);
+
+    // Destroying the last enabled follower must pause the source for the disabled one.
+    dmRig::SetEnabled(m_Instance, false);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::InstanceDestroy(m_Context, other));
+    float cursor = dmRig::GetCursor(source, true);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.1f));
+    ASSERT_EQ(cursor, dmRig::GetCursor(source, true));
+    dmRig::SetPoseSource(m_Instance, 0);
+    dmRig::DeletePoseSource(m_Context, source);
+}
+
+// Verify that a full instance pool can share one evaluation and one matrix range,
+// and that private layers compose locally without changing another follower.
+TEST_F(AnimationLayerTest, SharedPoseAndPrivateLayers)
+{
+    dmRig::HRigInstance source, other;
+    CreateSharedPair(source, other);
+    dmhash_t bone = 3;
+    dmRig::HAnimationLayer overlay = Layer("upper", 1, 1, &bone, 1);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(source, 1, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(source, overlay, 2, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1, 0));
+    ASSERT_EQ(dmRig::AcquirePoseMatrixCacheEntry(m_Context, m_Instance), dmRig::AcquirePoseMatrixCacheEntry(m_Context, other));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.5f));
+    ASSERT_NEAR(0.25f, dmRig::GetCursor(source, true), RIG_EPSILON_FLOAT);
+    ASSERT_EQ(dmRig::GetPose(other), dmRig::GetPose(m_Instance));
+    ASSERT_EQ(m_BindPose.Size(), dmRig::GetPoseMatrixCache(m_Context)->m_PoseMatrices.Size());
+    ASSERT_NEAR(20, (*dmRig::GetPose(other))[3].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+
+    dmRig::ResetPoseMatrixCache(m_Context);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(other, overlay, 3, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1, 0));
+    ASSERT_NEAR(20, (*dmRig::GetPose(other))[3].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+    ASSERT_NE(dmRig::AcquirePoseMatrixCacheEntry(m_Context, m_Instance), dmRig::AcquirePoseMatrixCacheEntry(m_Context, other));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.5f));
+    ASSERT_EQ(2 * m_BindPose.Size(), dmRig::GetPoseMatrixCache(m_Context)->m_PoseMatrices.Size());
+    ASSERT_NEAR(10, (*dmRig::GetPose(other))[0].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+    ASSERT_NEAR(30, (*dmRig::GetPose(other))[3].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+    ASSERT_NEAR(20, (*dmRig::GetPose(m_Instance))[3].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+
+    dmRig::SetEnabled(m_Instance, false);
+    dmRig::SetEnabled(other, false);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.5f));
+    ASSERT_NEAR(0.5f, dmRig::GetCursor(source, true), RIG_EPSILON_FLOAT);
+    dmRig::SetEnabled(other, true);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.5f));
+    ASSERT_NEAR(0.75f, dmRig::GetCursor(source, true), RIG_EPSILON_FLOAT);
+
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::CancelAnimation(other));
+    dmRig::SetPoseSource(m_Instance, 0);
+    dmRig::DeletePoseSource(m_Context, source);
+    dmRig::ResetPoseMatrixCache(m_Context);
+    dmRig::AcquirePoseMatrixCacheEntry(m_Context, other);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.5f));
+    ASSERT_TRUE(dmRig::HasPoseMatrixCacheAnimatedPose(other));
+    ASSERT_NEAR(30, (*dmRig::GetPose(other))[3].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+    dmRig::ReleaseAnimationLayer(overlay);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::InstanceDestroy(m_Context, other));
+}
+
+// Repeated cancellation must leave the detached pose visible to both attachments and GPU skinning.
+TEST_F(AnimationLayerTest, RepeatedCancelKeepsFrozenPose)
+{
+    dmRig::HRigInstance source = dmRig::NewPoseSource(m_Context, m_Instance, &m_BindPose);
+    dmRig::SetPoseSource(m_Instance, source);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(source, 1, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.1f));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::CancelAnimation(m_Instance));
+    dmRig::DeletePoseSource(m_Context, source);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmRig::ResetPoseMatrixCache(m_Context);
+        dmRig::AcquirePoseMatrixCacheEntry(m_Context, m_Instance);
+        ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.1f));
+        ASSERT_TRUE(dmRig::HasPoseMatrixCacheAnimatedPose(m_Instance));
+        ASSERT_NEAR(10, (*dmRig::GetPose(m_Instance))[0].m_World.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+        ASSERT_NEAR(10, dmRig::GetPoseMatrixCache(m_Context)->m_PoseMatrices[0].getTranslation().getX(), RIG_EPSILON_FLOAT);
+        ASSERT_EQ(dmRig::RESULT_OK, dmRig::CancelAnimation(m_Instance));
+        ASSERT_TRUE(dmRig::HasPoseMatrixCacheAnimatedPose(m_Instance));
+    }
+}
+
+// Leaving a channel must blend from its evaluated pose, even after the last follower destroys the source.
+TEST_F(AnimationLayerTest, BlendFromSharedPose)
+{
+    dmRig::HRigInstance source = dmRig::NewPoseSource(m_Context, m_Instance, &m_BindPose);
+    dmRig::SetPoseSource(m_Instance, source);
+    dmhash_t bone = 3;
+    dmRig::HAnimationLayer overlay = Layer("upper", 1, 0.5f, &bone, 1);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(source, 1, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(m_Instance, overlay, 3, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1, 0));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.1f));
+    ASSERT_NEAR(20, (*dmRig::GetPose(m_Instance))[3].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+
+    // Validate the new clip before detaching, even when the follower has a private layer.
+    ASSERT_EQ(dmRig::RESULT_ANIM_NOT_FOUND, dmRig::PlayAnimation(m_Instance, 999, dmRig::PLAYBACK_LOOP_FORWARD, 1, 0, 1));
+    ASSERT_EQ(source, m_Instance->m_PoseSource);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(m_Instance, 2, dmRig::PLAYBACK_LOOP_FORWARD, 1, 0, 1));
+    ASSERT_EQ((dmRig::HRigInstance)0, m_Instance->m_PoseSource);
+    dmRig::DeletePoseSource(m_Context, source);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.1f));
+    ASSERT_NEAR(11, (*dmRig::GetPose(m_Instance))[0].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+    ASSERT_NEAR(20.5f, (*dmRig::GetPose(m_Instance))[3].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.9f));
+    ASSERT_NEAR(20, (*dmRig::GetPose(m_Instance))[0].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+    ASSERT_NEAR(25, (*dmRig::GetPose(m_Instance))[3].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+    dmRig::ReleaseAnimationLayer(overlay);
+}
+
+static void SwitchPoseSource(dmRig::RigEventType type, void* data, void* user_data1, void* user_data2)
+{
+    if (type == dmRig::RIG_EVENT_TYPE_COMPLETED)
+    {
+        dmRig::SetPoseSource((dmRig::HRigInstance)user_data1, (dmRig::HRigInstance)user_data2);
+    }
+}
+
+// A callback switch must keep CPU attachments and GPU matrices on the same frame through source destruction.
+TEST_F(AnimationLayerTest, SwitchChannelAfterEvaluation)
+{
+    dmRig::HRigInstance first = dmRig::NewPoseSource(m_Context, m_Instance, &m_BindPose);
+    dmRig::HRigInstance second = dmRig::NewPoseSource(m_Context, m_Instance, &m_BindPose);
+    dmRig::SetPoseSource(m_Instance, first);
+    dmRig::SetEventCallback(first, SwitchPoseSource, m_Instance, second);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(first, 1, dmRig::PLAYBACK_ONCE_FORWARD, 0, 0, 1));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(second, 2, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1));
+    ASSERT_NE(dmRig::INVALID_POSE_MATRIX_CACHE_ENTRY, dmRig::AcquirePoseMatrixCacheEntry(m_Context, m_Instance));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 2.0f));
+    ASSERT_EQ(second, m_Instance->m_PoseSource);
+    dmRig::DeletePoseSource(m_Context, first);
+    const Matrix4* matrices;
+    uint32_t count;
+    dmRig::GetPoseMatrixCacheData(m_Context, &matrices, &count);
+    ASSERT_EQ(m_BindPose.Size(), count);
+    ASSERT_NEAR(10, matrices[0].getTranslation().getX(), RIG_EPSILON_FLOAT);
+    ASSERT_NEAR(10, (*dmRig::GetPose(m_Instance))[0].m_World.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+
+    dmRig::ResetPoseMatrixCache(m_Context);
+    ASSERT_NE(dmRig::INVALID_POSE_MATRIX_CACHE_ENTRY, dmRig::AcquirePoseMatrixCacheEntry(m_Context, m_Instance));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.1f));
+    dmRig::GetPoseMatrixCacheData(m_Context, &matrices, &count);
+    ASSERT_NEAR(20, matrices[0].getTranslation().getX(), RIG_EPSILON_FLOAT);
+    ASSERT_NEAR(20, (*dmRig::GetPose(m_Instance))[0].m_World.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+    dmRig::SetPoseSource(m_Instance, 0);
+    dmRig::DeletePoseSource(m_Context, second);
+}
+
+// Cancelling a shared overlay after evaluation must keep the published frame until the next rig update.
+TEST_F(AnimationLayerTest, CancelSharedPlaybackAfterEvaluation)
+{
+    dmRig::HRigInstance source = dmRig::NewPoseSource(m_Context, m_Instance, &m_BindPose);
+    dmRig::SetPoseSource(m_Instance, source);
+    dmRig::HAnimationLayer overlay = Layer("upper", 1, 1);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(source, 1, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(source, overlay, 2, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1, 0));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.1f));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::CancelAnimation(source));
+    ASSERT_NEAR(20, (*dmRig::GetPose(m_Instance))[0].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.1f));
+    ASSERT_NEAR(10, (*dmRig::GetPose(m_Instance))[0].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+    ASSERT_NEAR(0.05f, dmRig::GetCursor(source, true), RIG_EPSILON_FLOAT);
+    dmRig::SetPoseSource(m_Instance, 0);
+    dmRig::DeletePoseSource(m_Context, source);
+    dmRig::ReleaseAnimationLayer(overlay);
+}
+
+// Holding a channel's last frame must not change ordinary one-shot cache visibility.
+TEST_F(AnimationLayerTest, SharedAndIndependentOneShotCache)
+{
+    dmRig::HRigInstance source = dmRig::NewPoseSource(m_Context, m_Instance, &m_BindPose);
+    dmRig::SetPoseSource(m_Instance, source);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(source, 1, dmRig::PLAYBACK_ONCE_FORWARD, 0, 0, 1));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 2.0f));
+    dmRig::ResetPoseMatrixCache(m_Context);
+    dmRig::AcquirePoseMatrixCacheEntry(m_Context, m_Instance);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.1f));
+    ASSERT_TRUE(dmRig::HasPoseMatrixCacheAnimatedPose(m_Instance));
+    dmRig::SetPoseSource(m_Instance, 0);
+    dmRig::DeletePoseSource(m_Context, source);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(m_Instance, 2, dmRig::PLAYBACK_ONCE_FORWARD, 0, 0, 1));
+    dmRig::ResetPoseMatrixCache(m_Context);
+    dmRig::AcquirePoseMatrixCacheEntry(m_Context, m_Instance);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 2.0f));
+    ASSERT_TRUE(dmRig::HasPoseMatrixCacheAnimatedPose(m_Instance));
+    dmRig::ResetPoseMatrixCache(m_Context);
+    dmRig::AcquirePoseMatrixCacheEntry(m_Context, m_Instance);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.1f));
+    ASSERT_FALSE(dmRig::HasPoseMatrixCacheAnimatedPose(m_Instance));
+}
 
 // Verifies subtree masks, deterministic overlap order and weight composition reach both world poses and skinning matrices.
 TEST_F(AnimationLayerTest, MasksOrderWeightAndSkinning)
@@ -2535,6 +2809,84 @@ static dmRigDDF::MeshSet* NewMorphMeshSet(uint64_t model_id, uint32_t morph_coun
     mesh_set->m_BoneList.m_Count = 0;
     mesh_set->m_BoneList.m_Data = 0;
     return mesh_set;
+}
+
+// Mixed skeletal and morph tracks use the source's cursors even when a follower has a private overlay.
+TEST_F(AnimationLayerTest, SharedMorphTracks)
+{
+    dmhash_t id = dmHashString64("face");
+    dmRigDDF::MeshSet* mesh = NewMorphMeshSet(id, 1);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        dmRigDDF::RigAnimation& anim = m_AnimationSet->m_Animations[i];
+        anim.m_MorphWeightTracks.m_Count = 1;
+        anim.m_MorphWeightTracks.m_Data = new dmRigDDF::MorphWeightTrack[1]();
+        dmRigDDF::MorphWeightTrack& track = anim.m_MorphWeightTracks[0];
+        track.m_ModelId = id;
+        track.m_MorphCount = 1;
+        track.m_Weights.m_Count = 3;
+        track.m_Weights.m_Data = new float[3];
+        track.m_Weights[0] = 0.0f;
+        track.m_Weights[1] = track.m_Weights[2] = i == 0 ? 1.0f : 0.0f;
+    }
+
+    dmRig::InstanceCreateParams params = {};
+    params.m_BindPose = &m_BindPose;
+    params.m_BoneIndices = &m_BoneIndices;
+    params.m_Skeleton = m_Skeleton;
+    params.m_MeshSet = mesh;
+    params.m_ModelId = id;
+    params.m_AnimationSet = m_AnimationSet;
+    dmRig::HRigInstance follower;
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::InstanceCreate(m_Context, params, &follower));
+    dmRig::HRigInstance source = dmRig::NewPoseSource(m_Context, follower, &m_BindPose);
+    dmRig::SetPoseSource(follower, source);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(source, 1, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.75f));
+    uint32_t count = 0;
+    const float* weights = dmRig::GetMorphWeights(follower, id, &count);
+    ASSERT_EQ(1u, count);
+    ASSERT_NEAR(0.75f, weights[0], RIG_EPSILON_FLOAT);
+    ASSERT_NEAR(10, (*dmRig::GetPose(follower))[0].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+
+    dmRig::HAnimationLayer layer = Layer("upper", 1, 1);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(follower, layer, 3, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1, 0));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(source, 2, dmRig::PLAYBACK_LOOP_FORWARD, 1, 0, 1));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.25f));
+    ASSERT_NEAR(0.75f, weights[0], RIG_EPSILON_FLOAT);
+    ASSERT_NEAR(30, (*dmRig::GetPose(follower))[0].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.25f));
+    ASSERT_NEAR(0.5f, weights[0], RIG_EPSILON_FLOAT);
+
+    // Cancelling in the middle of a fade holds the same mix for bones and morphs.
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::CancelAnimation(follower, layer));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::CancelAnimation(source));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.25f));
+    ASSERT_FALSE(dmRig::IsAnimating(source));
+    ASSERT_NEAR(15, (*dmRig::GetPose(follower))[0].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+    EXPECT_NEAR(0.5f, weights[0], RIG_EPSILON_FLOAT);
+
+    // Seeking the cancelled clip replaces the frozen mix without resuming playback.
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::SetCursor(source, 0.5f, true));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.25f));
+    ASSERT_NEAR(20, (*dmRig::GetPose(follower))[0].m_Local.GetTranslation().getX(), RIG_EPSILON_FLOAT);
+    ASSERT_NEAR(0, weights[0], RIG_EPSILON_FLOAT);
+    ASSERT_FALSE(dmRig::IsAnimating(source));
+
+    // A crossfade from a destroyed channel must use the follower's last sampled weights.
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(source, 1, dmRig::PLAYBACK_LOOP_FORWARD, 0, 0, 1));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.75f));
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::PlayAnimation(follower, 2, dmRig::PLAYBACK_LOOP_FORWARD, 1, 0, 1));
+    dmRig::DeletePoseSource(m_Context, source);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0));
+    EXPECT_NEAR(0.75f, weights[0], RIG_EPSILON_FLOAT);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.5f));
+    EXPECT_NEAR(0.375f, weights[0], RIG_EPSILON_FLOAT);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::Update(m_Context, 0.5f));
+    ASSERT_NEAR(0, weights[0], RIG_EPSILON_FLOAT);
+    dmRig::ReleaseAnimationLayer(layer);
+    ASSERT_EQ(dmRig::RESULT_OK, dmRig::InstanceDestroy(m_Context, follower));
+    DeleteRigData(mesh, 0, 0);
 }
 
 static dmRigDDF::AnimationSet* NewEmptyAnimationSet()

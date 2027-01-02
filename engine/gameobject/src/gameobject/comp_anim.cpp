@@ -620,6 +620,7 @@ namespace dmGameObject
                     {
                         PropertyDesc desc;
                         PropertyOptions property_opt;
+                        property_opt.m_IsAnimation = true;
                         AddPropertyOptionsIndex(&property_opt, 0);
 
                         GetProperty(anim.m_Instance, anim.m_ComponentId, anim.m_PropertyId, property_opt, desc);
@@ -921,6 +922,7 @@ namespace dmGameObject
     {
         PropertyDesc prop_desc;
         PropertyOptions property_opt;
+        property_opt.m_IsAnimation = true;
         AddPropertyOptionsIndex(&property_opt, 0);
 
         if (collection == 0 || GetCollection(instance) != collection)
@@ -1005,6 +1007,7 @@ namespace dmGameObject
 
         PropertyDesc prop_desc;
         PropertyOptions property_opt;
+        property_opt.m_IsAnimation = true;
         AddPropertyOptionsIndex(&property_opt, 0);
         if (collection == 0 || GetCollection(instance) != collection)
             return PROPERTY_RESULT_INVALID_INSTANCE;

@@ -2675,6 +2675,81 @@ TEST_F(ModelTest, AnimationLayerContextRestart)
                           "model.destroy_animation_layer(current)\n"));
 }
 
+static void ReplaceFoxSkeleton(dmResource::HFactory factory, dmGameSystem::RigSceneResource* scene)
+{
+    dmRigDDF::Skeleton* skeleton = scene->m_SkeletonRes->m_Skeleton;
+    dmRigDDF::Bone original = skeleton->m_Bones[0];
+    skeleton->m_Bones[0].m_Length = 123.0f;
+    skeleton->m_Bones[0].m_InverseBindPose.SetTranslation(Vector3(7, 0, 0));
+    dmArray<uint8_t> bytes;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(skeleton, dmRigDDF::Skeleton::m_DDFDescriptor, bytes));
+    skeleton->m_Bones[0] = original;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(factory, dmHashString64("/model/fox.skeletonc"), bytes.Begin(), bytes.Size()));
+}
+
+// Recreating the skeleton must refresh the bind pose and keep existing bone objects alive after deferred deletes.
+TEST_F(ModelTest, ReloadModelSkeleton)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance owner = Spawn(m_Factory, m_Collection, "/model/benchmark_animated.goc", dmHashString64("/fox"));
+    ASSERT_NE((dmGameObject::HInstance)0, owner);
+    uint32_t type;
+    dmGameObject::HComponent component;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(owner, dmHashString64("model"), &type, &component, 0));
+    dmGameSystem::HModelComponent model = (dmGameSystem::HModelComponent)component;
+    dmGameSystem::RigSceneResource* scene = dmGameSystem::CompModelGetModelResource(model)->m_RigScene;
+    dmGameObject::HInstance root = dmGameSystem::CompModelGetNodeInstance(model, 0);
+    ASSERT_NE((dmGameObject::HInstance)0, root);
+    ReplaceFoxSkeleton(m_Factory, scene);
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(7.0f, scene->m_BindPose[0].m_ModelToLocal.getTranslation().getX());
+    ASSERT_EQ(root, dmGameSystem::CompModelGetNodeInstance(model, 0));
+    ASSERT_TRUE(dmGameObject::IsBone(root));
+    dmGameObject::Delete(m_Collection, owner, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// Reloading bones in another order must keep attachments on their named bone, even after deferred deletes.
+TEST_F(ModelTest, ReloadReorderedModelBones)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance owner = Spawn(m_Factory, m_Collection, "/model/benchmark_animated.goc", dmHashString64("/fox"));
+    ASSERT_NE((dmGameObject::HInstance)0, owner);
+    uint32_t type;
+    dmGameObject::HComponent component;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(owner, dmHashString64("model"), &type, &component, 0));
+    dmGameSystem::HModelComponent model = (dmGameSystem::HModelComponent)component;
+    dmGameSystem::SkeletonResource* resource = dmGameSystem::CompModelGetModelResource(model)->m_RigScene->m_SkeletonRes;
+    dmhash_t right = dmHashString64("b_RightHand_08");
+    dmhash_t left = dmHashString64("b_LeftHand_011");
+    uint32_t a = *resource->m_BoneIndices.Get(right);
+    uint32_t b = *resource->m_BoneIndices.Get(left);
+    dmGameObject::HInstance hand = dmGameSystem::CompModelGetNodeInstance(model, a);
+    dmGameObject::HInstance attachment = dmGameObject::New(m_Collection, 0);
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::SetParent(attachment, hand));
+
+    dmRigDDF::Skeleton* skeleton = resource->m_Skeleton;
+    skeleton->m_Bones[a].m_Id = left;
+    skeleton->m_Bones[b].m_Id = right;
+    dmArray<uint8_t> bytes;
+    ASSERT_EQ(dmDDF::RESULT_OK, dmDDF::SaveMessageToArray(skeleton, dmRigDDF::Skeleton::m_DDFDescriptor, bytes));
+    skeleton->m_Bones[a].m_Id = right;
+    skeleton->m_Bones[b].m_Id = left;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::SetResource(m_Factory, dmHashString64("/model/fox.skeletonc"), bytes.Begin(), bytes.Size()));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(b, *resource->m_BoneIndices.Get(right));
+    ASSERT_EQ(hand, dmGameSystem::CompModelGetNodeInstance(model, b));
+    ASSERT_EQ(hand, dmGameObject::GetParent(attachment));
+    ASSERT_EQ(dmGameSystem::CompModelGetNodeInstance(model, resource->m_Skeleton->m_Bones[b].m_Parent), dmGameObject::GetParent(hand));
+    dmGameObject::Delete(m_Collection, attachment, false);
+    dmGameObject::Delete(m_Collection, owner, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
 // Verifies resource reload releases active layer and base callbacks before recreating the rig.
 TEST_F(ModelTest, AnimationLayersReload)
 {
@@ -2684,6 +2759,95 @@ TEST_F(ModelTest, AnimationLayersReload)
     ASSERT_TRUE(RunString(m_Scriptlibcontext.m_LuaState, "assert(animation_layer_callbacks.teardown_base and animation_layer_callbacks.teardown_layer)"));
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/model/fox.modelc", 0));
     ASSERT_TRUE(RunString(m_Scriptlibcontext.m_LuaState, "collectgarbage('collect'); assert(next(animation_layer_callbacks) == nil)"));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// Verify channel membership, layers, callback ownership and safe removal during dispatch.
+TEST_F(ModelTest, AnimationChannels)
+{
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/model/script_model_animation_channels.goc", dmHashString64("/go"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, go);
+    ASSERT_TRUE(UpdateAndWaitUntilDone(m_Scriptlibcontext, m_Collection, &m_UpdateContext, false, "animation_channels_done", 5));
+    dmGameObject::Delete(m_Collection, go, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// The remaining follower has no clips of its own. Deleting the source must drop its callback but retain its clips.
+TEST_F(ModelTest, AnimationChannelSourceLifetime)
+{
+    dmGameObject::HInstance source = Spawn(m_Factory, m_Collection, "/model/script_model_animation_channels.goc", dmHashString64("/source"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, source);
+    dmGameObject::HInstance follower = Spawn(m_Factory, m_Collection, "/model/script_model_animation_follower.goc", dmHashString64("/follower"), 0, Point3(0, 0, 0), Quat(0, 0, 0, 1), Vector3(1, 1, 1));
+    ASSERT_NE(0, follower);
+    dmGameObject::Delete(m_Collection, source, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(UpdateAndWaitUntilDone(m_Scriptlibcontext, m_Collection, &m_UpdateContext, false, "animation_channels_done", 5));
+    dmGameObject::Delete(m_Collection, follower, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// A local cancel must not undo an immediate join. Retained shared layers must remain addressable by name.
+TEST_F(ModelTest, AnimationChannelTransitions)
+{
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/model/script_model_animation_channels.goc", dmHashString64("/transitions"));
+    ASSERT_NE((dmGameObject::HInstance)0, go);
+    ASSERT_TRUE(UpdateAndWaitUntilDone(m_Scriptlibcontext, m_Collection, &m_UpdateContext, false, "animation_channels_done", 5));
+    dmGameObject::Delete(m_Collection, go, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// A disabled rig must stay paused after reload, and a new channel must use the replacement skeleton and bind pose.
+TEST_F(ModelTest, AnimationChannelReload)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance owner = Spawn(m_Factory, m_Collection, "/model/benchmark_animated.goc", dmHashString64("/fox"));
+    ASSERT_NE((dmGameObject::HInstance)0, owner);
+    dmGameObject::HComponent component;
+    dmGameObject::HComponentWorld world;
+    uint32_t type;
+    ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(owner, dmHashString64("model"), &type, &component, &world));
+    dmGameSystem::HModelComponent model = (dmGameSystem::HModelComponent)component;
+    dmGameSystem::HModelWorld models = (dmGameSystem::HModelWorld)world;
+    dmMessage::URL receiver;
+    receiver.m_Socket = dmGameObject::GetMessageSocket(m_Collection);
+    receiver.m_Path = dmGameObject::GetIdentifier(owner);
+    receiver.m_Fragment = dmHashString64("model");
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmGameObjectDDF::Disable::m_DDFDescriptor->m_NameHash, 0, (uintptr_t)dmGameObjectDDF::Disable::m_DDFDescriptor, 0, 0, 0));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::ReloadResource(m_Factory, "/model/fox.modelc", 0));
+
+    dmhash_t group = dmHashString64("crowd");
+    dmGameSystem::ModelAnimationParams play = {};
+    play.m_AnimationId = dmHashString64("Walk");
+    play.m_Playback = dmRig::PLAYBACK_LOOP_FORWARD;
+    play.m_PlaybackRate = 1;
+    ASSERT_EQ(dmRig::RESULT_OK, dmGameSystem::CompModelPlayChannelAnimation(models, group, model, play, 0));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    dmGameSystem::ModelAnimationChannel* channel = dmGameSystem::CompModelFindChannel(models, group);
+    ASSERT_NE((dmGameSystem::ModelAnimationChannel*)0, channel);
+    ASSERT_EQ(0.0f, dmRig::GetCursor(dmGameSystem::CompModelGetChannelRig(channel), true));
+
+    dmGameSystem::RigSceneResource* scene = dmGameSystem::CompModelGetModelResource(model)->m_RigScene;
+    ReplaceFoxSkeleton(m_Factory, scene);
+    ASSERT_EQ((dmGameSystem::ModelAnimationChannel*)0, dmGameSystem::CompModelFindChannel(models, group));
+    ASSERT_EQ(7.0f, scene->m_BindPose[0].m_ModelToLocal.getTranslation().getX());
+    ASSERT_EQ(dmRig::RESULT_OK, dmGameSystem::CompModelPlayChannelAnimation(models, group, model, play, 0));
+    channel = dmGameSystem::CompModelFindChannel(models, group);
+    ASSERT_NE((dmGameSystem::ModelAnimationChannel*)0, channel);
+    dmRig::HRigInstance rig = dmGameSystem::CompModelGetChannelRig(channel);
+    ASSERT_EQ(123.0f, (*dmRig::GetPose(rig))[0].m_Length);
+    ASSERT_EQ(dmMessage::RESULT_OK, dmMessage::Post(0, &receiver, dmGameObjectDDF::Enable::m_DDFDescriptor->m_NameHash, 0, (uintptr_t)dmGameObjectDDF::Enable::m_DDFDescriptor, 0, 0, 0));
+    ASSERT_TRUE(dmGameObject::Update(m_Collection, &m_UpdateContext));
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
+    ASSERT_GT(dmRig::GetCursor(rig, true), 0.0f);
+    ASSERT_TRUE(dmGameObject::IsBone(dmGameSystem::CompModelGetNodeInstance(model, 0)));
+    dmGameObject::Delete(m_Collection, owner, false);
+    ASSERT_TRUE(dmGameObject::PostUpdate(m_Collection));
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
 }
 
@@ -2724,9 +2888,15 @@ static void PlayModelAnimationOnce(dmGameObject::HInstance instance, ModelAnimat
     ASSERT_EQ(dmGameObject::RESULT_OK, dmGameObject::GetComponent(instance, dmHashString64("model"), &type, &component, &world));
 
     // Start at the end so the next rig update delivers the completion event.
-    ASSERT_EQ(dmRig::RESULT_OK, dmGameSystem::CompModelPlayAnimation((dmGameSystem::HModelWorld)world, (dmGameSystem::HModelComponent)component,
-                                                                     dmHashString64("Run"), dmRig::PLAYBACK_ONCE_FORWARD, 0.0f, 1.0f, 1.0f,
-                                                                     CountModelAnimationCompletion, counts, 0, CountModelAnimationCallbackDestruction, 0));
+    dmGameSystem::ModelAnimationParams play = {};
+    play.m_AnimationId = dmHashString64("Run");
+    play.m_Playback = dmRig::PLAYBACK_ONCE_FORWARD;
+    play.m_Offset = 1.0f;
+    play.m_PlaybackRate = 1.0f;
+    play.m_Callback = CountModelAnimationCompletion;
+    play.m_CallbackContext = counts;
+    play.m_DestroyCallback = CountModelAnimationCallbackDestruction;
+    ASSERT_EQ(dmRig::RESULT_OK, dmGameSystem::CompModelPlayAnimation((dmGameSystem::HModelWorld)world, (dmGameSystem::HModelComponent)component, play, 0));
 }
 
 // Deleting a model must release only its own pending callback and overrides.

@@ -1,4 +1,4 @@
-// Copyright 2020-2026 The Defold Foundation
+// Copyright 2020-2027 The Defold Foundation
 // Copyright 2014-2020 King
 // Copyright 2009-2014 Ragnar Svensson, Christian Murray
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
@@ -64,6 +64,14 @@ namespace dmRig
     Result          PlayAnimation(HRigInstance instance, HAnimationLayer layer, dmhash_t animation_id, RigPlayback playback, float blend_duration, float offset, float playback_rate, AnimationLayerError* error);
     // Remove one layer without stopping base playback or other layers.
     Result          CancelAnimation(HRigInstance instance, HAnimationLayer layer);
+
+    // A mesh-free player evaluated before its followers. The caller retains the
+    // skeleton, animation set and bind pose until all followers have detached.
+    HRigInstance NewPoseSource(HRigContext context, HRigInstance model, const dmArray<RigBone>* bind_pose);
+    void         DeletePoseSource(HRigContext context, HRigInstance source);
+    // A null source detaches, keeping the last shared pose under any private layers.
+    // Successfully starting independent base playback also detaches the follower.
+    void         SetPoseSource(HRigInstance instance, HRigInstance source);
 
     /**
      * Gets the pose matrix cache data pointer and number of matrices in the cache
