@@ -165,25 +165,26 @@
     "shaders/cubemap.vp"
     "shaders/cubemap.fp"))
 
-(def infinity-grid-local-space
-  (editor-shader
-    {:coordinate-space :coordinate-space-local
-     :uniforms {"mtx_world_view_proj" :world-view-proj
-                "mtx_world_view" :world-view
-                "fog_color" :fog-color
-                "fog_parameters" :fog-parameters}}
-    "shaders/infinity-grid.vp"
-    "shaders/infinity-grid.fp"))
-
 (def infinity-grid-world-space
   (editor-shader
     {:coordinate-space :coordinate-space-world
      :uniforms {"mtx_world_view_proj" :view-proj
                 "mtx_world_view" :view
-                "fog_color" :fog-color
                 "fog_parameters" :fog-parameters}}
     "shaders/infinity-grid.vp"
     "shaders/infinity-grid.fp"))
+
+(def infinity-grid-plane
+  (editor-shader
+    {:coordinate-space :coordinate-space-local
+     :uniforms {"mtx_world_view_proj" :world-view-proj
+                "mtx_world_view" :world-view
+                "grid_color" :grid-color
+                "grid_tier" :grid-tier
+                "grid_bounds" :grid-bounds
+                "fog_parameters" :fog-parameters}}
+    "shaders/infinity-grid-plane.vp"
+    "shaders/infinity-grid-plane.fp"))
 
 (def mesh-preview-local-space
   (editor-shader

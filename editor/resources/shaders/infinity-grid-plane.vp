@@ -1,0 +1,18 @@
+#version 140
+
+in highp vec3 position;
+
+uniform vertex_uniforms {
+    highp mat4 mtx_world_view_proj;
+    highp mat4 mtx_world_view;
+};
+
+out highp vec2 var_plane_position;
+out highp vec3 var_eye_space_position;
+
+void main() {
+    vec4 local_position = vec4(position, 1.0);
+    var_plane_position = position.xy;
+    var_eye_space_position = (mtx_world_view * local_position).xyz;
+    gl_Position = mtx_world_view_proj * local_position;
+}
