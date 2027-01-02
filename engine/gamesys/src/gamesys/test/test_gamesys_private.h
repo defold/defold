@@ -26,6 +26,7 @@
 
 #include <render/font/fontmap.h>
 #include <graphics/graphics_ddf.h>
+#include <graphics/null/graphics_null_private.h>
 #include <platform/window.hpp>
 
 #include "gamesys/resources/res_compute.h"
@@ -81,6 +82,32 @@
 #include <dmsdk/gamesys/resources/res_model.h>
 
 #include <sound/sound.h>
+
+static inline void ReloadResources(dmRender::HRenderContext render_context)
+{
+    ASSERT_TRUE(dmRender::StartResourceReload(render_context, 0, 0));
+    for (uint32_t i = 0; i < 10000 && dmRender::IsRenderPaused(render_context); ++i)
+    {
+        dmRender::UpdateResourceReload(render_context, 0.0f);
+    }
+    ASSERT_FALSE(dmRender::IsRenderPaused(render_context));
+}
+
+static inline void LoseAndRestoreGraphicsContext(dmRender::HRenderContext render_context)
+{
+    dmGraphics::NullContext* null_context = (dmGraphics::NullContext*)dmRender::GetGraphicsContext(render_context);
+    null_context->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_LOST;
+    dmRender::UpdateContextEvents(render_context);
+    null_context->m_PendingContextEvent = dmGraphics::CONTEXT_EVENT_RESTORED;
+    dmRender::UpdateContextEvents(render_context);
+    ReloadResources(render_context);
+}
+
+static inline bool GetGraphicsRestoreOrder(dmResource::HFactory factory, const char* extension, uint8_t* order)
+{
+    HResourceType type;
+    return ResourceGetTypeFromExtension(factory, extension, &type) == RESOURCE_RESULT_OK && ResourceTypeGetGraphicsRestoreOrder(type, order);
+}
 
 // Keep the shader setup for headless gamesys tests inside the gamesys test library.
 struct TestShaderDesc

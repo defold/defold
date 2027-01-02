@@ -18,6 +18,7 @@
 #include <dlib/thread.h>
 #include <dmsdk/gameobject/res_collection.h>
 #include <font/render/text_arc.h>
+#include <graphics/null/graphics_null_private.h>
 #include <script/script_instance.h>
 
 using namespace dmVMath;
@@ -544,6 +545,38 @@ TEST_F(GuiTest, GuiFlipbookAnim)
     }
 
     ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// Nodes without a texture sample the GUI world's white texture, which is not a resource, so the resource reload
+// doesn't upload it again. Verifies that the world uploads it before the first frame drawn on a restored context, and
+// only then. Guards against solid-color box and pie nodes turning black or disappearing after a context restore, and
+// against an upload in every later frame.
+TEST_F(GuiTest, WhiteTextureGraphicsContextRestored)
+{
+    uint32_t component_type_index     = dmGameObject::GetComponentTypeIndex(m_Collection, dmHashString64("guic"));
+    dmGameSystem::GuiWorld* gui_world = (dmGameSystem::GuiWorld*) dmGameObject::GetWorld(m_Collection, component_type_index);
+    ASSERT_NE((dmGameSystem::GuiWorld*) 0, gui_world);
+
+    dmGraphics::NullContext* null_context = (dmGraphics::NullContext*) m_GraphicsContext;
+    dmGraphics::NullTexture* white_texture = dmGraphics::GetAssetFromContainer<dmGraphics::NullTexture>(null_context->m_BaseContext.m_AssetHandleContainer, gui_world->m_WhiteTexture);
+    ASSERT_EQ(null_context->m_GpuGeneration, white_texture->m_GpuGeneration);
+
+    LoseAndRestoreGraphicsContext(m_RenderContext);
+    ASSERT_NE(null_context->m_GpuGeneration, white_texture->m_GpuGeneration);
+
+    dmRender::RenderListBegin(m_RenderContext);
+    ASSERT_TRUE(dmGameObject::Render(m_Collection));
+    dmRender::RenderListEnd(m_RenderContext);
+    ASSERT_EQ(null_context->m_GpuGeneration, white_texture->m_GpuGeneration);
+    ASSERT_EQ(2u, dmGraphics::GetTextureWidth(m_GraphicsContext, gui_world->m_WhiteTexture));
+    ASSERT_EQ(2u, dmGraphics::GetTextureHeight(m_GraphicsContext, gui_world->m_WhiteTexture));
+
+    // An upload would set the current generation again
+    --white_texture->m_GpuGeneration;
+    dmRender::RenderListBegin(m_RenderContext);
+    ASSERT_TRUE(dmGameObject::Render(m_Collection));
+    dmRender::RenderListEnd(m_RenderContext);
+    ASSERT_NE(null_context->m_GpuGeneration, white_texture->m_GpuGeneration);
 }
 
 // Tests the different types of textures (atlas, texture, dynamic)
@@ -1456,7 +1489,7 @@ TEST_F(FontTest, DynamicFontPrewarmedGlyphsFitCacheRows)
     ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/font/dyn_negative_ascent.fontc", (void**)&font));
     dmRender::HFontMap font_map = dmGameSystem::ResFontGetHandle(font);
     HFont hfont = FontCollectionGetFont(dmRender::GetFontCollection(font_map), 0);
-    dmRender::UpdateCacheTexture(font_map);
+    dmRender::UpdateCacheTexture(font_map, dmRender::GetGraphicsContextVersion(m_RenderContext));
 
     bool used_next_row = false;
     for (uint32_t codepoint = '!'; codepoint <= '~'; ++codepoint)
@@ -1524,7 +1557,7 @@ TEST_F(FontTest, DynamicFontFirstBitmapHasNegativeAscent)
             ASSERT_EQ(19, dmRender::TestGetFontCacheState(font_map).m_CacheCellHeight);
         }
 
-        dmRender::UpdateCacheTexture(font_map);
+        dmRender::UpdateCacheTexture(font_map, dmRender::GetGraphicsContextVersion(m_RenderContext));
         // Raising the baseline for a new glyph must still leave room for earlier glyphs.
         for (uint32_t j = 0; j <= i; ++j)
         {
@@ -1708,6 +1741,72 @@ TEST_F(FontTest, VectorFontBitmapPrewarmUsesFontResourceSize)
     ASSERT_GT(glyph->m_Outline.m_CommandCount, 0u);
     ASSERT_NE((const uint8_t*)0, glyph->m_Bitmap.m_Data);
 
+    dmResource::Release(m_Factory, font);
+}
+
+// The glyph cache texture loses its glyphs with the graphics context, so the next text drawn must empty
+// the cache of the same font map: the glyphs are then uploaded again. Replacing the font map instead would
+// drop the state set on it at runtime. A reload without a loss and the frames after the restore keep the glyphs,
+// otherwise they would be uploaded every frame.
+TEST_F(FontTest, GraphicsContextRestoreEmptiesGlyphCache)
+{
+    const char path[] = "/font/valid_font.fontc";
+    dmGameSystem::FontResource* font = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&font));
+
+    dmRender::HFontMap font_map = dmGameSystem::ResFontGetHandle(font);
+    HFont hfont = FontCollectionGetFont(dmRender::GetFontCollection(font_map), 0);
+    dmRender::UpdateCacheTexture(font_map, dmRender::GetGraphicsContextVersion(m_RenderContext));
+    FontGlyph* glyph = 0;
+    ASSERT_EQ(FONT_RESULT_OK, GetGlyph(font_map, hfont, 'A', &glyph));
+    int32_t offset_y = dmRender::TestGetFontCacheState(font_map).m_CacheCellMaxAscent - (int32_t)glyph->m_Ascent;
+    uint64_t key = dmRender::MakeGlyphIndexKey(hfont, glyph->m_GlyphIndex);
+    ASSERT_NE((dmRender::CacheGlyph*)0, dmRender::AddGlyphToCache(font_map, 1, key, glyph, offset_y));
+    ASSERT_TRUE(dmRender::IsInCache(font_map, key));
+
+    ReloadResources(m_RenderContext);
+    dmRender::UpdateCacheTexture(font_map, dmRender::GetGraphicsContextVersion(m_RenderContext));
+    ASSERT_TRUE(dmRender::IsInCache(font_map, key));
+
+    LoseAndRestoreGraphicsContext(m_RenderContext);
+    ASSERT_EQ(font_map, dmGameSystem::ResFontGetHandle(font));
+    ASSERT_TRUE(dmRender::IsInCache(font_map, key));
+    dmRender::UpdateCacheTexture(font_map, dmRender::GetGraphicsContextVersion(m_RenderContext));
+    ASSERT_FALSE(dmRender::IsInCache(font_map, key));
+
+    ASSERT_NE((dmRender::CacheGlyph*)0, dmRender::AddGlyphToCache(font_map, 2, key, glyph, offset_y));
+    dmRender::UpdateCacheTexture(font_map, dmRender::GetGraphicsContextVersion(m_RenderContext));
+    ASSERT_TRUE(dmRender::IsInCache(font_map, key));
+
+    dmResource::Release(m_Factory, font);
+}
+
+// A runtime font has no cache cell size until its first glyph is generated. Verifies that text drawn with such a font
+// after a restore uploads the empty texture once and leaves the cache alone, and that a font created after the restore
+// isn't uploaded again. Guards against drawing with a lost texture, and against dividing by the cell size, which crashes
+// on x86 and wasm.
+TEST_F(FontTest, GraphicsContextRestoreOfUnusedFont)
+{
+    dmGameSystem::FontResource* font = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/font/dyn_negative_ascent_empty.fontc", (void**)&font));
+    dmRender::HFontMap font_map = dmGameSystem::ResFontGetHandle(font);
+    ASSERT_EQ(0, dmRender::TestGetFontCacheState(font_map).m_CacheCellHeight);
+
+    LoseAndRestoreGraphicsContext(m_RenderContext);
+    dmRender::UpdateCacheTexture(font_map, dmRender::GetGraphicsContextVersion(m_RenderContext));
+    ASSERT_FALSE(dmRender::TestGetFontCacheState(font_map).m_HasCache);
+    dmGraphics::NullContext* null_context = (dmGraphics::NullContext*)dmRender::GetGraphicsContext(m_RenderContext);
+    dmGraphics::HTexture texture = dmRender::GetFontMapTexture(font_map);
+    ASSERT_EQ(null_context->m_GpuGeneration, dmGraphics::GetAssetFromContainer<dmGraphics::NullTexture>(null_context->m_BaseContext.m_AssetHandleContainer, texture)->m_GpuGeneration);
+    dmRender::UpdateCacheTexture(font_map, dmRender::GetGraphicsContextVersion(m_RenderContext));
+    ASSERT_EQ(texture, dmRender::GetFontMapTexture(font_map));
+    dmResource::Release(m_Factory, font);
+
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, "/font/dyn_negative_ascent_empty.fontc", (void**)&font));
+    font_map = dmGameSystem::ResFontGetHandle(font);
+    texture = dmRender::GetFontMapTexture(font_map);
+    dmRender::UpdateCacheTexture(font_map, dmRender::GetGraphicsContextVersion(m_RenderContext));
+    ASSERT_EQ(texture, dmRender::GetFontMapTexture(font_map));
     dmResource::Release(m_Factory, font);
 }
 

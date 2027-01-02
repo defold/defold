@@ -73,6 +73,7 @@ namespace dmGameSystem
         // and vertbuffer for this buffer resource instead.
         dmGraphics::HVertexDeclaration  m_VertexDeclaration;
         uint32_t                        m_BufferVersion;
+        uint32_t                        m_GraphicsContextVersion; // The version the vertex buffer was last updated with
         // The acquired buffer can differ from the current resource after a reload.
         dmhash_t                        m_VertexBufferResourceHash;
 
@@ -185,7 +186,7 @@ namespace dmGameSystem
         info->m_RefCount++;
     }
 
-    static uint32_t CalcBufferVersion(const MeshComponent* component, BufferResource* br)
+    static uint32_t CalcBufferVersion(const MeshWorld* world, BufferResource* br)
     {
         HashState32 state;
         dmHashInit32(&state, false);
@@ -194,6 +195,8 @@ namespace dmGameSystem
         dmBuffer::GetContentVersion(br->m_Buffer, &version);
         dmHashUpdateBuffer32(&state, &br->m_Buffer, sizeof(br->m_Buffer)); // The handle is not a pointer, but a version+index
         dmHashUpdateBuffer32(&state, &version, sizeof(version));
+        uint32_t context_version = dmRender::GetGraphicsContextVersion(world->m_RenderContext);
+        dmHashUpdateBuffer32(&state, &context_version, sizeof(context_version));
 
         return dmHashFinal32(&state);
     }
@@ -326,6 +329,7 @@ namespace dmGameSystem
     {
         bool local = dmRender::GetMaterialVertexSpace(GetMaterial(component, component->m_Resource)) == dmRenderDDF::MaterialDesc::VERTEX_SPACE_LOCAL;
         BufferResource* br = GetBufferResource(component);
+        component->m_GraphicsContextVersion = dmRender::GetGraphicsContextVersion(world->m_RenderContext);
         if (component->m_HasVertexBuffer && (!local || component->m_VertexBufferResourceHash != br->m_NameHash))
             ReleaseComponentVertexBuffer(world, component);
 
@@ -339,7 +343,7 @@ namespace dmGameSystem
             }
 
             // The contents or underlying buffer handle can change without changing its resource name.
-            component->m_BufferVersion = CalcBufferVersion(component, br);
+            component->m_BufferVersion = CalcBufferVersion(world, br);
             UpdateVertexBuffer(world, br, component->m_BufferVersion);
         }
     }
@@ -896,6 +900,7 @@ namespace dmGameSystem
 
         const dmArray<MeshComponent*>& components = world->m_Components.GetRawObjects();
         const uint32_t count = components.Size();
+        const uint32_t context_version = dmRender::GetGraphicsContextVersion(render_context);
 
         uint32_t num_enabled = 0;
         for (uint32_t i = 0; i < count; ++i)
@@ -906,6 +911,11 @@ namespace dmGameSystem
             if (!enabled)
                 continue;
             ++num_enabled;
+            // It can be enabled after the update, e.g. from late_update()
+            if (component.m_GraphicsContextVersion != context_version)
+            {
+                UpdateComponentVertexBuffer(world, &component);
+            }
             dmRender::SetBatchKey(render_context, component.m_RenderItem, component.m_MixedHash);
             dmRender::SetMaterial(render_context, component.m_RenderItem, GetMaterial(&component, component.m_Resource));
 

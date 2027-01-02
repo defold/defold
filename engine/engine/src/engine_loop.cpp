@@ -19,6 +19,16 @@
 
 #ifdef __EMSCRIPTEN__
     #include <emscripten/emscripten.h>
+
+// The canvas keeps its WebGL context across a reboot, lost or not
+EM_JS(int, dmEngineIsCanvasContextLost, (), {
+    var canvas = Module['canvas'];
+    if (!canvas) {
+        return 0;
+    }
+    var gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    return (gl && gl.isContextLost()) ? 1 : 0;
+});
 #endif
 
 namespace dmEngine
@@ -58,6 +68,9 @@ namespace dmEngine
     {
         const RunLoopParams*    m_Params;
         void*                   m_Engine;
+        // The arguments of sys.reboot(), copied before the old engine is destroyed
+        int                     m_Argc;
+        char**                  m_Argv;
     };
 
     static void PerformStep(void* context);
@@ -91,6 +104,8 @@ namespace dmEngine
             StepContext ctx;
             ctx.m_Params = params;
             ctx.m_Engine = engine;
+            ctx.m_Argc = 0;
+            ctx.m_Argv = 0;
             // Won't return from this call
             emscripten_set_main_loop_arg(PerformStep, &ctx, 0, 1);
 #else
@@ -141,6 +156,46 @@ namespace dmEngine
 #endif // iOS
 
 #if defined(__EMSCRIPTEN__)
+    static int Reboot(StepContext* ctx)
+    {
+        ctx->m_Engine = ctx->m_Params->m_EngineCreate(ctx->m_Argc, ctx->m_Argv);
+
+        for (int i = 0; i < ctx->m_Argc; ++i)
+            free(ctx->m_Argv[i]);
+        free(ctx->m_Argv);
+        ctx->m_Argc = 0;
+        ctx->m_Argv = 0;
+
+        if (!ctx->m_Engine)
+        {
+            dmLogError("Engine failed to reboot");
+            return 1;
+        }
+        return 0;
+    }
+
+    static void WaitForContextAndReboot(void* _ctx)
+    {
+        StepContext* ctx = (StepContext*)_ctx;
+        if (dmEngineIsCanvasContextLost())
+        {
+            return;
+        }
+
+        dmCrash::SetEnabled(false); // because emscripten_cancel_main_loop throws an 'unwind' exception (emscripten issue #11682)
+        emscripten_pause_main_loop();
+        emscripten_cancel_main_loop();
+
+        int exit_code = Reboot(ctx);
+        if (exit_code == 0)
+        {
+            // Won't return from this
+            emscripten_set_main_loop_arg(PerformStep, ctx, 0, 1);
+        }
+        dmLogInfo("Engine exited with code %d", exit_code);
+        exit(exit_code);
+    }
+
     static void PreStepEmscripten(void* _ctx)
     {
         StepContext* ctx = (StepContext*)_ctx;
@@ -157,31 +212,28 @@ namespace dmEngine
             emscripten_pause_main_loop(); // stop further callbacks
             emscripten_cancel_main_loop(); // Causes an exception (emscripten issue #11682)
 
+            if (RESULT_REBOOT == result)
+            {
+                params->m_EngineGetResult(engine, NULL, NULL, &ctx->m_Argc, &ctx->m_Argv);
+            }
+
             params->m_EngineDestroy(engine);
             engine = 0;
 
             if (RESULT_REBOOT == result)
             {
-                // Only request argc/argv when actually rebooting
-                int argc = 0;
-                char** argv = NULL;
-                params->m_EngineGetResult(engine, NULL, NULL, &argc, &argv);
-
-                ctx->m_Engine = params->m_EngineCreate(argc, argv);
-
-                // Free argv allocated within dmEngineGetResult
-                for (int i = 0; i < argc; ++i)
-                    free(argv[i]);
-                free(argv);
-
-                if (ctx->m_Engine)
+                if (dmEngineIsCanvasContextLost())
+                {
+                    // An engine created on the lost context would keep the objects and the limits of that context
+                    dmLogInfo("Rebooting once the graphics context is restored");
+                    // Won't return from this
+                    emscripten_set_main_loop_arg(WaitForContextAndReboot, ctx, 0, 1);
+                }
+                exit_code = Reboot(ctx);
+                if (exit_code == 0)
                 {
                     // Won't return from this
                     emscripten_set_main_loop_arg(PerformStep, ctx, 0, 1);
-                }
-                else {
-                    dmLogError("Engine failed to reboot");
-                    exit_code = 1;
                 }
             }
 

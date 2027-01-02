@@ -1129,6 +1129,42 @@ TEST(dmResource, Builtins)
     dmResource::DeleteFactory(factory);
 }
 
+// The builtins archive stays mounted after startup, so it must rank below the game archive. Verifies that
+// a file in both archives is read from the game archive, and that a file only in the builtins archive is
+// still found. Guards against the copies built with the engine shadowing the files the game was built with,
+// such as the shader programs of project materials that reuse builtin shaders.
+TEST(dmResource, BuiltinsRankBelowBaseArchive)
+{
+    dmResource::NewFactoryParams params;
+    params.m_MaxResources = 16;
+
+    params.m_ArchiveIndex.m_Data    = (const void*) RESOURCES_ARCI;
+    params.m_ArchiveIndex.m_Size    = RESOURCES_ARCI_SIZE;
+
+    params.m_ArchiveData.m_Data     = (const void*) RESOURCES_ARCD;
+    params.m_ArchiveData.m_Size     = RESOURCES_ARCD_SIZE;
+
+    params.m_ArchiveManifest.m_Data = (const void*) RESOURCES_DMANIFEST;
+    params.m_ArchiveManifest.m_Size = RESOURCES_DMANIFEST_SIZE;
+
+    dmResource::HFactory factory = dmResource::NewFactory(&params, "build/src/test/overrides");
+    ASSERT_NE((void*) 0, factory);
+
+    dmResource::RegisterType(factory, "adc", 0, 0, AdResourceCreate, 0, AdResourceDestroy, 0);
+
+    const char* override_content = "this is an override";
+    void*       resource;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(factory, "/archive_data/file2.adc", &resource));
+    ASSERT_EQ(0, strncmp(override_content, (const char*) resource, strlen(override_content)));
+    dmResource::Release(factory, resource);
+
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(factory, "/archive_data/file1.adc", &resource));
+    ASSERT_STREQ("file1_datafile1_datafile1_data", (const char*) resource);
+    dmResource::Release(factory, resource);
+
+    dmResource::DeleteFactory(factory);
+}
+
 struct ReloadData {
     ReloadData(): m_Old(0), m_New(0) {}
     int m_Old;

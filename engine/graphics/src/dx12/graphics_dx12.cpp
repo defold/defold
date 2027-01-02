@@ -4403,7 +4403,7 @@ namespace dmGraphics
         program->m_TextureSamplerCount    = binding_info.m_TextureCount + binding_info.m_SamplerCount;
         program->m_TotalResourcesCount    = binding_info.m_UniformBufferCount + binding_info.m_TextureCount + binding_info.m_SamplerCount + binding_info.m_StorageBufferCount; // num actual descriptors
 
-        BuildUniforms(&program->m_BaseProgram);
+        BuildUniforms(&program->m_BaseProgram, true, false);
     }
 
     static bool IsShaderCompiled(void* data, uint32_t data_size)
@@ -6024,6 +6024,16 @@ namespace dmGraphics
     static void DX12InvalidateGraphicsHandles(HContext context)
     {
         // NOP
+    }
+
+    static void DX12RecreateGraphicsHandles(HContext context)
+    {
+        // NOP
+    }
+
+    static ContextEvent DX12PollContextEvent(HContext context)
+    {
+        return CONTEXT_EVENT_NONE;
     }
 
     static GraphicsAdapterFunctionTable DX12RegisterFunctionTable()

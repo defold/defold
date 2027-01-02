@@ -163,6 +163,7 @@ namespace dmGameSystem
         uint32_t                                 m_BoxVertexStructSize;
         dmArray<BoxVertex>                       m_ClientVertexBuffer;
         dmGraphics::HTexture                     m_WhiteTexture;
+        uint32_t                                 m_WhiteTextureContextVersion; // See dmRender::GetGraphicsContextVersion
         dmParticle::HParticleContext             m_ParticleContext;
         dmGraphics::VertexAttributeInfos         m_ParticleAttributeInfos;
         uint32_t                                 m_MaxParticleFXCount;

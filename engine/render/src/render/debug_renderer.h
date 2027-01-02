@@ -33,6 +33,9 @@ namespace dmRender
      */
     void FinalizeDebugRenderer(HRenderContext render_context);
 
+    // The debug program is not a resource, so a graphics context restore reloads it here
+    void RestoreDebugRenderer(HRenderContext render_context);
+
     void ClearDebugRenderObjects(HRenderContext render_context);
 
     void FlushDebug(HRenderContext render_context, uint32_t render_order);
