@@ -918,6 +918,7 @@
 
               ^bytes bytes
               (try
+                ;; Read one extra byte to detect requests exceeding the limit.
                 (.readNBytes body (inc max-size))
                 (catch IOException _ nil))]
           (cond
