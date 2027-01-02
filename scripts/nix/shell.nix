@@ -4,54 +4,48 @@
 
 let
   jdk = pkgs.openjdk25;
+  nativeLibs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+    pkgs.glib
+    pkgs.libGL
+    pkgs.libdrm
+    pkgs.libgbm
+    pkgs.libx11
+    pkgs.libxcursor
+    pkgs.libxext
+    pkgs.libxi
+    pkgs.libxinerama
+    pkgs.libxrandr
+    pkgs.libxtst
+    pkgs.libxxf86vm
+    pkgs.openal
+  ];
 in
 pkgs.mkShell {
-  buildInputs = with pkgs; [
-    clang
-    cmake
-    git
-    glib
-    libGL
-    libxext
-    ninja
-    openal
-    jdk
-    pkg-config
-    xorg.libX11
-    xorg.libXcursor
-    xorg.libXi
-    xorg.libXinerama
-    xorg.libXrandr
-    xorg.libXtst
-    xorg.libXxf86vm
+  buildInputs =
+    nativeLibs
+    ++ (with pkgs; [
+      clang
+      cmake
+      git
+      ninja
+      jdk
+      pkg-config
 
-    (leiningen.override { jdk = jdk; })
-    (python313.withPackages (
-      ps: with ps; [
-        pip
-        virtualenv
-      ]
-    ))
-  ];
+      (leiningen.override { jdk = jdk; })
+      (python313.withPackages (
+        ps: with ps; [
+          pip
+          virtualenv
+        ]
+      ))
+    ]);
 
   shellHook = ''
+    export DEFOLD_NIX_SHELL=1
     export CC=clang
     export CXX=clang++
     export JAVA_HOME="${jdk.home}"
-    export LD_LIBRARY_PATH=${
-      pkgs.lib.makeLibraryPath [
-        pkgs.glib
-        pkgs.libGL
-        pkgs.libxext
-        pkgs.openal
-        pkgs.xorg.libX11
-        pkgs.xorg.libXcursor
-        pkgs.xorg.libXi
-        pkgs.xorg.libXinerama
-        pkgs.xorg.libXrandr
-        pkgs.xorg.libXtst
-        pkgs.xorg.libXxf86vm
-      ]
-    }:$LD_LIBRARY_PATH
+    export DEFOLD_NIX_LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath (nativeLibs ++ [ jdk.home ])}
+    export LD_LIBRARY_PATH=$DEFOLD_NIX_LD_LIBRARY_PATH''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
   '';
 }
