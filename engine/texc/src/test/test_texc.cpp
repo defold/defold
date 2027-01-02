@@ -529,7 +529,7 @@ TEST_P(TexcCompileTest, EncodeBasisU)
 TEST(TexcCompileTest, BasisUFullKTX2)
 {
     ASSERT_TRUE(basist::basisu_transcoder_supports_ktx2());
-    ASSERT_TRUE(basist::basisu_transcoder_supports_ktx2_zstd());
+    ASSERT_EQ(BASISD_SUPPORT_KTX2_ZSTD != 0, basist::basisu_transcoder_supports_ktx2_zstd());
     ASSERT_TRUE(basisu::basisu_encoder_init());
 
     basisu::image source(16, 16);
@@ -546,7 +546,9 @@ TEST(TexcCompileTest, BasisUFullKTX2)
         basist::basis_tex_format::cETC1S,
         basist::basis_tex_format::cUASTC_LDR_4x4,
         basist::basis_tex_format::cXUASTC_LDR_4x4,
+#if BASISD_SUPPORT_KTX2_ZSTD
         basist::basis_tex_format::cXUBC7,
+#endif
         basist::basis_tex_format::cUASTC_HDR_4x4,
     };
     basisu::job_pool pool(1);
@@ -558,7 +560,7 @@ TEST(TexcCompileTest, BasisUFullKTX2)
             params.m_quality_level = 128;
         params.m_pJob_pool = &pool;
         params.m_create_ktx2_file = true;
-        params.m_ktx2_uastc_supercompression = basist::KTX2_SS_ZSTANDARD;
+        params.m_ktx2_uastc_supercompression = BASISD_SUPPORT_KTX2_ZSTD ? basist::KTX2_SS_ZSTANDARD : basist::KTX2_SS_NONE;
         params.m_status_output = false;
         bool hdr = basist::basis_tex_format_is_hdr(formats[i]);
         if (hdr)
@@ -579,6 +581,42 @@ TEST(TexcCompileTest, BasisUFullKTX2)
         uint8_t decoded[16 * 16];
         basist::transcoder_texture_format output_format = hdr ? basist::transcoder_texture_format::cTFBC6H : basist::transcoder_texture_format::cTFBC7_RGBA;
         ASSERT_TRUE(transcoder.transcode_image_level(0, 0, 0, decoded, 16, output_format));
+    }
+}
+
+// Every mip must use the null packer, including sizes that normally switch to arithmetic coding.
+TEST(TexcCompileTest, XUASTCUncompressedMips)
+{
+    const uint32_t base_size = 256;
+    basisu::uint8_vec pixels(base_size * base_size * 4);
+    memset(pixels.data(), 127, pixels.size());
+    basisu::uint8_vec output(base_size * base_size);
+    dmTexc::BasisUEncodeSettings settings = {};
+    settings.m_Path = "xuastc";
+    settings.m_PixelFormat = dmTexc::PF_R8G8B8A8;
+    settings.m_OutPixelFormat = dmTexc::PF_RGBA_ASTC_4x4;
+    settings.m_NumThreads = 1;
+    settings.m_Data = pixels.data();
+    settings.m_xuastc = true;
+    settings.m_xuastc_quality = 75;
+    settings.m_xuastc_effort = 0;
+    for (uint32_t side = base_size; side > 0; side >>= 1)
+    {
+        settings.m_Width = side;
+        settings.m_Height = side;
+        settings.m_DataCount = side * side * 4;
+        uint8_t* data = 0;
+        uint32_t size = 0;
+        ASSERT_TRUE(dmTexc::BasisUEncode(&settings, &data, &size));
+
+        basist::basisu_transcoder transcoder;
+        ASSERT_TRUE(transcoder.start_transcoding(data, size));
+        basist::basisu_image_level_info info;
+        ASSERT_TRUE(transcoder.get_image_level_info(data, size, info, 0, 0));
+        EXPECT_EQ(7u, data[info.m_rgb_file_ofs]);
+        EXPECT_TRUE(transcoder.transcode_image_level(data, size, 0, 0, output.data(), output.size_u32() / 16,
+                                                     basist::transcoder_texture_format::cTFASTC_LDR_4x4_RGBA));
+        free(data);
     }
 }
 

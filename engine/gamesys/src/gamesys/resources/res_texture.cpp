@@ -404,7 +404,28 @@ namespace dmGameSystem
             {
                 num_mips = MAX_MIPMAP_COUNT;
                 dmGraphics::TextureType texture_type = TextureImageToTextureType(image_desc->m_DDFImage->m_Type);
-                output_format = dmGraphics::GetSupportedCompressionFormatForType(context, output_format, image->m_Width, image->m_Height, texture_type);
+                if (image->m_CompressionType == dmGraphics::TextureImage::COMPRESSION_TYPE_BASIS_XUASTC)
+                {
+                    if (!dmGraphics::IsTextureFormatSupportedForType(context, texture_type, original_format))
+                    {
+                        if (dmGraphics::IsTextureFormatSupportedForType(context, texture_type, dmGraphics::TEXTURE_FORMAT_RGBA_BC7))
+                        {
+                            output_format = dmGraphics::TEXTURE_FORMAT_RGBA_BC7;
+                        }
+                        else if (dmGraphics::IsTextureFormatSupportedForType(context, texture_type, dmGraphics::TEXTURE_FORMAT_RGBA_ETC2))
+                        {
+                            output_format = dmGraphics::TEXTURE_FORMAT_RGBA_ETC2;
+                        }
+                        else
+                        {
+                            output_format = dmGraphics::TEXTURE_FORMAT_RGBA;
+                        }
+                    }
+                }
+                else
+                {
+                    output_format = dmGraphics::GetSupportedCompressionFormatForType(context, output_format, image->m_Width, image->m_Height, texture_type);
+                }
 
                 if (!dmGraphics::Transcode(path, image, image_desc->m_DDFImage->m_Count, image_data_alternative, output_format, image_desc->m_DecompressedData, image_desc->m_DecompressedDataSize, &num_mips))
                 {

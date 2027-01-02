@@ -1,0 +1,187 @@
+diff --git a/transcoder/basisu.h b/transcoder/basisu.h
+index cd0f295..5984465 100644
+--- a/transcoder/basisu.h
++++ b/transcoder/basisu.h
+@@ -51,8 +51,12 @@
+ #endif
+ 
+ #ifndef BASISD_SUPPORT_UASTC_HDR
++#if defined(BASISD_SUPPORT_UASTC)
++#define BASISD_SUPPORT_UASTC_HDR BASISD_SUPPORT_UASTC
++#else
+ #define BASISD_SUPPORT_UASTC_HDR 1
+ #endif
++#endif
+ 
+ #ifndef BASISD_SUPPORT_ASTC_HDR_4X4_RT_ENC
+ #define BASISD_SUPPORT_ASTC_HDR_4X4_RT_ENC 1
+diff --git a/transcoder/basisu_transcoder.cpp b/transcoder/basisu_transcoder.cpp
+index 867f2e6..18507c2 100644
+--- a/transcoder/basisu_transcoder.cpp
++++ b/transcoder/basisu_transcoder.cpp
+@@ -437,23 +437,10 @@ namespace tc_fp_probe_detail
+ 	#define BASISD_SUPPORT_UASTC_HDR 1
+ #endif
+ 
+-// The codecs are layered: each later one reuses code from earlier ones (ETC1S, then UASTC LDR 4x4, then UASTC HDR
+-// 4x4 / ASTC HDR 6x6 / UASTC HDR 6x6i, then XUASTC LDR / XUBC7). So disabling a codec requires disabling the later
+-// ones too: UASTC=0 needs UASTC_HDR=0, which needs XUASTC=0.
+-#if BASISD_SUPPORT_XUASTC
+-	#if !BASISD_SUPPORT_UASTC_HDR
+-		// XUASTC LDR shares tables and helpers with the UASTC HDR code (astc_6x6_hdr). To drop UASTC HDR, set BASISD_SUPPORT_XUASTC to 0 too.
+-		#error BASISD_SUPPORT_UASTC_HDR must be 1 if BASISD_SUPPORT_XUASTC is 1
+-	#endif
++// XUASTC needs the shared tables and block helpers, but can omit the UASTC decoders.
++#if BASISD_SUPPORT_UASTC_HDR && !BASISD_SUPPORT_UASTC
++	#error BASISD_SUPPORT_UASTC must be 1 if BASISD_SUPPORT_UASTC_HDR is 1
+ #endif
+-
+-#if BASISD_SUPPORT_UASTC_HDR
+-	#if !BASISD_SUPPORT_UASTC
+-		// UASTC HDR's BC6H/ASTC code (and XUASTC LDR's EAC packing) use UASTC LDR 4x4 tables and helpers. To drop UASTC LDR, set BASISD_SUPPORT_UASTC_HDR (and BASISD_SUPPORT_XUASTC) to 0 too.
+-		#error BASISD_SUPPORT_UASTC must be 1 if BASISD_SUPPORT_UASTC_HDR is 1
+-	#endif
+-#endif
+-
+ // Real-time ASTC HDR 4x4 block encoder (basisu_astc_hdr_4x4_rt_enc.h/.inl). Also requires BASISD_SUPPORT_UASTC_HDR.
+ #ifndef BASISD_SUPPORT_ASTC_HDR_4X4_RT_ENC
+ 	#define BASISD_SUPPORT_ASTC_HDR_4X4_RT_ENC 1
+@@ -506,7 +493,7 @@ namespace tc_fp_probe_detail
+ 	#endif
+ #endif
+ 
+-#if BASISD_SUPPORT_UASTC_HDR
++#if BASISD_SUPPORT_UASTC_HDR || BASISD_SUPPORT_XUASTC
+ using namespace basist::astc_6x6_hdr;
+ #endif
+ 
+@@ -1758,7 +1745,7 @@ namespace basist
+ 	};
+ #endif // BASISD_SUPPORT_DXT1
+ 
+-#if BASISD_SUPPORT_DXT1 || BASISD_SUPPORT_UASTC
++#if BASISD_SUPPORT_DXT1 || BASISD_SUPPORT_UASTC || BASISD_SUPPORT_XUASTC
+ 	// First saw the idea for optimal BC1 single-color block encoding using lookup tables in ryg_dxt.
+ 	struct bc1_match_entry
+ 	{
+@@ -2080,7 +2067,7 @@ namespace basist
+ 	}
+ #endif
+ 
+-#if BASISD_SUPPORT_UASTC || BASISD_SUPPORT_ETC2_EAC_A8 || BASISD_SUPPORT_ETC2_EAC_RG11
++#if BASISD_SUPPORT_UASTC || BASISD_SUPPORT_ETC2_EAC_A8 || BASISD_SUPPORT_ETC2_EAC_RG11 || BASISD_SUPPORT_XUASTC
+ 	static const int8_t g_eac_modifier_table[16][8] =
+ 	{
+ 		{ -3, -6, -9, -15, 2, 5, 8, 14 },
+@@ -2724,9 +2711,9 @@ namespace basist
+ 	static void create_etc1_to_bc7_m5_alpha_conversion_table();
+ #endif
+ 
+-#if BASISD_SUPPORT_BC7_MODE5 && !BASISD_SUPPORT_UASTC
++#if BASISD_SUPPORT_BC7_MODE5 && !BASISD_SUPPORT_UASTC && !BASISD_SUPPORT_XUASTC
+ 	// ETC1S -> BC7 needs this BC7 weight table, which is normally defined with the UASTC LDR 4x4 tables (only compiled
+-	// when BASISD_SUPPORT_UASTC is 1). Same values as there.
++	// when UASTC or XUASTC is enabled). Same values as there.
+ 	const uint32_t g_bc7_weights2[4] = { 0, 21, 43, 64 };
+ #endif
+ 
+@@ -2746,11 +2733,11 @@ namespace basist
+ 	static void transcoder_init_pvrtc2();
+ #endif
+ 
+-#if BASISD_SUPPORT_UASTC
++#if BASISD_SUPPORT_UASTC || BASISD_SUPPORT_XUASTC
+ 	void uastc_init();
+ #endif
+ 
+-#if BASISD_SUPPORT_UASTC_HDR	
++#if BASISD_SUPPORT_UASTC_HDR || BASISD_SUPPORT_XUASTC
+ 	namespace astc_6x6_hdr
+ 	{
+ 		static void init_quantize_tables();
+@@ -3095,11 +3082,11 @@ namespace basist
+          
+ 		BASISU_DEVEL_ERROR("basisu_transcoder::basisu_transcoder_init: Initializing (this is not an error)\n");      
+ 
+-#if BASISD_SUPPORT_UASTC
++#if BASISD_SUPPORT_UASTC || BASISD_SUPPORT_XUASTC
+ 		uastc_init();
+ #endif
+ 
+-#if BASISD_SUPPORT_UASTC_HDR
++#if BASISD_SUPPORT_UASTC_HDR || BASISD_SUPPORT_XUASTC
+ 		// TODO: Examine this, optimize for startup time/mem utilization.
+ 		// XUASTC LDR decompressors need the rank tables
+ 		astc_helpers::init_tables();
+@@ -3148,7 +3135,7 @@ namespace basist
+ 		exit(0);
+ #endif
+ 
+-#if BASISD_SUPPORT_DXT1 || BASISD_SUPPORT_UASTC
++#if BASISD_SUPPORT_DXT1 || BASISD_SUPPORT_UASTC || BASISD_SUPPORT_XUASTC
+ 		uint8_t bc1_expand5[32];
+ 		for (int i = 0; i < 32; i++)
+ 			bc1_expand5[i] = static_cast<uint8_t>((i << 3) | (i >> 2));
+@@ -3999,7 +3986,7 @@ namespace basist
+ 
+ 	// PVRTC
+ 
+-#if BASISD_SUPPORT_PVRTC1 || BASISD_SUPPORT_UASTC
++#if BASISD_SUPPORT_PVRTC1 || BASISD_SUPPORT_UASTC || BASISD_SUPPORT_XUASTC
+ 	static const  uint16_t g_pvrtc_swizzle_table[256] =
+ 	{
+ 		0x0000, 0x0001, 0x0004, 0x0005, 0x0010, 0x0011, 0x0014, 0x0015, 0x0040, 0x0041, 0x0044, 0x0045, 0x0050, 0x0051, 0x0054, 0x0055, 0x0100, 0x0101, 0x0104, 0x0105, 0x0110, 0x0111, 0x0114, 0x0115, 0x0140, 0x0141, 0x0144, 0x0145, 0x0150, 0x0151, 0x0154, 0x0155,
+@@ -6096,7 +6083,7 @@ namespace basist
+ 	}
+ #endif // BASISD_ETC1S_CHROMA_FILTER_ETC2
+ 
+-#if BASISD_SUPPORT_ETC2_EAC_A8 || BASISD_SUPPORT_ETC2_EAC_RG11 || BASISD_SUPPORT_UASTC
++#if BASISD_SUPPORT_ETC2_EAC_A8 || BASISD_SUPPORT_ETC2_EAC_RG11 || BASISD_SUPPORT_UASTC || BASISD_SUPPORT_XUASTC
+ 	static const uint8_t g_etc2_eac_a8_sel4[6] = { 0x92, 0x49, 0x24, 0x92, 0x49, 0x24 };
+ #endif
+ 
+@@ -6736,7 +6723,7 @@ namespace basist
+ 
+ #endif
+ 
+-#if BASISD_SUPPORT_UASTC || BASISD_SUPPORT_ASTC
++#if BASISD_SUPPORT_UASTC || BASISD_SUPPORT_ASTC || BASISD_SUPPORT_XUASTC
+ 	// Table encodes 5 trits to 8 output bits. 3^5 entries.
+ 	// Inverse of the trit bit manipulation process in https://www.khronos.org/registry/DataFormat/specs/1.2/dataformat.1.2.html#astc-integer-sequence-encoding
+ 	static const uint8_t g_astc_trit_encode[243] = { 0, 1, 2, 4, 5, 6, 8, 9, 10, 16, 17, 18, 20, 21, 22, 24, 25, 26, 3, 7, 11, 19, 23, 27, 12, 13, 14, 32, 33, 34, 36, 37, 38, 40, 41, 42, 48, 49, 50, 52, 53, 54, 56, 57, 58, 35, 39,
+@@ -18713,7 +18700,7 @@ namespace basist
+ 	// UASTC LDR 4x4
+ 	// ------------------------------------------------------------------------------------------------------ 
+ 
+-#if BASISD_SUPPORT_UASTC
++#if BASISD_SUPPORT_UASTC || BASISD_SUPPORT_XUASTC
+ 	const astc_bc7_common_partition2_desc g_astc_bc7_common_partitions2[TOTAL_ASTC_BC7_COMMON_PARTITIONS2] =
+ 	{
+ 		{ 0, 28, false  }, { 1, 20, false }, { 2, 16, true }, { 3, 29, false },
+@@ -26850,7 +26837,7 @@ namespace basist
+ #endif
+ 	}
+ 
+-#endif // #if BASISD_SUPPORT_UASTC
++#endif // BASISD_SUPPORT_UASTC || BASISD_SUPPORT_XUASTC
+ 
+ // ------------------------------------------------------------------------------------------------------ 
+ // KTX2
+@@ -29491,7 +29478,7 @@ namespace basist
+ 
+ 	//-------------------------------
+ 
+-#if BASISD_SUPPORT_UASTC_HDR
++#if BASISD_SUPPORT_UASTC_HDR || BASISD_SUPPORT_XUASTC
+ 	// This float->half conversion matches how "F32TO16" works on Intel GPU's.
+ 	basist::half_float float_to_half(float val)
+ 	{
+@@ -33661,7 +33648,7 @@ namespace basist
+ #include "basisu_astc_hdr_4x4_rt_enc.inl"
+ #endif
+ 
+-#endif // BASISD_SUPPORT_UASTC_HDR
++#endif // BASISD_SUPPORT_UASTC_HDR || BASISD_SUPPORT_XUASTC
+ 
+ #if BASISD_SUPPORT_XUASTC
+ #if BASISD_SUPPORT_XUASTC_ARITH

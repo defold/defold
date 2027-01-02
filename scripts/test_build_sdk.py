@@ -978,7 +978,7 @@ class PlatformSdkPackagingTests(unittest.TestCase):
               'libdlib_noasan.a', 'libgraphics_null_noasan.a', 'libdlib_shared.so', 'libogg.so', 'liboggz.so',
               'libspirv-cross-c.a', 'libspirv-cross-reflect.a', 'libjni.a', 'liblauncherutil.a',
               'libtestmain.a', 'libtest_script.a', 'libtremolo.a', 'libutf8_range.a', 'libutf8_validity.a'),
-             ('libengine.a', 'libbasis_transcoder.a', 'libmodel_ddf.a', 'libdlib.a', 'libgraphics_null.a',
+             ('libengine.a', 'libbasis_transcoder.a', 'libbasis_transcoder_xuastc.a', 'libmodel_ddf.a', 'libdlib.a', 'libgraphics_null.a',
               'libdecoder_ogg.a', 'libdecoder_ogg_nosimd.a', 'libopus.a')),
             ('arm64-macos',
              ('libprotoc.a', 'libprotobuf.a', 'libbasis_encoder.a', 'libtexc.a',
@@ -986,7 +986,7 @@ class PlatformSdkPackagingTests(unittest.TestCase):
               'libdlib_noasan.a', 'libgraphics_null_noasan.a', 'libdlib_shared.dylib', 'libogg.dylib', 'liboggz.dylib', 'libglfw3.a',
               'libspirv-cross-c.a', 'libspirv-cross-reflect.a', 'libjni.a', 'liblauncherutil.a',
               'libtestmain.a', 'libtest_script.a', 'libtremolo.a', 'libutf8_range.a', 'libutf8_validity.a'),
-             ('libengine.a', 'libbasis_transcoder.a', 'libmodel_ddf.a', 'libdlib.a', 'libgraphics_null.a',
+             ('libengine.a', 'libbasis_transcoder.a', 'libbasis_transcoder_xuastc.a', 'libmodel_ddf.a', 'libdlib.a', 'libgraphics_null.a',
               'libdecoder_ogg.a', 'libdecoder_ogg_nosimd.a', 'libopus.a')),
             ('x86_64-win32',
              ('libprotoc.lib', 'libprotobuf.lib', 'basis_encoder.lib', 'texc.lib',
@@ -994,7 +994,7 @@ class PlatformSdkPackagingTests(unittest.TestCase):
               'dlib_noasan.lib', 'graphics_null_noasan.lib', 'dlib_shared.dll', 'dlib_shared.lib',
               'libogg.dll', 'liboggz.dll', 'ogg.lib', 'oggz.lib', 'libspirv-cross-c.lib', 'libspirv-cross-reflect.lib',
               'jni.lib', 'launcherutil.lib', 'testmain.lib', 'test_script.lib', 'libtremolo.lib', 'utf8_range.lib', 'utf8_validity.lib'),
-             ('engine.lib', 'basis_transcoder.lib', 'model_ddf.lib', 'dlib.lib', 'graphics_null.lib',
+             ('engine.lib', 'basis_transcoder.lib', 'basis_transcoder_xuastc.lib', 'model_ddf.lib', 'dlib.lib', 'graphics_null.lib',
               'decoder_ogg.lib', 'decoder_ogg_nosimd.lib', 'libopus.lib')),
         )
         for platform, excluded_libraries, required_libraries in cases:

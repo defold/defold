@@ -11,6 +11,7 @@ endif()
 set(DEFOLD_EXACT_WINDOWS_STATIC_LIBS
   basis_encoder
   basis_transcoder
+  basis_transcoder_xuastc
   crashext
   crashext_null
   decoder_ogg
@@ -164,7 +165,10 @@ function(defold_target_link_libraries target platform)
   endif()
   set(_LIBS)
   foreach(_lib IN LISTS _SDK_LIBS)
-    if(_lib MATCHES "^(basis_encoder|basis_transcoder)$")
+    if(_lib STREQUAL "basis_transcoder" AND _use_xuastc_transcoder)
+      set(_lib basis_transcoder_xuastc)
+    endif()
+    if(_lib MATCHES "^(basis_encoder|basis_transcoder|basis_transcoder_xuastc)$")
       defold_import_basisu("${_lib}" "${platform}")
     endif()
     if(WITH_MSAN AND _lib MATCHES "^(harfbuzz|sheenbidi|unibreak|skribidi|opus|ogg|openh264|box2d|box2d_nosimd|box2d_defold|box3d|astcenc|spirv-cross-.*)$")

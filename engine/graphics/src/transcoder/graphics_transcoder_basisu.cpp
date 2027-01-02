@@ -38,6 +38,71 @@ namespace dmGraphics
         case dmGraphics::TEXTURE_FORMAT_RG_ETC2:            out = basist::transcoder_texture_format::cTFETC2_EAC_RG11; return true;
         case dmGraphics::TEXTURE_FORMAT_RGBA_ETC2:          out = basist::transcoder_texture_format::cTFETC2_RGBA; return true;
         case dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_4X4:      out = basist::transcoder_texture_format::cTFASTC_4x4_RGBA; return true;
+            case dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_5X4:
+            {
+                out = basist::transcoder_texture_format::cTFASTC_LDR_5x4_RGBA;
+                return true;
+            }
+            case dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_5X5:
+            {
+                out = basist::transcoder_texture_format::cTFASTC_LDR_5x5_RGBA;
+                return true;
+            }
+            case dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_6X5:
+            {
+                out = basist::transcoder_texture_format::cTFASTC_LDR_6x5_RGBA;
+                return true;
+            }
+            case dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_6X6:
+            {
+                out = basist::transcoder_texture_format::cTFASTC_LDR_6x6_RGBA;
+                return true;
+            }
+            case dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_8X5:
+            {
+                out = basist::transcoder_texture_format::cTFASTC_LDR_8x5_RGBA;
+                return true;
+            }
+            case dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_8X6:
+            {
+                out = basist::transcoder_texture_format::cTFASTC_LDR_8x6_RGBA;
+                return true;
+            }
+            case dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_8X8:
+            {
+                out = basist::transcoder_texture_format::cTFASTC_LDR_8x8_RGBA;
+                return true;
+            }
+            case dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_10X5:
+            {
+                out = basist::transcoder_texture_format::cTFASTC_LDR_10x5_RGBA;
+                return true;
+            }
+            case dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_10X6:
+            {
+                out = basist::transcoder_texture_format::cTFASTC_LDR_10x6_RGBA;
+                return true;
+            }
+            case dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_10X8:
+            {
+                out = basist::transcoder_texture_format::cTFASTC_LDR_10x8_RGBA;
+                return true;
+            }
+            case dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_10X10:
+            {
+                out = basist::transcoder_texture_format::cTFASTC_LDR_10x10_RGBA;
+                return true;
+            }
+            case dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_12X10:
+            {
+                out = basist::transcoder_texture_format::cTFASTC_LDR_12x10_RGBA;
+                return true;
+            }
+            case dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_12X12:
+            {
+                out = basist::transcoder_texture_format::cTFASTC_LDR_12x12_RGBA;
+                return true;
+            }
         case dmGraphics::TEXTURE_FORMAT_RGB_BC1:            out = basist::transcoder_texture_format::cTFBC1_RGB; return true;
         case dmGraphics::TEXTURE_FORMAT_RGBA_BC3:           out = basist::transcoder_texture_format::cTFBC3_RGBA; return true;
         case dmGraphics::TEXTURE_FORMAT_R_BC4:              out = basist::transcoder_texture_format::cTFBC4_R; return true;
@@ -112,7 +177,8 @@ namespace dmGraphics
 
     bool IsFormatTranscoded(dmGraphics::TextureImage::CompressionType compression_type)
     {
-        return compression_type == dmGraphics::TextureImage::COMPRESSION_TYPE_BASIS_UASTC ||
+        return compression_type == dmGraphics::TextureImage::COMPRESSION_TYPE_BASIS_XUASTC ||
+               compression_type == dmGraphics::TextureImage::COMPRESSION_TYPE_BASIS_UASTC ||
                compression_type == dmGraphics::TextureImage::COMPRESSION_TYPE_BASIS_ETC1S;
     }
 
@@ -120,7 +186,6 @@ namespace dmGraphics
     {
         uint32_t m_OriginalWidth;
         uint32_t m_OriginalHeight;
-        uint32_t m_TotalBlocks;
         uint32_t m_Size;          // Number of bytes the basis transcoder writes for this level
         uint32_t m_BytesPerBlock; // For compressed formats only
     };
@@ -158,8 +223,11 @@ namespace dmGraphics
             return false;
         }
 
-        state.m_Transcoder.get_image_info(data_ptr, data_size, state.m_Info, 0);
-        state.m_Transcoder.start_transcoding(data_ptr, data_size);
+        if (!state.m_Transcoder.get_image_info(data_ptr, data_size, state.m_Info, 0) ||
+            !state.m_Transcoder.start_transcoding(data_ptr, data_size))
+        {
+            return false;
+        }
         state.m_SrcDataPtr        = data_ptr;
         state.m_SrcDataSize       = data_size;
 
@@ -177,36 +245,9 @@ namespace dmGraphics
 
             state.m_LevelData[level_index].m_OriginalWidth  = orig_width;
             state.m_LevelData[level_index].m_OriginalHeight = orig_height;
-            state.m_LevelData[level_index].m_TotalBlocks    = total_blocks;
-
-            if (basist::basis_transcoder_format_is_uncompressed(transcoder_format))
-            {
-                const uint32_t bytes_per_pixel = basist::basis_get_uncompressed_bytes_per_pixel(transcoder_format);
-                const uint32_t bytes_per_line  = orig_width * bytes_per_pixel;
-                const uint32_t bytes_per_slice = bytes_per_line * orig_height;
-
-                state.m_LevelData[level_index].m_Size = bytes_per_slice;
-            }
-            else
-            {
-                uint32_t bytes_per_block = basis_get_bytes_per_block_or_pixel(transcoder_format);
-                uint32_t required_size   = total_blocks * bytes_per_block;
-
-                if (transcoder_format == basist::transcoder_texture_format::cTFPVRTC1_4_RGB ||
-                    transcoder_format == basist::transcoder_texture_format::cTFPVRTC1_4_RGBA)
-                {
-                    // For PVRTC1, Basis only writes (or requires) total_blocks * bytes_per_block. But GL requires extra padding for very small textures:
-                    // https://www.khronos.org/registry/OpenGL/extensions/IMG/IMG_texture_compression_pvrtc.txt
-                    // The transcoder will clear the extra bytes followed the used blocks to 0.
-                    const uint32_t width = (orig_width + 3) & ~3;
-                    const uint32_t height = (orig_height + 3) & ~3;
-                    required_size = (dmMath::Max(8U, width) * dmMath::Max(8U, height) * 4 + 7) / 8;
-                    assert(required_size >= total_blocks * bytes_per_block);
-                }
-
-                state.m_LevelData[level_index].m_BytesPerBlock = bytes_per_block;
-                state.m_LevelData[level_index].m_Size          = required_size;
-            }
+            // The input and destination footprints can cover different numbers of pixels.
+            state.m_LevelData[level_index].m_Size = basist::basis_compute_transcoded_image_size_in_bytes(transcoder_format, orig_width, orig_height);
+            state.m_LevelData[level_index].m_BytesPerBlock = basist::basis_get_bytes_per_block_or_pixel(transcoder_format);
         }
 
         return true;
@@ -309,7 +350,7 @@ namespace dmGraphics
 
     static bool InitializeBasisU()
     {
-        basist::basisu_transcoder_init();
+        basist::basisu_transcoder_init(true);
         return true;
     }
 

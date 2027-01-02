@@ -203,6 +203,9 @@ public class Texc {
         public int pack_uastc_flags = 0;
         public int rdo_uastc_dict_size = 0;
         public float rdo_uastc_quality_scalar = 0.0f;
+        public boolean xuastc = false;
+        public int xuastc_quality = 0;
+        public int xuastc_effort = 0;
     };
     public static class DefaultEncodeSettings {
         public String path;

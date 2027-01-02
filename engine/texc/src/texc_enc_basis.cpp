@@ -238,6 +238,87 @@ namespace dmTexc
         (void)texture;
     }
 
+    static bool GetXUASTCFormat(PixelFormat format, basist::basis_tex_format* out)
+    {
+        switch (format)
+        {
+            case PF_RGBA_ASTC_4x4:
+            {
+                *out = basist::basis_tex_format::cXUASTC_LDR_4x4;
+                return true;
+            }
+            case PF_RGBA_ASTC_5x4:
+            {
+                *out = basist::basis_tex_format::cXUASTC_LDR_5x4;
+                return true;
+            }
+            case PF_RGBA_ASTC_5x5:
+            {
+                *out = basist::basis_tex_format::cXUASTC_LDR_5x5;
+                return true;
+            }
+            case PF_RGBA_ASTC_6x5:
+            {
+                *out = basist::basis_tex_format::cXUASTC_LDR_6x5;
+                return true;
+            }
+            case PF_RGBA_ASTC_6x6:
+            {
+                *out = basist::basis_tex_format::cXUASTC_LDR_6x6;
+                return true;
+            }
+            case PF_RGBA_ASTC_8x5:
+            {
+                *out = basist::basis_tex_format::cXUASTC_LDR_8x5;
+                return true;
+            }
+            case PF_RGBA_ASTC_8x6:
+            {
+                *out = basist::basis_tex_format::cXUASTC_LDR_8x6;
+                return true;
+            }
+            case PF_RGBA_ASTC_8x8:
+            {
+                *out = basist::basis_tex_format::cXUASTC_LDR_8x8;
+                return true;
+            }
+            case PF_RGBA_ASTC_10x5:
+            {
+                *out = basist::basis_tex_format::cXUASTC_LDR_10x5;
+                return true;
+            }
+            case PF_RGBA_ASTC_10x6:
+            {
+                *out = basist::basis_tex_format::cXUASTC_LDR_10x6;
+                return true;
+            }
+            case PF_RGBA_ASTC_10x8:
+            {
+                *out = basist::basis_tex_format::cXUASTC_LDR_10x8;
+                return true;
+            }
+            case PF_RGBA_ASTC_10x10:
+            {
+                *out = basist::basis_tex_format::cXUASTC_LDR_10x10;
+                return true;
+            }
+            case PF_RGBA_ASTC_12x10:
+            {
+                *out = basist::basis_tex_format::cXUASTC_LDR_12x10;
+                return true;
+            }
+            case PF_RGBA_ASTC_12x12:
+            {
+                *out = basist::basis_tex_format::cXUASTC_LDR_12x12;
+                return true;
+            }
+            default:
+            {
+                return false;
+            }
+        }
+    }
+
     bool BasisUEncode(BasisUEncodeSettings* input, uint8_t** out, uint32_t* out_size)
     {
         InitBasisU();
@@ -256,13 +337,28 @@ namespace dmTexc
 
         comp_params.m_mip_gen = 0;
         comp_params.set_srgb_options(input->m_ColorSpace == CS_SRGB);
-        comp_params.m_pack_uastc_ldr_4x4_flags = input->m_pack_uastc_flags;
-        comp_params.set_format_mode(basist::basis_tex_format::cUASTC_LDR_4x4);
-        comp_params.m_rdo_uastc_ldr_4x4 = input->m_rdo_uastc;
-        if (comp_params.m_rdo_uastc_ldr_4x4)
+        if (input->m_xuastc)
         {
-            comp_params.m_rdo_uastc_ldr_4x4_quality_scalar = input->m_rdo_uastc_quality_scalar;
-            comp_params.m_rdo_uastc_ldr_4x4_dict_size = input->m_rdo_uastc_dict_size;
+            basist::basis_tex_format format;
+            if (!GetXUASTCFormat(input->m_OutPixelFormat, &format) ||
+                !comp_params.set_format_mode_and_quality_effort(format, input->m_xuastc_quality, input->m_xuastc_effort))
+            {
+                return false;
+            }
+
+            // Use the null packer for every mip. Archive compression is handled by Bob.
+            comp_params.m_xuastc_ldr_syntax = (int)basist::astc_ldr_t::xuastc_ldr_syntax::cCustom;
+        }
+        else
+        {
+            comp_params.m_pack_uastc_ldr_4x4_flags = input->m_pack_uastc_flags;
+            comp_params.set_format_mode(basist::basis_tex_format::cUASTC_LDR_4x4);
+            comp_params.m_rdo_uastc_ldr_4x4 = input->m_rdo_uastc;
+            if (comp_params.m_rdo_uastc_ldr_4x4)
+            {
+                comp_params.m_rdo_uastc_ldr_4x4_quality_scalar = input->m_rdo_uastc_quality_scalar;
+                comp_params.m_rdo_uastc_ldr_4x4_dict_size = input->m_rdo_uastc_dict_size;
+            }
         }
 
         comp_params.m_source_images.push_back(impl.m_BasisImage);

@@ -40,12 +40,12 @@ struct TranscodeInput
         uint32_t slice_count = mip_count * layer_count;
 
         m_CompressedSizes.SetCapacity(slice_count);
-        m_Bytes.SetCapacity(BLANK_BASIS_SIZE * slice_count);
+        m_Bytes.SetCapacity(sizeof(ETC1S_BASIS) * slice_count);
 
         for (uint32_t i = 0; i < slice_count; ++i)
         {
-            m_CompressedSizes.Push(BLANK_BASIS_SIZE);
-            m_Bytes.PushArray(BLANK_BASIS, BLANK_BASIS_SIZE);
+            m_CompressedSizes.Push(sizeof(ETC1S_BASIS));
+            m_Bytes.PushArray(ETC1S_BASIS, sizeof(ETC1S_BASIS));
         }
 
         memset(&m_Image, 0, sizeof(m_Image));
@@ -123,9 +123,17 @@ struct FirstTranscode
     bool               m_Success;
 };
 
-static bool TranscodeUastc()
+static bool TranscodeFirstTexture()
 {
+#if BASISD_SUPPORT_XUASTC
+    const uint8_t* source = XUASTC_NONE_10X8_128X64;
+    uint32_t compressed_size = sizeof(XUASTC_NONE_10X8_128X64);
+    const uint32_t bc7_size = (128 / 4) * (64 / 4) * 16;
+#else
+    const uint8_t* source = UASTC_BASIS;
     uint32_t compressed_size = sizeof(UASTC_BASIS);
+    const uint32_t bc7_size = (16 / 4) * (16 / 4) * 16;
+#endif
     dmGraphics::TextureImage::Image image = {};
     image.m_MipMapSize.m_Count = 1;
     image.m_MipMapSizeCompressed.m_Data = &compressed_size;
@@ -133,11 +141,11 @@ static bool TranscodeUastc()
     uint8_t* pixels = 0;
     uint32_t size = 0;
     uint32_t num_mips = 1;
-    bool success = dmGraphics::Transcode("first-use.basis", &image, 1, (uint8_t*)UASTC_BASIS,
-                                         dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_4X4,
+    bool success = dmGraphics::Transcode("first-use.basis", &image, 1, (uint8_t*)source,
+                                         dmGraphics::TEXTURE_FORMAT_RGBA_BC7,
                                          &pixels, &size, &num_mips);
-    // One 16x16 mip contains 16 ASTC 4x4 blocks of 16 bytes each.
-    bool valid = success && pixels && size == 256 && num_mips == 1;
+    // BC7 uses 16 bytes per 4x4 block.
+    bool valid = success && pixels && size == bc7_size && num_mips == 1;
     delete[] pixels;
     return valid;
 }
@@ -145,7 +153,7 @@ static bool TranscodeUastc()
 static void FirstTranscodeFromThread(void* data)
 {
     FirstTranscode* first = (FirstTranscode*)data;
-    first->m_Success = TranscodeUastc();
+    first->m_Success = TranscodeFirstTexture();
     first->m_Finished->store(true, std::memory_order_relaxed);
 }
 
@@ -161,7 +169,7 @@ TEST(Transcode, FirstUseIsSynchronized)
     {
     }
 
-    bool success = TranscodeUastc();
+    bool success = TranscodeFirstTexture();
     dmThread::Join(thread);
     EXPECT_TRUE(first.m_Success);
     EXPECT_TRUE(success);
@@ -201,11 +209,12 @@ TEST(Transcode, UncompressedSliceSizeMipmappedArray)
     AssertSliceSizeMatchesFormat(dmGraphics::TEXTURE_FORMAT_LUMINANCE, pixel_count, 3, 1);
 }
 
+// The runtime must advertise and decode legacy UASTC only when the build enables it.
 TEST(Transcode, RuntimeUASTC)
 {
-    ASSERT_FALSE(basist::basisu_transcoder_supports_ktx2());
-    ASSERT_FALSE(basist::basisu_transcoder_supports_ktx2_zstd());
-    basist::basisu_transcoder_init();
+    ASSERT_TRUE(basist::basisu_transcoder_supports_ktx2());
+    ASSERT_EQ(BASISD_SUPPORT_KTX2_ZSTD != 0, basist::basisu_transcoder_supports_ktx2_zstd());
+    basist::basisu_transcoder_init(true);
     basist::basisu_transcoder transcoder;
     ASSERT_EQ(basist::basis_tex_format::cUASTC_LDR_4x4, transcoder.get_basis_tex_format(UASTC_BASIS, sizeof(UASTC_BASIS)));
     ASSERT_TRUE(transcoder.start_transcoding(UASTC_BASIS, sizeof(UASTC_BASIS)));
@@ -225,13 +234,14 @@ TEST(Transcode, RuntimeUASTC)
         basist::transcoder_texture_format::cTFPVRTC1_4_RGB,
         basist::transcoder_texture_format::cTFPVRTC1_4_RGBA,
     };
+    const bool supports_uastc = BASISD_SUPPORT_UASTC != 0;
     for (uint32_t i = 0; i < sizeof(formats) / sizeof(formats[0]); ++i)
     {
         uint8_t decoded[16 * 16 * 4] = {};
         uint32_t count = formats[i] == basist::transcoder_texture_format::cTFRGBA32 ? 16 * 16 : 4 * 4;
-        ASSERT_TRUE(basist::basis_is_format_supported(formats[i], basist::basis_tex_format::cUASTC_LDR_4x4));
-        ASSERT_TRUE(transcoder.transcode_image_level(UASTC_BASIS, sizeof(UASTC_BASIS), 0, 0, decoded, count, formats[i]));
-        if (formats[i] == basist::transcoder_texture_format::cTFRGBA32)
+        ASSERT_EQ(supports_uastc, basist::basis_is_format_supported(formats[i], basist::basis_tex_format::cUASTC_LDR_4x4));
+        ASSERT_EQ(supports_uastc, transcoder.transcode_image_level(UASTC_BASIS, sizeof(UASTC_BASIS), 0, 0, decoded, count, formats[i]));
+        if (supports_uastc && formats[i] == basist::transcoder_texture_format::cTFRGBA32)
         {
             uint32_t error = 0;
             for (uint32_t y = 0; y < 16; ++y)
@@ -283,7 +293,7 @@ TEST(Transcode, RuntimeUASTCAlphaMipmaps)
         uint32_t sizes[MAX_MIPMAP_COUNT] = {};
         uint32_t num_mips = mip_count;
         bool success = dmGraphics::Transcode("uastc_alpha.basis", &image, 1, bytes.Begin(), formats[i], images, sizes, &num_mips);
-        EXPECT_TRUE(success);
+        EXPECT_EQ(BASISD_SUPPORT_UASTC != 0, success);
         if (success)
         {
             EXPECT_EQ(mip_count, num_mips);
@@ -320,10 +330,62 @@ TEST(Transcode, RuntimeUASTCAlphaMipmaps)
     }
 }
 
-TEST(Transcode, RuntimeDisabledCodecs)
+// A 10x8 source needs a different number of blocks when uploaded as BC7 or ETC2, including at the mip tail.
+TEST(Transcode, RuntimeXUASTCRectangular)
 {
-    ASSERT_FALSE(basist::basis_is_format_supported(basist::transcoder_texture_format::cTFBC7_RGBA, basist::basis_tex_format::cXUASTC_LDR_4x4));
-    ASSERT_FALSE(basist::basis_is_format_supported(basist::transcoder_texture_format::cTFBC7_RGBA, basist::basis_tex_format::cXUBC7));
+    struct MipSource
+    {
+        const uint8_t* m_Data;
+        uint32_t       m_Size;
+        bool           m_Supported;
+    };
+    const MipSource sources[] = {
+        { XUASTC_NONE_10X8_128X64, sizeof(XUASTC_NONE_10X8_128X64), BASISD_SUPPORT_XUASTC != 0 },
+        { XUASTC_10X8_128X64, sizeof(XUASTC_10X8_128X64), false },
+        { XUASTC_ZSTD_10X8_128X64, sizeof(XUASTC_ZSTD_10X8_128X64), false }
+    };
+    const dmGraphics::TextureFormat formats[] = {
+        dmGraphics::TEXTURE_FORMAT_RGBA_ASTC_10X8, dmGraphics::TEXTURE_FORMAT_RGBA_BC7,
+        dmGraphics::TEXTURE_FORMAT_RGBA_ETC2, dmGraphics::TEXTURE_FORMAT_RGBA
+    };
+    const uint32_t base_bytes[] = { 13 * 8 * 16, 32 * 16 * 16, 32 * 16 * 16, 128 * 64 * 4 };
+    const uint32_t tail_bytes[] = { 16, 16, 16, 4 };
+    const uint32_t source_count = sizeof(sources) / sizeof(sources[0]);
+    for (uint32_t source = 0; source < source_count; ++source)
+    {
+        const bool supported = sources[source].m_Supported;
+        uint32_t mip_sizes[] = { sources[source].m_Size, sizeof(XUASTC_NONE_10X8_1X1) };
+        dmArray<uint8_t> bytes;
+        bytes.SetCapacity(mip_sizes[0] + mip_sizes[1]);
+        bytes.PushArray(sources[source].m_Data, mip_sizes[0]);
+        bytes.PushArray(XUASTC_NONE_10X8_1X1, mip_sizes[1]);
+        dmGraphics::TextureImage::Image image = {};
+        image.m_MipMapSize.m_Count = 2;
+        image.m_MipMapSizeCompressed.m_Count = 2;
+        image.m_MipMapSizeCompressed.m_Data = mip_sizes;
+        for (uint32_t i = 0; i < sizeof(formats) / sizeof(formats[0]); ++i)
+        {
+            uint8_t* images[2] = {};
+            uint32_t sizes[2] = {};
+            uint32_t count = 2;
+            ASSERT_EQ(supported, dmGraphics::Transcode("rectangular.basis", &image, 1, bytes.Begin(), formats[i], images, sizes, &count));
+            if (!supported)
+            {
+                continue;
+            }
+
+            ASSERT_EQ(2U, count);
+            EXPECT_EQ(base_bytes[i], sizes[0]);
+            EXPECT_EQ(tail_bytes[i], sizes[1]);
+            delete[] images[0];
+            delete[] images[1];
+        }
+    }
+}
+
+// Neither runtime should pull in the HDR decoders via shared XUASTC helpers.
+TEST(Transcode, RuntimeHDRCodecs)
+{
     ASSERT_FALSE(basist::basis_is_format_supported(basist::transcoder_texture_format::cTFBC6H, basist::basis_tex_format::cUASTC_HDR_4x4));
     ASSERT_FALSE(basist::basis_is_format_supported(basist::transcoder_texture_format::cTFBC6H, basist::basis_tex_format::cASTC_HDR_6x6));
     ASSERT_FALSE(basist::basis_is_format_supported(basist::transcoder_texture_format::cTFBC6H, basist::basis_tex_format::cUASTC_HDR_6x6_INTERMEDIATE));
@@ -351,7 +413,13 @@ TEST(Transcode, ImportedKtx2DesktopAndMobileTargets)
             uint8_t* images[MAX_MIPMAP_COUNT] = {};
             uint32_t sizes[MAX_MIPMAP_COUNT] = {};
             uint32_t count = 4;
-            ASSERT_TRUE(dmGraphics::Transcode("imported.ktx2", &image, 1, (uint8_t*)sources[source], formats[format], images, sizes, &count));
+            // Both imports were compiled to UASTC by Bob.
+            bool success = dmGraphics::Transcode("imported.ktx2", &image, 1, (uint8_t*)sources[source], formats[format], images, sizes, &count);
+            ASSERT_EQ(BASISD_SUPPORT_UASTC != 0, success);
+            if (!success)
+            {
+                continue;
+            }
             ASSERT_EQ(4U, count);
             for (uint32_t mip = 0; mip < count; ++mip)
             {

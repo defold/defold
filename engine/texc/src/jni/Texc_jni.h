@@ -53,6 +53,9 @@ struct BasisUEncodeSettingsJNI {
     jfieldID pack_uastc_flags;
     jfieldID rdo_uastc_dict_size;
     jfieldID rdo_uastc_quality_scalar;
+    jfieldID xuastc;
+    jfieldID xuastc_quality;
+    jfieldID xuastc_effort;
 };
 struct DefaultEncodeSettingsJNI {
     jclass cls;

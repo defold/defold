@@ -151,7 +151,7 @@ int main(int argc, char** argv)
         fprintf(stderr, "Cannot encode UASTC source: %s\n", path);
         return 1;
     }
-    basist::basisu_transcoder_init();
+    basist::basisu_transcoder_init(true);
     basist::basisu_transcoder transcoder;
     if (!transcoder.start_transcoding(basis, basis_size))
     {

@@ -19,7 +19,9 @@
 #include <basis/encoder/basisu_basis_file.h>
 #include <basis/encoder/basisu_bc7e_scalar.h>
 #include <basis/encoder/basisu_comp.h>
+#if BASISD_SUPPORT_KTX2_ZSTD
 #include <basis/zstd/zstd.h>
+#endif
 #include <dlib/align.h>
 #include <dlib/zlib.h>
 #include <string.h>
@@ -207,6 +209,10 @@ namespace dmTexc
         if (!info.m_LevelCount && texture->m_Format > 0 && texture->m_Format < 145)
             info.m_LevelCount = 1; // Uncompressed containers may request generated mipmaps.
         texture->m_Supercompression = Read32(data + 44);
+        if (!BASISD_SUPPORT_KTX2_ZSTD && texture->m_Supercompression == basist::KTX2_SS_ZSTANDARD)
+        {
+            return Fail(error, "This texture compiler does not support Zstandard-compressed KTX2");
+        }
         info.m_Supercompression = texture->m_Supercompression;
         texture->m_Transcoding = false;
         memcpy(texture->m_Swizzle, "rgba", 4);
@@ -381,12 +387,14 @@ namespace dmTexc
         bytes.SetSize(mip.m_UncompressedSize);
         if (!texture->m_Supercompression)
             memcpy(bytes.Begin(), source, bytes.Size());
+#if BASISD_SUPPORT_KTX2_ZSTD
         else if (texture->m_Supercompression == 2)
         {
             size_t size = ZSTD_decompress(bytes.Begin(), bytes.Size(), source, mip.m_Size);
             if (ZSTD_isError(size) || size != bytes.Size())
                 return Fail(error, "Invalid KTX2 Zstd mip data");
         }
+#endif
         else
         {
             InflateContext output = {bytes.Begin(), bytes.Size(), 0};

@@ -181,6 +181,9 @@ namespace dmTexc
         uint32_t    m_pack_uastc_flags;
         int         m_rdo_uastc_dict_size;
         float       m_rdo_uastc_quality_scalar;
+        bool        m_xuastc;
+        int         m_xuastc_quality;
+        int         m_xuastc_effort;
     };
 
     // Encode a texture into basis format. Caller must call free() on the returned data.
