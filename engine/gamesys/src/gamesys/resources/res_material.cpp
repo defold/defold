@@ -157,7 +157,7 @@ namespace dmGameSystem
         }
         if (!dmRender::SetMaterialSampler(material, name, index,
                                           dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
-                                          dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST, 0.0f))
+                                          dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST, 1.0f))
         {
             dmLogError("Failed to configure sampler '%s' in material '%s'.", dmHashReverseSafe64(name), path);
         }

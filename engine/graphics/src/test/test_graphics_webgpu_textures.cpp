@@ -646,6 +646,41 @@ TEST_F(WebGPUTextureLayoutTest, SamplerMinFilterKeepsMagFilter)
     }
 }
 
+TEST_F(WebGPUTextureLayoutTest, SamplerClampsMaxAnisotropyToAtLeastOne)
+{
+    const uint32_t sampler_count = g_SamplerCount;
+    WGPUSampler s0 = WebGPUGetOrCreateSampler(m_Context, dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST,
+                                              dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
+                                              dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, 0.0f);
+    ASSERT_EQ(sampler_count + 1, g_SamplerCount);
+    ASSERT_EQ((uint16_t)1, g_SamplerDesc.maxAnisotropy);
+
+    WGPUSampler s1 = WebGPUGetOrCreateSampler(m_Context, dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST,
+                                              dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
+                                              dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, 1.0f);
+    ASSERT_EQ(s0, s1);
+    ASSERT_EQ(sampler_count + 1, g_SamplerCount);
+
+    WGPUSampler s_neg = WebGPUGetOrCreateSampler(m_Context, dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST,
+                                                 dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
+                                                 dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, -2.0f);
+    ASSERT_EQ(s0, s_neg);
+    ASSERT_EQ(sampler_count + 1, g_SamplerCount);
+
+    WGPUSampler s_frac = WebGPUGetOrCreateSampler(m_Context, dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST,
+                                                  dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
+                                                  dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, 0.5f);
+    ASSERT_EQ(s0, s_frac);
+    ASSERT_EQ(sampler_count + 1, g_SamplerCount);
+
+    WGPUSampler s4 = WebGPUGetOrCreateSampler(m_Context, dmGraphics::TEXTURE_FILTER_NEAREST, dmGraphics::TEXTURE_FILTER_NEAREST,
+                                              dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE,
+                                              dmGraphics::TEXTURE_WRAP_CLAMP_TO_EDGE, 4.0f);
+    ASSERT_NE(s0, s4);
+    ASSERT_EQ(sampler_count + 2, g_SamplerCount);
+    ASSERT_EQ((uint16_t)4, g_SamplerDesc.maxAnisotropy);
+}
+
 #if defined(DM_GRAPHICS_DAWN)
 static void CaptureAdapter(WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUStringView message, void* userdata, void*)
 {
