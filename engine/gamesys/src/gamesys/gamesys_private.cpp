@@ -19,6 +19,7 @@
 #include "gamesys_private.h"
 #include "components/comp_private.h"
 #include <dmsdk/gamesys/render_constants.h>
+#include <dmsdk/gamesys/resources/res_material.h>
 
 namespace dmGameSystem
 {
@@ -277,6 +278,55 @@ namespace dmGameSystem
             }
         }
         return dmGameObject::PROPERTY_RESULT_NOT_FOUND;
+    }
+
+    static bool GetConstant(void* context, dmhash_t name, dmRender::HConstant* constant)
+    {
+        return context && GetRenderConstant((HComponentRenderConstants)context, name, constant);
+    }
+
+    struct ConstantSetter
+    {
+        dmRender::HMaterial         m_Material;
+        HComponentRenderConstants*  m_Constants;
+    };
+
+    static void SetConstant(void* context, dmhash_t name, int32_t index, uint32_t* element, const dmGameObject::PropertyVar& value)
+    {
+        ConstantSetter* setter = (ConstantSetter*)context;
+        HComponentRenderConstants& constants = *setter->m_Constants;
+        if (!constants)
+        {
+            constants = CreateRenderConstants();
+        }
+
+        SetRenderConstant(constants, setter->m_Material, name, index, element, value);
+    }
+
+    dmGameObject::PropertyResult GetMaterialProperty(const dmGameObject::ComponentGetPropertyParams& params, MaterialResource* material, HComponentRenderConstants constants, dmGameObject::PropertyDesc& out)
+    {
+        if (params.m_PropertyId == PROP_MATERIAL)
+        {
+            return GetResourceProperty(dmGameObject::GetFactory(params.m_Instance), material, out);
+        }
+
+        int32_t index = 0;
+        GetPropertyOptionsIndex(params.m_Options, 0, &index);
+        return GetMaterialConstant(material->m_Material, params.m_PropertyId, index, out, false, GetConstant, constants);
+    }
+
+    dmGameObject::PropertyResult SetMaterialProperty(const dmGameObject::ComponentSetPropertyParams& params, MaterialResource* default_material, MaterialResource** override_material, HComponentRenderConstants* constants)
+    {
+        if (params.m_PropertyId == PROP_MATERIAL)
+        {
+            return SetResourceProperty(dmGameObject::GetFactory(params.m_Instance), params.m_Value, MATERIAL_EXT_HASH, (void**)override_material);
+        }
+
+        int32_t index = 0;
+        GetPropertyOptionsIndex(params.m_Options, 0, &index);
+        MaterialResource* material = *override_material ? *override_material : default_material;
+        ConstantSetter setter = { material->m_Material, constants };
+        return SetMaterialConstant(setter.m_Material, params.m_PropertyId, params.m_Value, index, SetConstant, &setter);
     }
 
     int32_t FindAttributeIndex(const dmGraphics::VertexAttribute* attributes, uint32_t attributes_count, dmhash_t name_hash)

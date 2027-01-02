@@ -972,6 +972,12 @@ TEST_F(CapturedSpriteTest, CaptureParentTransformAndSpriteScale)
     Matrix4 second = dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_WorldTransform;
     ASSERT_EQ(20.0f, second.getTranslation().getX());
     ASSERT_EQ(1.0f, second.getCol0().getX());
+
+    // Change back from identity by writing just one axis.
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::SetProperty(child, receiver.m_Fragment, dmHashString64("scale.x"), options, dmGameObject::PropertyVar(3.0f)));
+    ASSERT_TRUE(Capture());
+    ASSERT_TRUE(Draw());
+    ASSERT_EQ(3.0f, dmRender::TestGetPersistentRenderItem(m_RenderContext, 0).m_WorldTransform.getCol0().getX());
 }
 
 // Adjacent quads can reuse UVs only while their flip settings match.
@@ -1701,6 +1707,102 @@ TEST_F(ThreadedSpriteTest, ConsumeAfterCollectionDeletion)
     ASSERT_EQ(1u, dmRender::GetRenderFrameQueueStatus(m_Queue).m_Retired);
 }
 #endif
+
+// Reusing the descriptor and releasing one registration must leave the other type's fields and animation ids intact.
+TEST(ComponentPropertiesTest, IndependentRegistrations)
+{
+    ComponentPropertyDesc desc = DM_COMPONENT_VECTOR3("size", 0, 1);
+    HComponentProperties first = GameSystemRegisterComponentProperties(1, &desc);
+    desc.m_Offset = 16;
+    desc.m_Flags = 2;
+    HComponentProperties second = GameSystemRegisterComponentProperties(1, &desc);
+    const dmhash_t y = dmHashString64("size.y");
+    const ComponentProperty* property = GameSystemFindComponentProperty(first, y);
+    ASSERT_NE((const ComponentProperty*)0, property);
+    ASSERT_EQ(4u, property->m_Offset);
+    ASSERT_EQ(1u, property->m_Flags);
+    GameSystemUnregisterComponentProperties(first);
+
+    property = GameSystemFindComponentProperty(second, dmHashString64("size.xy"));
+    ASSERT_NE((const ComponentProperty*)0, property);
+    ASSERT_EQ(16u, property->m_Offset);
+    ASSERT_EQ(2u, property->m_Flags);
+    ASSERT_EQ(y, property->m_Elements[1]);
+    GameSystemUnregisterComponentProperties(second);
+}
+
+// An unknown sampler key or an array index still selects the first atlas and texture.
+TEST_F(SpriteTest, SamplerReadFallback)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/go"));
+    ASSERT_NE(0, go);
+    const dmhash_t sprite = dmHashString64("sprite");
+    dmGameObject::PropertyOptions missing, first;
+    ASSERT_TRUE(dmGameObject::AddPropertyOptionsKey(&missing, dmHashString64("absent")));
+    ASSERT_TRUE(dmGameObject::AddPropertyOptionsIndex(&first, 0));
+    const dmhash_t properties[] = { dmHashString64("image"), dmHashString64("texture0") };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(properties); ++i)
+    {
+        dmhash_t expected = GetHashProperty(go, sprite, properties[i]);
+        ASSERT_EQ(expected, GetHashProperty(go, sprite, properties[i], &missing));
+        ASSERT_EQ(expected, GetHashProperty(go, sprite, properties[i], &first));
+    }
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// A rejected material must leave the default sampler mapping available for the first image override.
+TEST_F(SpriteTest, FailedMaterialThenNamedImage)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/image_get_set_image_by_hash_noscript.goc", dmHashString64("/go"));
+    ASSERT_NE(0, go);
+    const dmhash_t sprite = dmHashString64("sprite");
+    const dmhash_t material = dmHashString64("material");
+    const dmhash_t image = dmHashString64("image");
+    const dmhash_t original = GetHashProperty(go, sprite, material);
+    const char* path = "/sprite/atlas_valid_64x64.a.texturesetc";
+    dmGameSystem::TextureSetResource* atlas = 0;
+    ASSERT_EQ(dmResource::RESULT_OK, dmResource::Get(m_Factory, path, (void**)&atlas));
+    const dmhash_t replacement = dmHashString64(path);
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_UNSUPPORTED_VALUE, SetHashProperty(go, sprite, material, replacement));
+    ASSERT_EQ(original, GetHashProperty(go, sprite, material));
+
+    dmGameObject::PropertyOptions options;
+    ASSERT_TRUE(dmGameObject::AddPropertyOptionsKey(&options, dmHashString64("tex1")));
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, SetHashProperty(go, sprite, image, replacement, &options));
+    dmResource::Release(m_Factory, atlas);
+    ASSERT_EQ(replacement, GetHashProperty(go, sprite, image, &options));
+    ASSERT_NE(replacement, GetHashProperty(go, sprite, image));
+
+    dmGameObject::PropertyOptions plain;
+    ASSERT_EQ(dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH, dmGameObject::SetProperty(go, sprite, material, plain, dmGameObject::PropertyVar(42.0f)));
+    ASSERT_EQ(original, GetHashProperty(go, sprite, material));
+    ASSERT_EQ(replacement, GetHashProperty(go, sprite, image, &options));
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
+
+// The auto-size guard also applies to element writes. A rejected write leaves the vector intact.
+TEST_F(SpriteTest, RejectAutoSizeElements)
+{
+    ASSERT_TRUE(dmGameObject::Init(m_Collection));
+    dmGameObject::HInstance go = Spawn(m_Factory, m_Collection, "/sprite/valid_sprite.goc", dmHashString64("/go"));
+    ASSERT_NE(0, go);
+    const dmhash_t sprite = dmHashString64("sprite");
+    dmGameObject::PropertyOptions options;
+    const dmhash_t properties[] = { dmHashString64("size.x"), dmHashString64("slice.w") };
+    for (uint32_t i = 0; i < DM_ARRAY_SIZE(properties); ++i)
+    {
+        dmGameObject::PropertyDesc before, after;
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::GetProperty(go, sprite, properties[i], options, before));
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_UNSUPPORTED_OPERATION, dmGameObject::SetProperty(go, sprite, properties[i], options, dmGameObject::PropertyVar(123.0f)));
+        ASSERT_EQ(dmGameObject::PROPERTY_RESULT_OK, dmGameObject::GetProperty(go, sprite, properties[i], options, after));
+        ASSERT_EQ(before.m_Variant.m_Number, after.m_Variant.m_Number);
+    }
+
+    ASSERT_TRUE(dmGameObject::Final(m_Collection));
+}
 
 // A sprite with a sampler-free material should update and render without a texture set.
 TEST_F(SpriteTest, TexturelessMaterial)

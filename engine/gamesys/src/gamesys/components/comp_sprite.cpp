@@ -25,6 +25,7 @@
 #include <dlib/dstrings.h>
 #include <dlib/object_pool.h>
 #include <dlib/math.h>
+#include <dmsdk/dlib/inline.h>
 #include <dmsdk/dlib/vmath.h>
 #include <graphics/graphics.h>
 #include <render/render.h>
@@ -119,18 +120,29 @@ namespace dmGameSystem
         uint8_t                       m_Subpixels : 1;
     };
 
-    DM_GAMESYS_PROP_VECTOR3(SPRITE_PROP_SCALE, scale, false);
-    DM_GAMESYS_PROP_VECTOR3(SPRITE_PROP_SIZE, size, false);
-    DM_GAMESYS_PROP_VECTOR4(SPRITE_PROP_SLICE, slice, false);
+    enum SpritePropertyFlags
+    {
+        UPDATE_SCALE = 1,
+        MANUAL_SIZE  = 2,
+        UPDATE_SLICE = 4,
+    };
+
+    static const ComponentPropertyDesc SPRITE_PROPERTY_DESCS[] = {
+        DM_COMPONENT_VECTOR3("scale", offsetof(SpriteComponent, m_Scale), UPDATE_SCALE),
+        DM_COMPONENT_VECTOR3("size", offsetof(SpriteComponent, m_Size), MANUAL_SIZE),
+        DM_COMPONENT_VECTOR4("slice", offsetof(SpriteComponent, m_Slice9), MANUAL_SIZE | UPDATE_SLICE),
+        DM_COMPONENT_NUMBER("playback_rate", offsetof(SpriteComponent, m_PlaybackRate), 0),
+    };
+    static const ComponentPropertyRegistration SPRITE_PROPERTIES = {
+        GameSystemRegisterComponentProperties(DM_ARRAY_SIZE(SPRITE_PROPERTY_DESCS), SPRITE_PROPERTY_DESCS)
+    };
 
     static const dmhash_t SPRITE_PROP_CURSOR        = dmHashString64("cursor");
-    static const dmhash_t SPRITE_PROP_PLAYBACK_RATE = dmHashString64("playback_rate");
     static const dmhash_t SPRITE_PROP_FRAME_COUNT   = dmHashString64("frame_count");
 
     static float GetCursor(SpriteComponent* component);
     static void SetCursor(SpriteComponent* component, float cursor);
-    static float GetPlaybackRate(SpriteComponent* component);
-    static void SetPlaybackRate(SpriteComponent* component, float playback_rate);
+    static dmGameObject::PropertyResult SetSpriteResourceProperty(SpriteComponent* component, const dmGameObject::ComponentSetPropertyParams& params);
     static void ResourceReloadedCallback(const dmResource::ResourceReloadedParams* params);
 
     dmGameObject::CreateResult CompSpriteNewWorld(const dmGameObject::ComponentNewWorldParams& params)
@@ -257,18 +269,6 @@ namespace dmGameSystem
         }
 
         overrides->m_Textures.Swap(textures);
-    }
-
-    static dmGameObject::PropertyResult AddOverrideMaterial(dmResource::HFactory factory, SpriteComponent* component, dmhash_t resource)
-    {
-        if (!component->m_Overrides)
-            component->m_Overrides = new SpriteResourceOverrides;
-        SpriteResourceOverrides* overrides = component->m_Overrides;
-
-        dmGameObject::PropertyResult res = SetResourceProperty(factory, resource, MATERIAL_EXT_HASH, (void**)&overrides->m_Material);
-        if (dmGameObject::PROPERTY_RESULT_OK == res)
-            UpdateOverrideTexturesArray(factory, component, overrides->m_Material);
-        return res;
     }
 
     static dmGameObject::PropertyResult AddOverrideTextureSet(dmResource::HFactory factory, SpriteComponent* component, dmhash_t sampler_name_hash, dmhash_t resource)
@@ -571,9 +571,9 @@ namespace dmGameSystem
 
     // Position and rotation are fixed at creation. Only a scale change can
     // make us start or stop applying a local transform during capture.
-    static void SetSpriteScale(SpriteComponent* component, const Vector3& scale)
+    static void UpdateLocalTransformIdentity(SpriteComponent* component)
     {
-        component->m_Scale = scale;
+        const Vector3& scale = component->m_Scale;
         component->m_LocalTransformIsIdentity =
             scale.getX() == 1 && scale.getY() == 1 && scale.getZ() == 1 &&
             dmVMath::LengthSqr(component->m_Position) == 0 &&
@@ -652,7 +652,8 @@ namespace dmGameSystem
         component->m_GameObjectWorld = &dmGameObject::GetWorldMatrix(params.m_Instance);
         component->m_Position = Vector3(params.m_Position);
         component->m_Rotation = params.m_Rotation;
-        SetSpriteScale(component, params.m_Scale);
+        component->m_Scale = params.m_Scale;
+        UpdateLocalTransformIdentity(component);
         SpriteResource* resource = (SpriteResource*)params.m_Resource;
         component->m_Resource = resource;
         // narrow to 8 bits because I don't believe that sprite can have more than 255 textures
@@ -1207,27 +1208,6 @@ namespace dmGameSystem
         GetSpriteRenderCallbacks(&type->m_RenderCallbacks);
     }
 
-    static bool CompSpriteGetConstantCallback(void* user_data, dmhash_t name_hash, dmRender::Constant** out_constant)
-    {
-        SpriteComponent* component = (SpriteComponent*)user_data;
-
-        HComponentRenderConstants constants = GetRenderConstants(component);
-        if (!constants)
-            return false;
-        return GetRenderConstant(constants, name_hash, out_constant);
-    }
-
-    static void CompSpriteSetConstantCallback(void* user_data, dmhash_t name_hash, int32_t value_index, uint32_t* element_index, const dmGameObject::PropertyVar& var)
-    {
-        SpriteComponent* component = (SpriteComponent*)user_data;
-        if (!component->m_RenderConstants)
-        {
-            component->m_RenderConstants = dmGameSystem::CreateRenderConstants();
-        }
-        dmGameSystem::SetRenderConstant(component->m_RenderConstants, GetComponentMaterial(component), name_hash, value_index, element_index, var);
-        component->m_ReHash = 1;
-    }
-
     static bool CompSpriteGetMaterialAttributeCallback(void* user_data, dmhash_t name_hash, const dmGraphics::VertexAttribute** attribute)
     {
         SpriteComponent* component                                    = (SpriteComponent*) user_data;
@@ -1284,21 +1264,6 @@ namespace dmGameSystem
         return cursor;
     }
 
-    static void SetPlaybackRate(SpriteComponent* component, float playback_rate)
-    {
-        component->m_PlaybackRate = playback_rate;
-    }
-
-    static float GetPlaybackRate(SpriteComponent* component)
-    {
-        return component->m_PlaybackRate;
-    }
-
-    static inline float GetAnimationFrameCount(SpriteComponent* component)
-    {
-        return component->m_AnimationFrameCount;
-    }
-
     dmGameObject::UpdateResult CompSpriteOnMessage(const dmGameObject::ComponentOnMessageParams& params)
     {
         SpriteWorld* sprite_world = (SpriteWorld*)params.m_World;
@@ -1351,7 +1316,8 @@ namespace dmGameSystem
             else if (message_id == dmGameSystemDDF::SetScale::m_DDFDescriptor->m_NameHash)
             {
                 dmGameSystemDDF::SetScale* ddf = (dmGameSystemDDF::SetScale*)params.m_Message->m_Data;
-                SetSpriteScale(component, ddf->m_Scale);
+                component->m_Scale = ddf->m_Scale;
+                UpdateLocalTransformIdentity(component);
             }
         }
 
@@ -1374,31 +1340,15 @@ namespace dmGameSystem
         SpriteComponent* component = &sprite_world->m_Components.Get(*params.m_UserData);
         dmhash_t get_property = params.m_PropertyId;
 
-        if (IsReferencingProperty(SPRITE_PROP_SCALE, get_property))
+        const ComponentProperty* property = FindComponentProperty(SPRITE_PROPERTIES.m_Handle, get_property);
+        if (property)
         {
-            return GetProperty(out_value, get_property, component->m_Scale, SPRITE_PROP_SCALE);
-        }
-        else if (IsReferencingProperty(SPRITE_PROP_SIZE, get_property))
-        {
-            return GetProperty(out_value, get_property, component->m_Size, SPRITE_PROP_SIZE);
-        }
-        else if (IsReferencingProperty(SPRITE_PROP_SLICE, get_property))
-        {
-            return GetProperty(out_value, get_property, component->m_Slice9, SPRITE_PROP_SLICE);
+            return GetComponentProperty(component, property, out_value);
         }
         else if (get_property == SPRITE_PROP_CURSOR)
         {
             out_value.m_Variant = dmGameObject::PropertyVar(GetCursor(component));
             return dmGameObject::PROPERTY_RESULT_OK;
-        }
-        else if (get_property == SPRITE_PROP_PLAYBACK_RATE)
-        {
-            out_value.m_Variant = dmGameObject::PropertyVar(GetPlaybackRate(component));
-            return dmGameObject::PROPERTY_RESULT_OK;
-        }
-        else if (get_property == PROP_MATERIAL)
-        {
-            return GetResourceProperty(dmGameObject::GetFactory(params.m_Instance), GetMaterialResource(component), out_value);
         }
         else if (get_property == PROP_IMAGE)
         {
@@ -1434,19 +1384,18 @@ namespace dmGameSystem
         }
         else if (get_property == SPRITE_PROP_FRAME_COUNT)
         {
-            out_value.m_Variant = dmGameObject::PropertyVar(GetAnimationFrameCount(component));
+            out_value.m_Variant = dmGameObject::PropertyVar((float)component->m_AnimationFrameCount);
             return dmGameObject::PROPERTY_RESULT_OK;
         }
 
-        int32_t value_index = 0;
-        GetPropertyOptionsIndex(params.m_Options, 0, &value_index);
-        dmRender::HMaterial material = GetComponentMaterial(component);
-        if (GetMaterialConstant(material, get_property, value_index, out_value, false, CompSpriteGetConstantCallback, component) == dmGameObject::PROPERTY_RESULT_OK)
+        MaterialResource* material = GetMaterialResource(component);
+        dmGameObject::PropertyResult result = GetMaterialProperty(params, material, component->m_RenderConstants, out_value);
+        if (result == dmGameObject::PROPERTY_RESULT_OK || get_property == PROP_MATERIAL)
         {
-            return dmGameObject::PROPERTY_RESULT_OK;
+            return result;
         }
 
-        return GetMaterialAttribute(sprite_world->m_DynamicVertexAttributePool, component->m_DynamicVertexAttributeIndex, material, get_property, out_value, CompSpriteGetMaterialAttributeCallback, component);
+        return GetMaterialAttribute(sprite_world->m_DynamicVertexAttributePool, component->m_DynamicVertexAttributeIndex, material->m_Material, get_property, out_value, CompSpriteGetMaterialAttributeCallback, component);
     }
 
     dmGameObject::PropertyResult CompSpriteSetProperty(const dmGameObject::ComponentSetPropertyParams& params)
@@ -1455,72 +1404,68 @@ namespace dmGameSystem
         SpriteComponent* component = &sprite_world->m_Components.Get(*params.m_UserData);
         dmhash_t set_property = params.m_PropertyId;
 
-        if (IsReferencingProperty(SPRITE_PROP_SCALE, set_property))
+        const ComponentProperty* property = FindComponentProperty(SPRITE_PROPERTIES.m_Handle, set_property);
+        if (property)
         {
-            Vector3 scale = component->m_Scale;
-            dmGameObject::PropertyResult result = SetProperty(set_property, params.m_Value, scale, SPRITE_PROP_SCALE);
-            if (result == dmGameObject::PROPERTY_RESULT_OK)
-            {
-                SetSpriteScale(component, scale);
-            }
-
-            return result;
-        }
-        else if (IsReferencingProperty(SPRITE_PROP_SIZE, set_property))
-        {
-            if (component->m_Resource->m_DDF->m_SizeMode == dmGameSystemDDF::SpriteDesc::SIZE_MODE_AUTO)
-            {
-                return dmGameObject::PROPERTY_RESULT_UNSUPPORTED_OPERATION;
-            }
-            return SetProperty(set_property, params.m_Value, component->m_Size, SPRITE_PROP_SIZE);
-        }
-        else if (IsReferencingProperty(SPRITE_PROP_SLICE, set_property))
-        {
-            if (component->m_Resource->m_DDF->m_SizeMode == dmGameSystemDDF::SpriteDesc::SIZE_MODE_AUTO)
+            const uint8_t flags = property->m_Flags;
+            if ((flags & MANUAL_SIZE) && component->m_Resource->m_DDF->m_SizeMode == dmGameSystemDDF::SpriteDesc::SIZE_MODE_AUTO)
             {
                 return dmGameObject::PROPERTY_RESULT_UNSUPPORTED_OPERATION;
             }
 
-            dmGameObject::PropertyResult result = SetProperty(set_property, params.m_Value, component->m_Slice9, SPRITE_PROP_SLICE);
-            if (dmGameObject::PROPERTY_RESULT_OK == result)
+            dmGameObject::PropertyResult result = SetComponentProperty(component, property, params.m_Value);
+            if (result != dmGameObject::PROPERTY_RESULT_OK)
+            {
+                return result;
+            }
+
+            if (flags & UPDATE_SCALE)
+            {
+                UpdateLocalTransformIdentity(component);
+            }
+
+            if (flags & UPDATE_SLICE)
             {
                 component->m_UseSlice9 = sum(component->m_Slice9) != 0;
             }
+
             return result;
         }
-        else if (params.m_PropertyId == SPRITE_PROP_CURSOR)
+
+        if (set_property == SPRITE_PROP_CURSOR)
         {
             if (params.m_Value.m_Type != dmGameObject::PROPERTY_TYPE_NUMBER)
+            {
                 return dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
+            }
 
             SetCursor(component, params.m_Value.m_Number);
             return dmGameObject::PROPERTY_RESULT_OK;
         }
-        else if (params.m_PropertyId == SPRITE_PROP_PLAYBACK_RATE)
-        {
-            if (params.m_Value.m_Type != dmGameObject::PROPERTY_TYPE_NUMBER)
-                return dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
 
-            SetPlaybackRate(component, params.m_Value.m_Number);
-            return dmGameObject::PROPERTY_RESULT_OK;
-        }
-        else if (set_property == PROP_MATERIAL)
+        if ((set_property == SPRITE_PROP_FRAME_COUNT) || (set_property == PROP_ANIMATION))
         {
-            dmGameObject::PropertyResult res = AddOverrideMaterial(dmGameObject::GetFactory(params.m_Instance), component, params.m_Value.m_Hash);
-            component->m_ReHash |= res == dmGameObject::PROPERTY_RESULT_OK;
-            return res;
+            return dmGameObject::PROPERTY_RESULT_READ_ONLY;
         }
-        else if (set_property == PROP_IMAGE)
+
+        return SetSpriteResourceProperty(component, params);
+    }
+
+    // Keep the stack space for resource overrides out of ordinary property writes.
+    static DM_NO_INLINE dmGameObject::PropertyResult SetSpriteResourceProperty(SpriteComponent* component, const dmGameObject::ComponentSetPropertyParams& params)
+    {
+        dmhash_t set_property = params.m_PropertyId;
+        if (set_property == PROP_IMAGE)
         {
             dmhash_t sampler_name_hash = 0;
             GetPropertyOptionsKey(params.m_Options, 0, &sampler_name_hash);
 
             dmGameObject::PropertyResult res = AddOverrideTextureSet(dmGameObject::GetFactory(params.m_Instance), component, sampler_name_hash, params.m_Value.m_Hash);
-            component->m_ReHash |= res == dmGameObject::PROPERTY_RESULT_OK;
 
             // Since the animation referred to the old texture, we need to update it
             if (res == dmGameObject::PROPERTY_RESULT_OK)
             {
+                component->m_ReHash = 1;
                 TextureSetResource* texture_set = GetFirstTextureSet(component);
                 dmhash_t current_animation = component->m_CurrentAnimation;
                 if (GetCurrentOrFirstAnimation(texture_set, current_animation, &current_animation))
@@ -1532,25 +1477,35 @@ namespace dmGameSystem
                     ClearCurrentAnimation(component);
                 }
             }
+
             return res;
         }
-        else if ((set_property == SPRITE_PROP_FRAME_COUNT) || (set_property == PROP_ANIMATION))
+
+        // Create the sprite override only after the material is accepted. An empty
+        // override would hide the default sampler mapping on the next image write.
+        MaterialResource* override_material = component->m_Overrides ? component->m_Overrides->m_Material : 0;
+        dmGameObject::PropertyResult result = SetMaterialProperty(params, component->m_Resource->m_Material, &override_material, &component->m_RenderConstants);
+        if (result == dmGameObject::PROPERTY_RESULT_OK)
         {
-            return dmGameObject::PROPERTY_RESULT_READ_ONLY;
+            component->m_ReHash = 1;
+            if (set_property == PROP_MATERIAL)
+            {
+                if (!component->m_Overrides)
+                {
+                    component->m_Overrides = new SpriteResourceOverrides;
+                }
+
+                component->m_Overrides->m_Material = override_material;
+                UpdateOverrideTexturesArray(dmGameObject::GetFactory(params.m_Instance), component, override_material);
+            }
+        }
+        else if (result == dmGameObject::PROPERTY_RESULT_NOT_FOUND)
+        {
+            SpriteWorld* sprite_world = (SpriteWorld*)params.m_World;
+            return SetMaterialAttribute(sprite_world->m_DynamicVertexAttributePool, &component->m_DynamicVertexAttributeIndex, GetComponentMaterial(component), set_property, params.m_Value, CompSpriteGetMaterialAttributeCallback, component, 0);
         }
 
-        int32_t value_index = 0;
-        GetPropertyOptionsIndex(params.m_Options, 0, &value_index);
-
-        dmRender::HMaterial material = GetComponentMaterial(component);
-        dmGameObject::PropertyResult res = SetMaterialConstant(material, params.m_PropertyId, params.m_Value, value_index, CompSpriteSetConstantCallback, component);
-
-        // Only check attributes if the constant property was not found
-        if (res == dmGameObject::PROPERTY_RESULT_NOT_FOUND)
-        {
-            return SetMaterialAttribute(sprite_world->m_DynamicVertexAttributePool, &component->m_DynamicVertexAttributeIndex, material, set_property, params.m_Value, CompSpriteGetMaterialAttributeCallback, component, 0);
-        }
-        return res;
+        return result;
     }
 
     static bool CompSpriteIterPropertiesGetNext(dmGameObject::SceneNodePropertyIterator* pit)
