@@ -923,6 +923,7 @@
           (cond
             (nil? bytes) (http-server/response 400)
             (> (alength bytes) max-size) (http-server/response 413)
+
             :else
             (let [text (String. bytes StandardCharsets/UTF_8)]
               (.forEach (.lines text) (make-remote-log-sink token))
