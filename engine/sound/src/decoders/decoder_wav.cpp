@@ -79,7 +79,9 @@ namespace dmSoundCodec
 
             Info m_Info;
             bool m_IsADPCM : 1;
-            uint8_t : 7;
+            bool m_HasPendingByte : 1;
+            uint8_t : 6;
+            char m_PendingByte;
             uint32_t m_Cursor;
             const void* m_Buffer;
             uint32_t m_BufferOffset;
@@ -216,6 +218,7 @@ namespace dmSoundCodec
 
             if (fmt_found && data_found) {
                 streamOut->m_Cursor = 0;
+                streamOut->m_HasPendingByte = false;
                 *stream = streamOut;
                 return RESULT_OK;
             } else {
@@ -242,6 +245,7 @@ namespace dmSoundCodec
     {
         DecodeStreamInfo *streamInfo = (DecodeStreamInfo *) stream;
         streamInfo->m_Cursor = 0;
+        streamInfo->m_HasPendingByte = false;
         if (streamInfo->m_IsADPCM) {
             DecodeStreamInfoADPCM* streamInfoADPCM = static_cast<DecodeStreamInfoADPCM*>(streamInfo);
             streamInfoADPCM->m_OutFramesOffset = 0;
@@ -298,21 +302,35 @@ namespace dmSoundCodec
                 remaining &= ~1U;
             }
 
+            // The cursor counts delivered bytes. Resume after any byte already read for the next sample.
+            uint32_t pending = streamInfo->m_HasPendingByte;
             uint32_t n = dmMath::Min(buffer_size, remaining);
-            if (n == 0)
+            if (n <= pending)
             {
                 *decoded = 0;
-                return RESULT_END_OF_STREAM;
+                return n == 0 ? RESULT_END_OF_STREAM : RESULT_OK;
             }
 
             uint32_t read_size;
-            dmSound::Result res = dmSound::SoundDataRead(streamInfo->m_SoundData, streamInfo->m_BufferOffset + streamInfo->m_Cursor, n, buffer[0], &read_size);
+            uint32_t offset = streamInfo->m_BufferOffset + streamInfo->m_Cursor + pending;
+            dmSound::Result res = dmSound::SoundDataRead(streamInfo->m_SoundData, offset, n - pending, buffer[0] + pending, &read_size);
             if (res == dmSound::RESULT_OK || res == dmSound::RESULT_PARTIAL_DATA)
             {
                 if (streamInfo->m_Info.m_BitsPerSample == 16)
                 {
-                    // A partial read can split a sample. Read its first byte again on the next call.
-                    read_size &= ~1U;
+                    if (pending)
+                    {
+                        buffer[0][0] = streamInfo->m_PendingByte;
+                        ++read_size;
+                    }
+
+                    streamInfo->m_HasPendingByte = (read_size & 1U) != 0;
+                    if (streamInfo->m_HasPendingByte)
+                    {
+                        --read_size;
+                        streamInfo->m_PendingByte = buffer[0][read_size];
+                    }
+
                     for (uint32_t i = 0; i < read_size; i += 2)
                     {
                         uint16_t sample;
@@ -550,6 +568,10 @@ namespace dmSoundCodec
             }
 
             uint32_t n = dmMath::Min(bytes, streamInfo->m_Info.m_Size - streamInfo->m_Cursor);
+            if (n > 0)
+            {
+                streamInfo->m_HasPendingByte = false;
+            }
             *skipped = n;
             streamInfo->m_Cursor += n;
             return RESULT_OK;

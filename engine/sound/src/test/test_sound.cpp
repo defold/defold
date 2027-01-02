@@ -2228,16 +2228,17 @@ struct SoundStreamingTest : jc_test_base_class
 
 };
 
+static const uint8_t MONO_PCM16_WAV[] = {
+    'R', 'I', 'F', 'F', 40, 0, 0, 0, 'W', 'A', 'V', 'E',
+    'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 1, 0,
+    0x22, 0x56, 0, 0, 0x44, 0xac, 0, 0, 2, 0, 16, 0,
+    'd', 'a', 't', 'a', 4, 0, 0, 0, 0x34, 0x12, 0xcc, 0xed
+};
+
 // PCM16 must resume at a split sample and return both signed samples in host byte order.
 TEST_F(SoundStreamingTest, WavPCM16ByteOrder)
 {
-    const uint8_t wav[] = {
-        'R', 'I', 'F', 'F', 40, 0, 0, 0, 'W', 'A', 'V', 'E',
-        'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 1, 0,
-        0x22, 0x56, 0, 0, 0x44, 0xac, 0, 0, 2, 0, 16, 0,
-        'd', 'a', 't', 'a', 4, 0, 0, 0, 0x34, 0x12, 0xcc, 0xed
-    };
-    CreateSoundData(wav, sizeof(wav), sizeof(wav) - 1, dmSound::SOUND_DATA_TYPE_WAV);
+    CreateSoundData(MONO_PCM16_WAV, sizeof(MONO_PCM16_WAV), sizeof(MONO_PCM16_WAV) - 1, dmSound::SOUND_DATA_TYPE_WAV);
     m_Decoder = dmSoundCodec::FindDecoderByName("WavDecoder");
     ASSERT_NE((const dmSoundCodec::DecoderInfo*)0, m_Decoder);
     ASSERT_EQ(dmSoundCodec::RESULT_OK, m_Decoder->m_OpenStream(m_Data[1], &m_Stream[1]));
@@ -2257,6 +2258,32 @@ TEST_F(SoundStreamingTest, WavPCM16ByteOrder)
     ASSERT_EQ(dmSoundCodec::RESULT_OK, m_Decoder->m_DecodeStream(m_Stream[1], out, sizeof(samples), &decoded));
     ASSERT_EQ(sizeof(int16_t), decoded);
     ASSERT_EQ(-0x1234, samples[0]);
+}
+
+// A split sample must survive repeated empty reads until its final byte arrives.
+TEST_F(SoundStreamingTest, WavPCM16DelayedFinalByte)
+{
+    CreateSoundData(MONO_PCM16_WAV, sizeof(MONO_PCM16_WAV), sizeof(MONO_PCM16_WAV) - 1, dmSound::SOUND_DATA_TYPE_WAV);
+    VerifyDecode("WavDecoder");
+}
+
+// A missing final byte must end both resident and streamed playback without retrying forever.
+TEST_F(SoundStreamingTest, WavPCM16MissingFinalByte)
+{
+    const uint32_t size = sizeof(MONO_PCM16_WAV) - 1;
+    CreateSoundData(MONO_PCM16_WAV, size, size, dmSound::SOUND_DATA_TYPE_WAV);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::NewSoundInstance(m_Data[i], &m_Instance));
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::Play(m_Instance));
+        for (uint32_t update = 0; update < 64 && dmSound::IsPlaying(m_Instance); ++update)
+        {
+            ASSERT_EQ(dmSound::RESULT_OK, dmSound::Update());
+        }
+        EXPECT_FALSE(dmSound::IsPlaying(m_Instance));
+        ASSERT_EQ(dmSound::RESULT_OK, dmSound::DeleteSoundInstance(m_Instance));
+        m_Instance = 0;
+    }
 }
 
 // An IMA block with zero deltas must preserve its signed little-endian predictor.
